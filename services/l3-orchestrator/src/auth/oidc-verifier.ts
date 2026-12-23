@@ -7,6 +7,9 @@ import {
 
 export type AuthProvider = 'workos' | 'cognito';
 
+const WORKOS_USER_MANAGEMENT_ISSUER_PREFIX =
+  'https://api.workos.com/user_management/';
+
 export interface JsonWebKeyWithMeta extends crypto.JsonWebKey {
   kid?: string;
   use?: string;
@@ -19,13 +22,13 @@ export interface JwksResponse {
 }
 
 export interface OidcJwtVerifierConfig {
-  /** OIDC Issuer URL (e.g. https://example.authkit.app or https://cognito-idp.us-east-2.amazonaws.com/us-east-2_...) */
+  /** OIDC Issuer URL (comma-separated list supported; e.g. https://example.authkit.app or https://api.workos.com/user_management/<cid>). */
   issuer: string;
   /** Explicit provider mode; when omitted, auto-detects 'cognito' if issuer contains 'cognito-idp.', else 'workos'. */
   authProvider?: AuthProvider;
-  /** Optional explicit JWKS URL. Defaults to <issuer>/oauth2/jwks for WorkOS or <issuer>/.well-known/jwks.json for Cognito. */
+  /** Optional explicit JWKS URL. Defaults to /sso/jwks/<cid> for WorkOS User Management issuers, <issuer>/oauth2/jwks for AuthKit, or <issuer>/.well-known/jwks.json for Cognito. */
   jwksUrl?: string;
-  /** Optional allowed client IDs checked against aud / client_id / azp. */
+  /** Optional allowed client IDs checked against aud / client_id / azp (and WorkOS user_management issuer suffix). */
   allowedClientIds?: string[];
   /** Cache TTL for fetched JWKS in milliseconds (default 15 minutes). */
   cacheTtlMs?: number;
@@ -54,6 +57,18 @@ function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
+function extractWorkosUserManagementClientId(issuer: string): string | undefined {
+  const clean = trimTrailingSlash(issuer);
+  if (!clean.startsWith(WORKOS_USER_MANAGEMENT_ISSUER_PREFIX)) {
+    return undefined;
+  }
+  const suffix = clean.slice(WORKOS_USER_MANAGEMENT_ISSUER_PREFIX.length);
+  if (suffix.length === 0 || suffix.includes('/')) {
+    return undefined;
+  }
+  return suffix;
+}
+
 export function detectAuthProvider(issuer: string): AuthProvider {
   return issuer.includes('cognito-idp.') ? 'cognito' : 'workos';
 }
@@ -64,6 +79,10 @@ export function defaultJwksUrlForProvider(
 ): string {
   const clean = trimTrailingSlash(issuer);
   if (provider === 'workos') {
+    const umClientId = extractWorkosUserManagementClientId(clean);
+    if (umClientId) {
+      return `https://api.workos.com/sso/jwks/${umClientId}`;
+    }
     return `${clean}/oauth2/jwks`;
   }
   return `${clean}/.well-known/jwks.json`;
@@ -72,6 +91,7 @@ export function defaultJwksUrlForProvider(
 export class OidcJwtVerifier implements JwtVerifier {
   readonly authProvider: AuthProvider;
   readonly expectedIssuer: string;
+  readonly allowedIssuers: ReadonlySet<string>;
   readonly jwksUrl: string;
 
   private readonly allowedClientIds?: ReadonlySet<string>;
@@ -86,20 +106,34 @@ export class OidcJwtVerifier implements JwtVerifier {
   private inflightFetch?: Promise<void>;
 
   constructor(config: OidcJwtVerifierConfig) {
-    if (!config.issuer || config.issuer.trim().length === 0) {
+    const configuredIssuers = (config.issuer ?? '')
+      .split(',')
+      .map((s) => trimTrailingSlash(s.trim()))
+      .filter((s) => s.length > 0);
+    if (configuredIssuers.length === 0) {
       throw new Error('OidcJwtVerifier requires an issuer URL');
     }
-    this.expectedIssuer = trimTrailingSlash(config.issuer.trim());
+
+    this.expectedIssuer = configuredIssuers[0];
     this.authProvider =
       config.authProvider ?? detectAuthProvider(this.expectedIssuer);
-    this.jwksUrl =
-      config.jwksUrl && config.jwksUrl.trim().length > 0
-        ? config.jwksUrl.trim()
-        : defaultJwksUrlForProvider(this.expectedIssuer, this.authProvider);
     this.allowedClientIds =
       config.allowedClientIds && config.allowedClientIds.length > 0
         ? new Set(config.allowedClientIds)
         : undefined;
+
+    const issuers = new Set<string>(configuredIssuers);
+    if (this.authProvider === 'workos' && this.allowedClientIds) {
+      for (const cid of this.allowedClientIds) {
+        issuers.add(`${WORKOS_USER_MANAGEMENT_ISSUER_PREFIX}${cid}`);
+      }
+    }
+    this.allowedIssuers = issuers;
+
+    this.jwksUrl =
+      config.jwksUrl && config.jwksUrl.trim().length > 0
+        ? config.jwksUrl.trim()
+        : defaultJwksUrlForProvider(this.expectedIssuer, this.authProvider);
     this.cacheTtlMs = config.cacheTtlMs ?? 15 * 60_000;
     this.rotationRefreshCooldownMs = config.rotationRefreshCooldownMs ?? 30_000;
     this.clockSkewSeconds = config.clockSkewSeconds ?? 30;
@@ -150,10 +184,10 @@ export class OidcJwtVerifier implements JwtVerifier {
       throw new AuthError('Invalid JWT RS256 signature', 401);
     }
 
-    // Validate issuer (normalize optional trailing slash)
+    // Validate issuer (supports comma-separated issuers + WorkOS User Management issuer per allowed client ID)
     const tokenIssuer =
       typeof payload.iss === 'string' ? trimTrailingSlash(payload.iss) : '';
-    if (tokenIssuer !== this.expectedIssuer) {
+    if (!tokenIssuer || !this.allowedIssuers.has(tokenIssuer)) {
       throw new AuthError('JWT issuer mismatch', 401);
     }
 
@@ -186,9 +220,9 @@ export class OidcJwtVerifier implements JwtVerifier {
       tokenUse = payload.token_use;
     }
 
-    // Validate allowed client IDs (aud / client_id / azp)
+    // Validate allowed client IDs (aud / client_id / azp / WorkOS User Management issuer suffix)
     if (this.allowedClientIds) {
-      if (!this.matchesAllowedClientId(payload, tokenUse)) {
+      if (!this.matchesAllowedClientId(payload, tokenUse, tokenIssuer)) {
         throw new AuthError('JWT client ID is not authorized', 401);
       }
     }
@@ -229,13 +263,14 @@ export class OidcJwtVerifier implements JwtVerifier {
       tokenUse,
       scopes,
       exp: payload.exp,
-      iss: this.expectedIssuer,
+      iss: tokenIssuer,
     };
   }
 
   private matchesAllowedClientId(
     payload: Record<string, unknown>,
-    tokenUse?: 'id' | 'access',
+    tokenUse: 'id' | 'access' | undefined,
+    tokenIssuer: string,
   ): boolean {
     if (!this.allowedClientIds) return true;
 
@@ -247,7 +282,8 @@ export class OidcJwtVerifier implements JwtVerifier {
       return Boolean(clientClaim && this.allowedClientIds.has(clientClaim));
     }
 
-    // Standard OIDC / WorkOS: accept matching aud (string or array), client_id, or azp
+    // Standard OIDC / WorkOS: accept matching aud (string or array), client_id, azp,
+    // OR the <cid> suffix of a WorkOS User Management issuer (https://api.workos.com/user_management/<cid>).
     const candidates: string[] = [];
     if (typeof payload.aud === 'string') {
       candidates.push(payload.aud);
@@ -261,6 +297,10 @@ export class OidcJwtVerifier implements JwtVerifier {
     }
     if (typeof payload.azp === 'string') {
       candidates.push(payload.azp);
+    }
+    const umIssuerClientId = extractWorkosUserManagementClientId(tokenIssuer);
+    if (umIssuerClientId) {
+      candidates.push(umIssuerClientId);
     }
 
     return candidates.some((c) => this.allowedClientIds!.has(c));

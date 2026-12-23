@@ -280,9 +280,12 @@ func TestCognitoJWKSVerifierAndHTTPMiddleware(t *testing.T) {
 func TestWorkOSAuthKitStandardOIDCAndDefaults(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Default JWKS URL derivation for WorkOS AuthKit vs Cognito/standard OIDC.
+	// 1. Default JWKS URL derivation for WorkOS AuthKit, WorkOS User Management, and Cognito.
 	if got := DefaultJWKSURL("https://demo.authkit.app"); got != "https://demo.authkit.app/oauth2/jwks" {
 		t.Fatalf("unexpected AuthKit default JWKS URL: %q", got)
+	}
+	if got := DefaultJWKSURL("https://api.workos.com/user_management/client_test"); got != "https://api.workos.com/sso/jwks/client_test" {
+		t.Fatalf("unexpected WorkOS User Management default JWKS URL: %q", got)
 	}
 	if got := DefaultJWKSURL("https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST"); got != "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST/.well-known/jwks.json" {
 		t.Fatalf("unexpected Cognito default JWKS URL: %q", got)
@@ -335,6 +338,33 @@ func TestWorkOSAuthKitStandardOIDCAndDefaults(t *testing.T) {
 	}
 	if id.TenantID != "org_01JABC000000000000000001" || id.Subject != "user_01JXYZ000000000000000001" || id.Role != "member" {
 		t.Fatalf("unexpected WorkOS identity: %+v", id)
+	}
+
+	// 2b. Live WorkOS User Management JWT format (`iss: https://api.workos.com/user_management/<client_id>`, NO aud/azp/token_use).
+	workosUMTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":    "https://api.workos.com/user_management/client_01EXORIGWEB",
+		"sub":    "user_01JXYZ000000000000000002",
+		"org_id": "org_01JABC000000000000000002",
+		"role":   "admin",
+		"exp":    now.Add(30 * time.Minute).Unix(),
+	})
+	idUM, err := verifier.Verify(ctx, workosUMTok)
+	if err != nil {
+		t.Fatalf("expected WorkOS User Management RS256 token (no aud/token_use) to verify cleanly: %v", err)
+	}
+	if idUM.TenantID != "org_01JABC000000000000000002" || idUM.Subject != "user_01JXYZ000000000000000002" || idUM.Role != "admin" {
+		t.Fatalf("unexpected WorkOS User Management identity: %+v", idUM)
+	}
+
+	// Reject unauthorized WorkOS User Management client_id in iss.
+	rogueUMTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":    "https://api.workos.com/user_management/client_01ROGUE",
+		"sub":    "user_01JXYZ",
+		"org_id": "org_01JABC",
+		"exp":    now.Add(30 * time.Minute).Unix(),
+	})
+	if _, err := verifier.Verify(ctx, rogueUMTok); err == nil {
+		t.Fatalf("expected unauthorized WorkOS User Management client_id issuer to fail")
 	}
 
 	// 3. Tenant claim precedence: custom:tenant_id -> tenant_id -> org_id.

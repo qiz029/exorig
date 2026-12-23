@@ -2,6 +2,7 @@ import type { AuthProvider, AuthSession, OidcConfig } from '../types/exorig';
 
 const SESSION_STORAGE_KEY = 'exorig.auth.session.v1';
 const PKCE_STATE_KEY = 'exorig.oidc.pkce.v1';
+const DEFAULT_WORKOS_API_BASE = 'https://api.workos.com';
 
 interface PkceTransaction {
   state: string;
@@ -70,6 +71,13 @@ export function getApiBearerToken(session: AuthSession): string {
   return session.id_token ?? session.access_token;
 }
 
+function getWorkosApiBase(): string {
+  return ((import.meta.env.VITE_WORKOS_API_URL as string | undefined)?.trim() || DEFAULT_WORKOS_API_BASE).replace(
+    /\/+$/,
+    '',
+  );
+}
+
 function base64UrlEncode(bytes: Uint8Array): string {
   let binary = '';
   for (const b of bytes) {
@@ -106,22 +114,16 @@ export function decodeJwtPayload(token: string): Record<string, unknown> {
 }
 
 export async function discoverOidcMetadata(config: OidcConfig): Promise<OidcDiscoveryDoc> {
+  // WorkOS AuthKit User Management SPA PKCE uses https://api.workos.com/user_management/{authorize,authenticate}
+  // (whereas *.authkit.app/oauth2/* is for third-party WorkOS Connect applications).
   if (config.authProvider === 'workos') {
-    const base = (config.authority || config.authDomain).replace(/\/+$/, '');
-    const discoveryUrl = `${base}/.well-known/openid-configuration`;
-    try {
-      const resp = await fetch(discoveryUrl);
-      if (resp.ok) {
-        return (await resp.json()) as OidcDiscoveryDoc;
-      }
-    } catch {
-      // Fall back to standard WorkOS AuthKit OAuth2 endpoints below
-    }
+    const workosApi = getWorkosApiBase();
+    const issuer = (config.authority || config.authDomain || workosApi).replace(/\/+$/, '');
     return {
-      issuer: base,
-      authorization_endpoint: `${base}/oauth2/authorize`,
-      token_endpoint: `${base}/oauth2/token`,
-      end_session_endpoint: `${base}/oauth2/logout`,
+      issuer,
+      authorization_endpoint: `${workosApi}/user_management/authorize`,
+      token_endpoint: `${workosApi}/user_management/authenticate`,
+      end_session_endpoint: `${workosApi}/user_management/sessions/logout`,
     };
   }
 
@@ -182,39 +184,50 @@ export async function beginOidcLogin(returnTo = '/', options: BeginOidcLoginOpti
     response_type: 'code',
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
-    scope: config.scopes,
     state,
-    nonce,
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
   });
+
+  if (config.authProvider === 'workos') {
+    // WorkOS User Management /user_management/authorize requires `provider` (authkit | GoogleOAuth).
+    params.set('provider', options.providerHint || 'authkit');
+  } else {
+    params.set('scope', config.scopes);
+    params.set('nonce', nonce);
+  }
+
   if (options.prompt) {
     params.set('prompt', options.prompt);
-  }
-  if (options.providerHint && config.authProvider === 'workos') {
-    params.set('provider', options.providerHint);
   }
 
   window.location.assign(`${discovery.authorization_endpoint}?${params.toString()}`);
 }
 
-function buildOidcSessionFromTokens(
-  tokens: {
-    access_token: string;
-    id_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-  },
-  config: OidcConfig,
-): AuthSession {
+interface RawTokenPayload {
+  access_token: string;
+  id_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  organization_id?: string;
+  user?: {
+    id?: string;
+    email?: string;
+    first_name?: string;
+    last_name?: string;
+  };
+}
+
+function buildOidcSessionFromTokens(tokens: RawTokenPayload, config: OidcConfig): AuthSession {
   const accessClaims = decodeJwtPayload(tokens.access_token);
   const idClaims = tokens.id_token ? decodeJwtPayload(tokens.id_token) : {};
-  // Merge claims: WorkOS carries org_id/sub in access_token and email/name in id_token; Cognito carries custom:tenant_id in id_token.
+  // Merge claims: WorkOS carries org_id/sub in access_token and user object alongside it; Cognito carries custom:tenant_id in id_token.
   const claims: Record<string, unknown> = { ...accessClaims, ...idClaims };
 
   const orgId =
     (accessClaims['org_id'] as string | undefined)?.trim() ||
     (idClaims['org_id'] as string | undefined)?.trim() ||
+    tokens.organization_id?.trim() ||
     undefined;
 
   const rawTenantId =
@@ -240,6 +253,10 @@ function buildOidcSessionFromTokens(
   const expClaim = typeof claims.exp === 'number' ? claims.exp * 1000 : undefined;
   const expiresAt = expClaim ?? Date.now() + (tokens.expires_in ?? 3600) * 1000;
 
+  const fullNameFromUser = tokens.user
+    ? `${tokens.user.first_name ?? ''} ${tokens.user.last_name ?? ''}`.trim()
+    : '';
+
   return {
     mode: 'oidc',
     auth_provider: config.authProvider,
@@ -249,9 +266,16 @@ function buildOidcSessionFromTokens(
     expires_at: expiresAt,
     needs_onboarding: rawTenantId.length === 0,
     user: {
-      sub: String(claims.sub ?? 'unknown-sub'),
-      email: String(claims.email ?? 'operator@exorig.dev'),
-      name: String(claims.name ?? claims['cognito:username'] ?? claims.email ?? 'Operator'),
+      sub: String(claims.sub ?? tokens.user?.id ?? 'unknown-sub'),
+      email: String(claims.email ?? tokens.user?.email ?? 'operator@exorig.dev'),
+      name: String(
+        claims.name ??
+          (fullNameFromUser || undefined) ??
+          claims['cognito:username'] ??
+          claims.email ??
+          tokens.user?.email ??
+          'Operator',
+      ),
       tenant_id: rawTenantId,
       org_id: orgId,
       roles,
@@ -285,32 +309,36 @@ export async function completeOidcCallback(search: string): Promise<{ session: A
   }
 
   const discovery = await discoverOidcMetadata(config);
-  const body = new URLSearchParams({
-    grant_type: 'authorization_code',
-    client_id: config.clientId,
-    code,
-    redirect_uri: tx.redirectUri,
-    code_verifier: tx.codeVerifier,
-  });
-
-  const tokenResp = await fetch(discovery.token_endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  const tokenResp =
+    config.authProvider === 'workos'
+      ? await fetch(discovery.token_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            grant_type: 'authorization_code',
+            client_id: config.clientId,
+            code,
+            code_verifier: tx.codeVerifier,
+          }),
+        })
+      : await fetch(discovery.token_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            client_id: config.clientId,
+            code,
+            redirect_uri: tx.redirectUri,
+            code_verifier: tx.codeVerifier,
+          }).toString(),
+        });
 
   if (!tokenResp.ok) {
     const detail = await tokenResp.text();
     throw new Error(`Token exchange failed (${tokenResp.status}): ${detail}`);
   }
 
-  const tokens = (await tokenResp.json()) as {
-    access_token: string;
-    id_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-  };
-
+  const tokens = (await tokenResp.json()) as RawTokenPayload;
   const session = buildOidcSessionFromTokens(tokens, config);
   saveSession(session);
   return { session, returnTo: tx.returnTo || '/' };
@@ -319,27 +347,33 @@ export async function completeOidcCallback(search: string): Promise<{ session: A
 export async function refreshOidcTokens(refreshToken: string): Promise<AuthSession> {
   const config = getOidcConfig();
   const discovery = await discoverOidcMetadata(config);
-  const body = new URLSearchParams({
-    grant_type: 'refresh_token',
-    client_id: config.clientId,
-    refresh_token: refreshToken,
-  });
 
-  const resp = await fetch(discovery.token_endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  const resp =
+    config.authProvider === 'workos'
+      ? await fetch(discovery.token_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            grant_type: 'refresh_token',
+            client_id: config.clientId,
+            refresh_token: refreshToken,
+          }),
+        })
+      : await fetch(discovery.token_endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'refresh_token',
+            client_id: config.clientId,
+            refresh_token: refreshToken,
+          }).toString(),
+        });
+
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(`Token refresh failed (${resp.status}): ${detail}`);
   }
-  const tokens = (await resp.json()) as {
-    access_token: string;
-    id_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-  };
+  const tokens = (await resp.json()) as RawTokenPayload;
   const session = buildOidcSessionFromTokens(
     {
       ...tokens,

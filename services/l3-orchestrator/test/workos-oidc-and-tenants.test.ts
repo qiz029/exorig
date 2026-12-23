@@ -91,6 +91,13 @@ describe('WorkOS AuthKit OIDC RS256 Verifier & Provider-Agnostic Tenant Modes', 
     );
     assert.equal(
       defaultJwksUrlForProvider(
+        'https://api.workos.com/user_management/client_test',
+        'workos',
+      ),
+      'https://api.workos.com/sso/jwks/client_test',
+    );
+    assert.equal(
+      defaultJwksUrlForProvider(
         'https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST',
         'cognito',
       ),
@@ -169,6 +176,49 @@ describe('WorkOS AuthKit OIDC RS256 Verifier & Provider-Agnostic Tenant Modes', 
       keyPair.privateKey,
     );
     await assert.rejects(() => verifier.verify(wrongClient), /client ID/i);
+  });
+
+  it('verifies WorkOS User Management RS256 JWTs (iss=api.workos.com/user_management/<cid>, no aud/token_use) and rejects unknown client issuers', async () => {
+    const verifier = new OidcJwtVerifier({
+      issuer: workosIssuer,
+      authProvider: 'workos',
+      jwksUrl,
+      allowedClientIds: ['client_test'],
+    });
+    const now = Math.floor(Date.now() / 1000);
+
+    // Realistic WorkOS User Management access token: iss carries client_id, no aud, no token_use
+    const umToken = signRs256(
+      { alg: 'RS256', kid: 'workos-kid-1', typ: 'JWT' },
+      {
+        iss: 'https://api.workos.com/user_management/client_test',
+        sub: 'user_01WORKOS_UM',
+        sid: 'session_01TEST',
+        org_id: 'org_01UM',
+        exp: now + 300,
+      },
+      keyPair.privateKey,
+    );
+
+    const claims = await verifier.verify(umToken);
+    assert.equal(claims.sub, 'user_01WORKOS_UM');
+    assert.equal(claims.orgId, 'org_01UM');
+    assert.equal(
+      claims.iss,
+      'https://api.workos.com/user_management/client_test',
+    );
+
+    // Reject WorkOS User Management issuer for an unauthorized client_id
+    const evilUmToken = signRs256(
+      { alg: 'RS256', kid: 'workos-kid-1', typ: 'JWT' },
+      {
+        iss: 'https://api.workos.com/user_management/client_EVIL',
+        sub: 'user_01EVIL',
+        exp: now + 300,
+      },
+      keyPair.privateKey,
+    );
+    await assert.rejects(() => verifier.verify(evilUmToken), /issuer mismatch/i);
   });
 
   it('supports WorkOS invite mode via USER#<sub> binding without Cognito AdminUpdateUserAttributes', async () => {

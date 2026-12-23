@@ -394,3 +394,69 @@ func TestWorkOSPKCELocalhostLogin(t *testing.T) {
 		t.Fatalf("unexpected WorkOS PKCE session: %+v", sess)
 	}
 }
+
+func TestWorkOSAuthKitUserManagementPKCE(t *testing.T) {
+	var gotProviderParam string
+	workosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user_management/authenticate":
+			_ = r.ParseForm()
+			if r.FormValue("grant_type") != "authorization_code" || r.FormValue("code") != "um-code-77" {
+				http.Error(w, "invalid token exchange", http.StatusBadRequest)
+				return
+			}
+			accessJWT := makeTestJWT(map[string]any{
+				"sub":    "user_01UM",
+				"org_id": "org_01UM",
+				"exp":    float64(time.Now().Add(1 * time.Hour).Unix()),
+			})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":    accessJWT,
+				"organization_id": "org_01UM",
+				"user": map[string]any{
+					"id":    "user_01UM",
+					"email": "um@exorig.dev",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer workosSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := Login(ctx, LoginOptions{
+		AuthProvider:     "workos",
+		Authority:        "https://demo.authkit.app",
+		ClientID:         "client_workos_um",
+		APIBaseURL:       "https://api.exorig.dev",
+		WorkOSAPIBaseURL: workosSrv.URL,
+		NoBrowser:        true,
+		HTTPClient:       workosSrv.Client(),
+		CallbackReady: func(authURL string, callbackURL string) {
+			parsed, err := url.Parse(authURL)
+			if err != nil {
+				return
+			}
+			gotProviderParam = parsed.Query().Get("provider")
+			state := parsed.Query().Get("state")
+			go func() {
+				resp, err := http.Get(callbackURL + "?code=um-code-77&state=" + url.QueryEscape(state))
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+		},
+	})
+	if err != nil {
+		t.Fatalf("WorkOS AuthKit User Management PKCE failed: %v", err)
+	}
+	if gotProviderParam != "authkit" {
+		t.Fatalf("expected provider=authkit on /user_management/authorize, got %q", gotProviderParam)
+	}
+	if sess.Email != "um@exorig.dev" || sess.OrgID != "org_01UM" {
+		t.Fatalf("unexpected session: %+v", sess)
+	}
+}

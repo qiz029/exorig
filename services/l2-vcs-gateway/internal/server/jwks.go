@@ -44,10 +44,13 @@ type jwkKey struct {
 	E   string `json:"e"`
 }
 
+const workosUserManagementIssuerPrefix = "https://api.workos.com/user_management/"
+
 // CognitoJWKSVerifier verifies RS256 OIDC JWTs (Amazon Cognito and standard OIDC / WorkOS AuthKit)
 // against a remote JWKS endpoint with in-memory key caching and automatic key-rotation refresh.
 type CognitoJWKSVerifier struct {
 	issuer                 string
+	allowedIssuers         map[string]struct{}
 	jwksURL                string
 	allowedClients         map[string]struct{}
 	requireCognitoTokenUse bool
@@ -63,14 +66,30 @@ type CognitoJWKSVerifier struct {
 }
 
 // DefaultJWKSURL derives the default JWKS endpoint URL from an OIDC issuer:
-// `<issuer>/oauth2/jwks` for `*.authkit.app` (WorkOS AuthKit), and
-// `<issuer>/.well-known/jwks.json` for Cognito and other standard OIDC issuers.
+//   - `https://api.workos.com/sso/jwks/<client_id>` for WorkOS User Management issuers
+//   - `<issuer>/oauth2/jwks` for `*.authkit.app` (WorkOS AuthKit)
+//   - `<issuer>/.well-known/jwks.json` for Cognito and other standard OIDC issuers.
 func DefaultJWKSURL(issuer string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(issuer), "/")
+	if cid := extractWorkOSUserManagementClientID(trimmed); cid != "" {
+		return "https://api.workos.com/sso/jwks/" + cid
+	}
 	if isAuthKitIssuer(trimmed) {
 		return trimmed + "/oauth2/jwks"
 	}
 	return trimmed + "/.well-known/jwks.json"
+}
+
+func extractWorkOSUserManagementClientID(issuer string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(issuer), "/")
+	if !strings.HasPrefix(trimmed, workosUserManagementIssuerPrefix) {
+		return ""
+	}
+	cid := strings.TrimPrefix(trimmed, workosUserManagementIssuerPrefix)
+	if cid == "" || strings.Contains(cid, "/") {
+		return ""
+	}
+	return cid
 }
 
 func isAuthKitIssuer(issuer string) bool {
@@ -88,13 +107,25 @@ func isCognitoIssuer(issuer string) bool {
 
 // NewCognitoJWKSVerifier constructs an OIDC/JWKS RS256 verifier.
 func NewCognitoJWKSVerifier(cfg CognitoJWKSConfig) (*CognitoJWKSVerifier, error) {
-	issuer := strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/")
-	if issuer == "" {
+	allowedIssuers := make(map[string]struct{})
+	var primaryIssuer string
+	for _, raw := range strings.Split(cfg.Issuer, ",") {
+		trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if trimmed == "" {
+			continue
+		}
+		if primaryIssuer == "" {
+			primaryIssuer = trimmed
+		}
+		allowedIssuers[trimmed] = struct{}{}
+	}
+	if primaryIssuer == "" {
 		return nil, errors.New("oidc jwks verifier requires non-empty issuer")
 	}
+
 	jwksURL := strings.TrimSpace(cfg.JWKSURL)
 	if jwksURL == "" {
-		jwksURL = DefaultJWKSURL(issuer)
+		jwksURL = DefaultJWKSURL(primaryIssuer)
 	}
 	cacheTTL := cfg.CacheTTL
 	if cacheTTL <= 0 {
@@ -119,11 +150,20 @@ func NewCognitoJWKSVerifier(cfg CognitoJWKSConfig) (*CognitoJWKSVerifier, error)
 		}
 	}
 
+	requireCognito := cfg.RequireCognitoTokenUse || isCognitoIssuer(primaryIssuer)
+	if !requireCognito {
+		// WorkOS User Management JWTs encode `iss` as `https://api.workos.com/user_management/<client_id>`.
+		for cid := range allowed {
+			allowedIssuers[workosUserManagementIssuerPrefix+cid] = struct{}{}
+		}
+	}
+
 	return &CognitoJWKSVerifier{
-		issuer:                 issuer,
+		issuer:                 primaryIssuer,
+		allowedIssuers:         allowedIssuers,
 		jwksURL:                jwksURL,
 		allowedClients:         allowed,
-		requireCognitoTokenUse: cfg.RequireCognitoTokenUse || isCognitoIssuer(issuer),
+		requireCognitoTokenUse: requireCognito,
 		cacheTTL:               cacheTTL,
 		refreshCooldown:        cooldown,
 		httpClient:             client,
@@ -189,9 +229,9 @@ func (v *CognitoJWKSVerifier) Verify(ctx context.Context, rawToken string) (Iden
 		return Identity{}, errors.New("invalid jwt payload json")
 	}
 
-	// Validate issuer.
+	// Validate issuer against allowed issuers (configured issuers + WorkOS User Management issuers).
 	iss, _ := claims["iss"].(string)
-	if strings.TrimRight(iss, "/") != v.issuer {
+	if _, ok := v.allowedIssuers[strings.TrimRight(iss, "/")]; !ok {
 		return Identity{}, fmt.Errorf("jwt issuer mismatch: got %q", iss)
 	}
 
@@ -291,6 +331,14 @@ func (v *CognitoJWKSVerifier) matchesAllowedClient(claims map[string]any, tokenU
 	if azp, _ := claims["azp"].(string); azp != "" {
 		if _, ok := v.allowedClients[azp]; ok {
 			return true
+		}
+	}
+	// WorkOS User Management access tokens omit `aud`/`azp` and encode client_id in `iss`.
+	if iss, _ := claims["iss"].(string); iss != "" {
+		if cid := extractWorkOSUserManagementClientID(iss); cid != "" {
+			if _, ok := v.allowedClients[cid]; ok {
+				return true
+			}
 		}
 	}
 	return false

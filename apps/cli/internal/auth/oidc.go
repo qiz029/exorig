@@ -201,12 +201,28 @@ func Login(ctx context.Context, opts LoginOptions) (*config.Session, error) {
 	}
 
 	if opts.UseDeviceFlow && opts.AuthProvider == config.AuthProviderWorkOS {
+		// WorkOS User Management (`client_...`) uses https://api.workos.com/user_management/authorize/device
+		// & /user_management/authenticate (verified live HTTP 200); if a custom non-WorkOS OIDC discovery
+		// server is used in tests or Connect OAuth apps, DiscoverMetadata + loginDeviceFlow handles it.
 		return loginWorkOSDeviceFlow(ctx, opts)
 	}
 
-	meta, err := DiscoverMetadata(ctx, opts.HTTPClient, opts.Authority)
-	if err != nil {
-		return nil, err
+	var meta *OIDCProviderMetadata
+	var err error
+	if opts.AuthProvider == config.AuthProviderWorkOS && strings.Contains(strings.ToLower(opts.Authority), "authkit.app") {
+		// WorkOS AuthKit User Management PKCE uses api.workos.com/user_management/{authorize,authenticate}
+		// (whereas *.authkit.app/oauth2/* is reserved for WorkOS Connect third-party OAuth apps).
+		apiBase := strings.TrimRight(opts.WorkOSAPIBaseURL, "/")
+		meta = &OIDCProviderMetadata{
+			Issuer:                strings.TrimRight(opts.Authority, "/"),
+			AuthorizationEndpoint: apiBase + "/user_management/authorize",
+			TokenEndpoint:         apiBase + "/user_management/authenticate",
+		}
+	} else {
+		meta, err = DiscoverMetadata(ctx, opts.HTTPClient, opts.Authority)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if opts.UseDeviceFlow {
@@ -320,10 +336,14 @@ func loginPKCELocalhost(ctx context.Context, meta *OIDCProviderMetadata, opts Lo
 		"response_type":         {"code"},
 		"client_id":             {opts.ClientID},
 		"redirect_uri":          {redirectURI},
-		"scope":                 {opts.Scopes},
 		"state":                 {state},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
+	}
+	if opts.AuthProvider == config.AuthProviderWorkOS && strings.Contains(meta.AuthorizationEndpoint, "/user_management/authorize") {
+		params.Set("provider", "authkit")
+	} else {
+		params.Set("scope", opts.Scopes)
 	}
 	authURL := authBase + "?" + params.Encode()
 
