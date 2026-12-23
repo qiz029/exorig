@@ -3,8 +3,11 @@ import type { IncomingMessage } from 'node:http';
 
 export interface AuthClaims {
   sub: string;
-  tenantId: string;
+  tenantId?: string;
+  role?: string;
   email?: string;
+  username?: string;
+  tokenUse?: 'id' | 'access';
   scopes?: string[];
   exp?: number;
   iss?: string;
@@ -24,6 +27,13 @@ export class AuthError extends Error {
   }
 }
 
+export function requireTenantId(claims: AuthClaims): string {
+  if (!claims.tenantId || claims.tenantId.trim().length === 0) {
+    throw new AuthError('JWT missing required tenant_id claim', 403);
+  }
+  return claims.tenantId;
+}
+
 function base64UrlEncode(input: Buffer | string): string {
   return Buffer.from(input)
     .toString('base64')
@@ -41,8 +51,12 @@ function base64UrlDecode(input: string): Buffer {
 export function signHs256Jwt(
   claims: {
     sub: string;
-    tenant_id: string;
+    tenant_id?: string;
+    'custom:tenant_id'?: string;
+    role?: string;
+    'custom:role'?: string;
     email?: string;
+    username?: string;
     scopes?: string[];
     exp?: number;
     iss?: string;
@@ -122,14 +136,23 @@ export class Hs256JwtVerifier implements JwtVerifier {
     }
 
     const tenantId =
-      (typeof payload['custom:tenant_id'] === 'string'
-        ? payload['custom:tenant_id']
+      (typeof payload['custom:tenant_id'] === 'string' &&
+      payload['custom:tenant_id'].trim().length > 0
+        ? payload['custom:tenant_id'].trim()
         : undefined) ??
-      (typeof payload.tenant_id === 'string' ? payload.tenant_id : undefined);
+      (typeof payload.tenant_id === 'string' &&
+      payload.tenant_id.trim().length > 0
+        ? payload.tenant_id.trim()
+        : undefined);
 
-    if (!tenantId) {
-      throw new AuthError('JWT missing required tenant_id claim', 403);
-    }
+    const role =
+      (typeof payload['custom:role'] === 'string' &&
+      payload['custom:role'].trim().length > 0
+        ? payload['custom:role'].trim()
+        : undefined) ??
+      (typeof payload.role === 'string' && payload.role.trim().length > 0
+        ? payload.role.trim()
+        : undefined);
 
     const sub = typeof payload.sub === 'string' ? payload.sub : '';
     if (!sub) {
@@ -139,7 +162,10 @@ export class Hs256JwtVerifier implements JwtVerifier {
     return {
       sub,
       tenantId,
+      role,
       email: typeof payload.email === 'string' ? payload.email : undefined,
+      username:
+        typeof payload.username === 'string' ? payload.username : undefined,
       scopes: Array.isArray(payload.scopes)
         ? payload.scopes.filter((s): s is string => typeof s === 'string')
         : undefined,

@@ -75,3 +75,93 @@ func TestClientAuthHeadersAndEndpoints(t *testing.T) {
 		t.Fatalf("unexpected export result: %+v", exp)
 	}
 }
+
+func TestWrappedL3EnvelopesAlignment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": map[string]any{
+					"tenant_id":               "tenant-live",
+					"budget_usd_monthly":      200.0,
+					"spent_usd_current_month": 64.25,
+					"max_concurrent_machines": 4,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/invites":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["ttl_hours"] != float64(48) || body["expires_in_hours"] != float64(48) {
+				http.Error(w, "expected ttl_hours and expires_in_hours", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"invite": map[string]any{
+					"code":                    "EXOR-WRAPPED-1234",
+					"budget_usd_monthly":      150.0,
+					"max_concurrent_machines": 4,
+					"expires_at":              "2026-12-25T00:00:00Z",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invites/redeem":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": map[string]any{
+					"tenant_id": "tenant-joined",
+				},
+				"role":                   "operator",
+				"token_refresh_required": true,
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/tenant/byok/anthropic":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"provider": map[string]any{
+					"provider":   "anthropic",
+					"configured": true,
+					"last4":      "4321",
+					"updated_at": "2026-12-23T14:00:00Z",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok-123", "tenant-live")
+	c.HTTPClient = srv.Client()
+
+	tenant, err := c.GetTenant(context.Background())
+	if err != nil {
+		t.Fatalf("GetTenant wrapped failed: %v", err)
+	}
+	if tenant.TenantID != "tenant-live" || tenant.SpentUSD != 64.25 {
+		t.Fatalf("unexpected tenant profile: %+v", tenant)
+	}
+
+	inv, err := c.CreateTenantInvite(context.Background(), CreateInviteRequest{
+		BudgetUSDMonthly:      150,
+		MaxConcurrentMachines: 4,
+		ExpiresInHours:        48,
+	})
+	if err != nil {
+		t.Fatalf("CreateTenantInvite wrapped failed: %v", err)
+	}
+	if inv.EffectiveCode() != "EXOR-WRAPPED-1234" {
+		t.Fatalf("unexpected invite code: %+v", inv)
+	}
+
+	redeemed, err := c.RedeemInvite(context.Background(), RedeemInviteRequest{Code: "EXOR-WRAPPED-1234"})
+	if err != nil {
+		t.Fatalf("RedeemInvite wrapped failed: %v", err)
+	}
+	if redeemed.TenantID != "tenant-joined" || !redeemed.TokenRefreshRequired {
+		t.Fatalf("unexpected redeem result: %+v", redeemed)
+	}
+
+	byok, err := c.SetBYOK(context.Background(), "anthropic", "sk-ant-test-4321")
+	if err != nil {
+		t.Fatalf("SetBYOK wrapped failed: %v", err)
+	}
+	if byok.Provider != "anthropic" || !byok.Configured || byok.Last4 != "4321" {
+		t.Fatalf("unexpected BYOK wrapped result: %+v", byok)
+	}
+}

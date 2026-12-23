@@ -108,7 +108,8 @@ func DecodeJWTClaims(token string) map[string]any {
 	return claims
 }
 
-// DiscoverMetadata fetches OIDC provider endpoints from /.well-known/openid-configuration.
+// DiscoverMetadata fetches OIDC provider endpoints from /.well-known/openid-configuration,
+// falling back to standard Amazon Cognito Hosted UI OAuth2 paths when targeting a Cognito custom domain (e.g. https://auth.exorig.dev).
 func DiscoverMetadata(ctx context.Context, client *http.Client, authority string) (*OIDCProviderMetadata, error) {
 	if authority == "" {
 		return nil, errors.New("OIDC authority URL is required (set --authority or EXORIG_OIDC_AUTHORITY)")
@@ -116,7 +117,8 @@ func DiscoverMetadata(ctx context.Context, client *http.Client, authority string
 	if client == nil {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
-	endpoint := strings.TrimRight(authority, "/") + "/.well-known/openid-configuration"
+	base := strings.TrimRight(authority, "/")
+	endpoint := base + "/.well-known/openid-configuration"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build discovery request: %w", err)
@@ -126,6 +128,14 @@ func DiscoverMetadata(ctx context.Context, client *http.Client, authority string
 		return nil, fmt.Errorf("fetch OIDC discovery %s: %w", endpoint, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// Cognito custom domains expose /oauth2/authorize & /oauth2/token directly.
+		return &OIDCProviderMetadata{
+			Issuer:                base,
+			AuthorizationEndpoint: base + "/oauth2/authorize",
+			TokenEndpoint:         base + "/oauth2/token",
+		}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return nil, fmt.Errorf("OIDC discovery returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

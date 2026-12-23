@@ -1,0 +1,405 @@
+import * as cdk from 'aws-cdk-lib';
+import { Match, Template } from 'aws-cdk-lib/assertions';
+import { describe, expect, it } from 'vitest';
+import { ExorigHubRuntimeStack } from '../hub';
+import { ExorigEdgeCertsStack, ExorigL0SubstrateStack } from '../l0-substrate';
+import { ExorigL1MachineRuntimeStack } from '../l1-machine-runtime';
+import { ExorigWebEdgeStack } from '../web-edge';
+
+const ACCOUNT = '908244052941';
+const PRIMARY_ENV: cdk.Environment = { account: ACCOUNT, region: 'us-east-2' };
+const EDGE_ENV: cdk.Environment = { account: ACCOUNT, region: 'us-east-1' };
+
+const MOCK_CONTEXT = {
+  'availability-zones:account=908244052941:region=us-east-2': [
+    'us-east-2a',
+    'us-east-2b',
+    'us-east-2c',
+  ],
+  'hosted-zone:account=908244052941:domainName=exorig.dev:region=us-east-1': {
+    Id: '/hostedzone/Z000000000000MOCKZONE',
+    Name: 'exorig.dev.',
+  },
+  'hosted-zone:account=908244052941:domainName=exorig.dev:region=us-east-2': {
+    Id: '/hostedzone/Z000000000000MOCKZONE',
+    Name: 'exorig.dev.',
+  },
+};
+
+function synthWave3Stacks(enableDomain: boolean) {
+  const app = new cdk.App({ context: MOCK_CONTEXT });
+  const domainName = enableDomain ? 'exorig.dev' : undefined;
+
+  const edgeCerts = domainName
+    ? new ExorigEdgeCertsStack(app, 'TestEdgeCertsStack', {
+        env: EDGE_ENV,
+        domainName,
+      })
+    : undefined;
+
+  const l0 = new ExorigL0SubstrateStack(app, 'TestL0Stack', {
+    env: PRIMARY_ENV,
+    crossRegionReferences: true,
+    auth: {
+      baseDomain: 'exorig.dev',
+      enablePrefixDomain: !enableDomain,
+    },
+  });
+
+  const l1 = new ExorigL1MachineRuntimeStack(app, 'TestL1Stack', {
+    env: PRIMARY_ENV,
+    vpc: l0.network.vpc,
+    stateBucket: l0.storage.stateBucket,
+    artifactsBucket: l0.storage.artifactsBucket,
+    machinesTable: l0.storage.machinesTable,
+    encryptionKey: l0.encryptionKey,
+    eventBus: l0.eventBus,
+    oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+    tenantPermissionsBoundary: l0.tenantIsolation.tenantPermissionsBoundary,
+  });
+
+  const webEdge = new ExorigWebEdgeStack(app, 'TestWebEdgeStack', {
+    env: PRIMARY_ENV,
+    crossRegionReferences: true,
+    userPool: l0.auth.userPool,
+    domainName,
+    edgeCertificate: edgeCerts?.edgeCertificate,
+  });
+
+  const hub = new ExorigHubRuntimeStack(app, 'TestHubRuntimeStack', {
+    env: PRIMARY_ENV,
+    vpc: l0.network.vpc,
+    encryptionKey: l0.encryptionKey,
+    eventBus: l0.eventBus,
+    userPool: l0.auth.userPool,
+    oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+    webSpaClientId: l0.auth.webSpaClient.userPoolClientId,
+    cliClientId: l0.auth.cliClient.userPoolClientId,
+    stateBucket: l0.storage.stateBucket,
+    loreBlobsBucket: l0.storage.loreBlobsBucket,
+    artifactsBucket: l0.storage.artifactsBucket,
+    tenantsTable: l0.storage.tenantsTable,
+    machinesTable: l0.storage.machinesTable,
+    leasesTable: l0.storage.leasesTable,
+    checkpointsTable: l0.storage.checkpointsTable,
+    workersTable: l0.storage.workersTable,
+    hubSecurityGroup: l1.securityGroups.hubSecurityGroup,
+    workerSecurityGroup: l1.securityGroups.workerSecurityGroup,
+    workerRole: l1.workerIdentity.role,
+    linuxLaunchTemplateId: l1.launchTemplates.linuxHeadlessTemplate.launchTemplateId ?? '',
+    windowsLaunchTemplateId: l1.launchTemplates.windowsVirtualGuiTemplate.launchTemplateId ?? '',
+    dcvConfigParameterName: l1.dcvGateway.configParameter.parameterName,
+    domainName,
+  });
+
+  return {
+    edgeCertsTemplate: edgeCerts ? Template.fromStack(edgeCerts) : undefined,
+    l0Template: Template.fromStack(l0),
+    webEdgeTemplate: Template.fromStack(webEdge),
+    hubTemplate: Template.fromStack(hub),
+  };
+}
+
+describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev enabled)', () => {
+  const { edgeCertsTemplate, l0Template, webEdgeTemplate, hubTemplate } = synthWave3Stacks(true);
+
+  it('provisions DNS-validated ACM certificate in us-east-1 covering apex, app, and auth subdomains', () => {
+    expect(edgeCertsTemplate).toBeDefined();
+    edgeCertsTemplate!.hasResourceProperties('AWS::CertificateManager::Certificate', {
+      DomainName: 'exorig.dev',
+      SubjectAlternativeNames: ['app.exorig.dev', 'auth.exorig.dev'],
+      ValidationMethod: 'DNS',
+    });
+  });
+
+  it('aligns Cognito Web SPA and CLI callback URLs with app.exorig.dev and localhost', () => {
+    l0Template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      ClientName: 'exorig-web-spa',
+      CallbackURLs: Match.arrayWith([
+        'https://app.exorig.dev/auth/callback',
+        'https://app.exorig.dev',
+        'http://localhost:5173/auth/callback',
+      ]),
+    });
+
+    l0Template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      ClientName: 'exorig-cli',
+      CallbackURLs: Match.arrayWith([
+        'http://127.0.0.1:8765/callback',
+        'https://app.exorig.dev/cli-auth',
+        'http://localhost:5173/cli-auth',
+      ]),
+    });
+
+    // Prefix domain disabled in L0 when custom domain is attached in WebEdgeStack
+    l0Template.resourceCountIs('AWS::Cognito::UserPoolDomain', 0);
+  });
+
+  it('provisions Web Edge S3 (enforceSSL + private), CloudFront OAC + SPA fallback, apex A record, and Cognito custom auth domain depending on apex A record', () => {
+    webEdgeTemplate.hasResourceProperties('AWS::S3::Bucket', {
+      BucketName: 'exorig-web-console-908244052941-us-east-2',
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+    });
+
+    // Enforce SSL on Web Console bucket
+    const policies = webEdgeTemplate.findResources('AWS::S3::BucketPolicy');
+    const hasSslDeny = Object.values(policies).some((p) => {
+      const stmts = p.Properties.PolicyDocument.Statement as Array<{
+        Effect: string;
+        Condition?: { Bool?: Record<string, string> };
+      }>;
+      return stmts.some(
+        (s) => s.Effect === 'Deny' && s.Condition?.Bool?.['aws:SecureTransport'] === 'false',
+      );
+    });
+    expect(hasSslDeny).toBe(true);
+
+    // Modern Origin Access Control (OAC)
+    webEdgeTemplate.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
+
+    // CloudFront SPA fallback (403 & 404 -> /index.html) & custom aliases
+    webEdgeTemplate.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: Match.objectLike({
+        DefaultRootObject: 'index.html',
+        Aliases: ['app.exorig.dev', 'exorig.dev'],
+        CustomErrorResponses: Match.arrayWith([
+          Match.objectLike({
+            ErrorCode: 403,
+            ResponseCode: 200,
+            ResponsePagePath: '/index.html',
+          }),
+          Match.objectLike({
+            ErrorCode: 404,
+            ResponseCode: 200,
+            ResponsePagePath: '/index.html',
+          }),
+        ]),
+      }),
+    });
+
+    // Apex A record for exorig.dev MUST exist and Cognito custom domain MUST depend on it
+    const recordSets = webEdgeTemplate.findResources('AWS::Route53::RecordSet');
+    const apexEntry = Object.entries(recordSets).find(
+      ([, res]) => res.Properties.Name === 'exorig.dev.' && res.Properties.Type === 'A',
+    );
+    expect(apexEntry).toBeDefined();
+    const apexLogicalId = apexEntry![0];
+
+    const customDomains = webEdgeTemplate.findResources('AWS::Cognito::UserPoolDomain');
+    const customDomainEntries = Object.entries(customDomains);
+    expect(customDomainEntries.length).toBe(1);
+    const [, customDomainRes] = customDomainEntries[0];
+    expect(customDomainRes.Properties.Domain).toBe('auth.exorig.dev');
+    expect(customDomainRes.DependsOn).toContain(apexLogicalId);
+
+    // app.exorig.dev and auth.exorig.dev A records
+    webEdgeTemplate.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'app.exorig.dev.',
+      Type: 'A',
+    });
+    webEdgeTemplate.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'auth.exorig.dev.',
+      Type: 'A',
+    });
+  });
+
+  it('provisions Hub Runtime c7i.xlarge x86_64 with IMDSv2 (hop=2), zero port 22, encrypted EBS, TLS 1.3 ALB (3600s idle timeout), and strict least-privilege IAM', () => {
+    // Regional us-east-2 ACM cert for api & dcv
+    hubTemplate.hasResourceProperties('AWS::CertificateManager::Certificate', {
+      DomainName: 'api.exorig.dev',
+      SubjectAlternativeNames: ['dcv.exorig.dev'],
+      ValidationMethod: 'DNS',
+    });
+
+    // Launch Template: c7i.xlarge, IMDSv2 required + hop limit 2, encrypted gp3 DeleteOnTermination, no SSH key
+    hubTemplate.hasResourceProperties('AWS::EC2::LaunchTemplate', {
+      LaunchTemplateName: 'exorig-hub-runtime-x86-64',
+      LaunchTemplateData: Match.objectLike({
+        InstanceType: 'c7i.xlarge',
+        MetadataOptions: {
+          HttpEndpoint: 'enabled',
+          HttpTokens: 'required',
+          HttpPutResponseHopLimit: 2,
+        },
+        BlockDeviceMappings: [
+          Match.objectLike({
+            DeviceName: '/dev/xvda',
+            Ebs: Match.objectLike({
+              VolumeSize: 100,
+              VolumeType: 'gp3',
+              Encrypted: true,
+              DeleteOnTermination: true,
+            }),
+          }),
+        ],
+      }),
+    });
+
+    const hubLts = hubTemplate.findResources('AWS::EC2::LaunchTemplate');
+    for (const lt of Object.values(hubLts)) {
+      expect(lt.Properties.LaunchTemplateData.KeyName).toBeUndefined();
+    }
+
+    // ZERO inbound port 22 across all Hub SGs
+    const sgs = hubTemplate.findResources('AWS::EC2::SecurityGroup');
+    const standaloneIngress = hubTemplate.findResources('AWS::EC2::SecurityGroupIngress');
+    const assertNotPort22 = (rule: { FromPort?: number; ToPort?: number; IpProtocol?: string }) => {
+      if (rule.IpProtocol === '-1') {
+        throw new Error('Wildcard all-ports ingress rule forbidden in Hub SGs');
+      }
+      if (typeof rule.FromPort === 'number' && typeof rule.ToPort === 'number') {
+        expect(rule.FromPort <= 22 && rule.ToPort >= 22).toBe(false);
+      }
+    };
+    for (const sg of Object.values(sgs)) {
+      for (const rule of (sg.Properties.SecurityGroupIngress ?? []) as Array<{
+        FromPort?: number;
+        ToPort?: number;
+        IpProtocol?: string;
+      }>) {
+        assertNotPort22(rule);
+      }
+    }
+    for (const rule of Object.values(standaloneIngress)) {
+      assertNotPort22(
+        rule.Properties as { FromPort?: number; ToPort?: number; IpProtocol?: string },
+      );
+    }
+
+    // ALB: 3600s idle timeout, TLS 1.3 HTTPS listener, /healthz target groups, api.exorig.dev DNS
+    hubTemplate.hasResourceProperties('AWS::ElasticLoadBalancingV2::LoadBalancer', {
+      Name: 'exorig-hub-alb',
+      Scheme: 'internet-facing',
+      LoadBalancerAttributes: Match.arrayWith([
+        { Key: 'idle_timeout.timeout_seconds', Value: '3600' },
+        { Key: 'routing.http.drop_invalid_header_fields.enabled', Value: 'true' },
+      ]),
+    });
+
+    hubTemplate.hasResourceProperties('AWS::ElasticLoadBalancingV2::Listener', {
+      Port: 443,
+      Protocol: 'HTTPS',
+      SslPolicy: 'ELBSecurityPolicy-TLS13-1-2-Res-2021-06',
+    });
+
+    hubTemplate.hasResourceProperties('AWS::ElasticLoadBalancingV2::TargetGroup', {
+      Port: 8080,
+      HealthCheckPath: '/healthz',
+    });
+
+    hubTemplate.hasResourceProperties('AWS::ElasticLoadBalancingV2::TargetGroup', {
+      Port: 8081,
+      HealthCheckPath: '/healthz',
+    });
+
+    hubTemplate.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: 'api.exorig.dev.',
+      Type: 'A',
+    });
+
+    // Hub IAM Role scoping checks: Secrets Manager prefix, Cognito pool, EC2 Project=exorig, PassRole
+    hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowTenantByokSecretsPrefixOnly',
+            Effect: 'Allow',
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':secretsmanager:us-east-2:908244052941:secret:exorig/tenants/*',
+                ],
+              ],
+            },
+          }),
+          Match.objectLike({
+            Sid: 'AllowCognitoTenantAttributeAdminOnPoolOnly',
+            Effect: 'Allow',
+            Action: [
+              'cognito-idp:AdminUpdateUserAttributes',
+              'cognito-idp:AdminGetUser',
+              'cognito-idp:ListUsers',
+            ],
+          }),
+          Match.objectLike({
+            Sid: 'AllowRunTaggedExorigWorkerInstances',
+            Effect: 'Allow',
+            Action: 'ec2:RunInstances',
+            Condition: {
+              StringEquals: {
+                'aws:RequestTag/Project': 'exorig',
+              },
+            },
+          }),
+          Match.objectLike({
+            Sid: 'AllowPassWorkerRoleToEc2Only',
+            Effect: 'Allow',
+            Action: 'iam:PassRole',
+            Condition: {
+              StringEquals: {
+                'iam:PassedToService': 'ec2.amazonaws.com',
+              },
+            },
+          }),
+        ]),
+      },
+    });
+  });
+});
+
+describe('Wave 3: Fallback mode without custom domain (enableDomain=false)', () => {
+  const { edgeCertsTemplate, l0Template, webEdgeTemplate, hubTemplate } = synthWave3Stacks(false);
+
+  it('synthesizes cleanly without Route 53 HostedZone lookups or ACM certificates', () => {
+    expect(edgeCertsTemplate).toBeUndefined();
+    l0Template.resourceCountIs('AWS::Cognito::UserPoolDomain', 1);
+    webEdgeTemplate.resourceCountIs('AWS::Route53::RecordSet', 0);
+    webEdgeTemplate.resourceCountIs('AWS::Cognito::UserPoolDomain', 0);
+    webEdgeTemplate.resourceCountIs('AWS::CloudFront::Distribution', 1);
+    hubTemplate.resourceCountIs('AWS::CertificateManager::Certificate', 0);
+    hubTemplate.resourceCountIs('AWS::Route53::RecordSet', 0);
+    hubTemplate.resourceCountIs('AWS::ElasticLoadBalancingV2::LoadBalancer', 1);
+  });
+});
+
+describe('Wave 3: Imported us-east-1 edgeCertificateArn mode (SCP-compatible us-east-2 only CFN)', () => {
+  it('imports a pre-validated us-east-1 ACM ARN cleanly without requiring a us-east-1 CFN stack', () => {
+    const app = new cdk.App({ context: MOCK_CONTEXT });
+    const l0 = new ExorigL0SubstrateStack(app, 'TestImportedL0', {
+      env: PRIMARY_ENV,
+      auth: { baseDomain: 'exorig.dev', enablePrefixDomain: false },
+    });
+    const certArn =
+      'arn:aws:acm:us-east-1:908244052941:certificate/b73d2987-559b-47ea-ba81-56a331f396e3';
+    const webEdge = new ExorigWebEdgeStack(app, 'TestImportedWebEdge', {
+      env: PRIMARY_ENV,
+      userPool: l0.auth.userPool,
+      domainName: 'exorig.dev',
+      edgeCertificateArn: certArn,
+    });
+    const template = Template.fromStack(webEdge);
+    template.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: Match.objectLike({
+        Aliases: ['app.exorig.dev', 'exorig.dev'],
+        ViewerCertificate: Match.objectLike({
+          AcmCertificateArn: certArn,
+        }),
+      }),
+    });
+    template.hasResourceProperties('AWS::Cognito::UserPoolDomain', {
+      Domain: 'auth.exorig.dev',
+      CustomDomainConfig: {
+        CertificateArn: certArn,
+      },
+    });
+  });
+});

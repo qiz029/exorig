@@ -120,6 +120,73 @@ type ExportCheckpointResult struct {
 	LargeFilePolicy string `json:"large_file_policy"`
 }
 
+type TenantProfile struct {
+	TenantID              string  `json:"tenant_id"`
+	Name                  string  `json:"name,omitempty"`
+	BudgetUSDMonthly      float64 `json:"budget_usd_monthly"`
+	SpentUSD              float64 `json:"spent_usd"`
+	SpentUSDCurrentMonth  float64 `json:"spent_usd_current_month,omitempty"`
+	MaxConcurrentMachines int     `json:"max_concurrent_machines"`
+	RunningMachines       int     `json:"running_machines"`
+	Role                  string  `json:"role,omitempty"`
+	HardStopTriggered     bool    `json:"hard_stop_triggered"`
+	CreatedAt             string  `json:"created_at,omitempty"`
+}
+
+func (p *TenantProfile) normalize() {
+	if p.SpentUSD == 0 && p.SpentUSDCurrentMonth > 0 {
+		p.SpentUSD = p.SpentUSDCurrentMonth
+	}
+}
+
+type CreateInviteRequest struct {
+	BudgetUSDMonthly      float64 `json:"budget_usd_monthly"`
+	MaxConcurrentMachines int     `json:"max_concurrent_machines"`
+	ExpiresInHours        int     `json:"expires_in_hours,omitempty"`
+	TTLHours              int     `json:"ttl_hours,omitempty"`
+}
+
+type TenantInvite struct {
+	Code                  string  `json:"code"`
+	InviteCode            string  `json:"invite_code,omitempty"`
+	BudgetUSDMonthly      float64 `json:"budget_usd_monthly"`
+	MaxConcurrentMachines int     `json:"max_concurrent_machines"`
+	ExpiresAt             string  `json:"expires_at"`
+	CreatedBy             string  `json:"created_by,omitempty"`
+}
+
+// EffectiveCode normalizes code vs invite_code response fields.
+func (i TenantInvite) EffectiveCode() string {
+	if i.Code != "" {
+		return i.Code
+	}
+	return i.InviteCode
+}
+
+type RedeemInviteRequest struct {
+	Code       string `json:"code"`
+	TenantName string `json:"tenant_name,omitempty"`
+}
+
+type RedeemInviteResponse struct {
+	TenantID             string `json:"tenant_id"`
+	Role                 string `json:"role"`
+	TokenRefreshRequired bool   `json:"token_refresh_required"`
+	RequiresTokenRefresh bool   `json:"requires_token_refresh,omitempty"`
+	Message              string `json:"message,omitempty"`
+}
+
+type BYOKProviderStatus struct {
+	Provider   string `json:"provider"`
+	Configured bool   `json:"configured"`
+	Last4      string `json:"last4,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+}
+
+type SetBYOKRequest struct {
+	APIKey string `json:"api_key"`
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	if c.BaseURL == "" {
 		return fmt.Errorf("API base URL is empty; pass --api-url or set EXORIG_API_URL")
@@ -237,4 +304,119 @@ func (c *Client) ExportCheckpoint(ctx context.Context, checkpointID string, req 
 		return nil, err
 	}
 	return &result, nil
+}
+
+func (c *Client) GetTenant(ctx context.Context) (*TenantProfile, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tenant", nil, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Tenant *TenantProfile `json:"tenant"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Tenant != nil {
+		wrapper.Tenant.normalize()
+		return wrapper.Tenant, nil
+	}
+	var profile TenantProfile
+	if err := json.Unmarshal(raw, &profile); err != nil {
+		return nil, fmt.Errorf("decode tenant profile: %w", err)
+	}
+	profile.normalize()
+	return &profile, nil
+}
+
+func (c *Client) CreateTenantInvite(ctx context.Context, req CreateInviteRequest) (*TenantInvite, error) {
+	if req.TTLHours == 0 && req.ExpiresInHours > 0 {
+		req.TTLHours = req.ExpiresInHours
+	}
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/invites", req, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Invite *TenantInvite `json:"invite"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Invite != nil {
+		inv := wrapper.Invite
+		if inv.Code == "" && inv.InviteCode != "" {
+			inv.Code = inv.InviteCode
+		}
+		return inv, nil
+	}
+	var inv TenantInvite
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		return nil, fmt.Errorf("decode invite response: %w", err)
+	}
+	if inv.Code == "" && inv.InviteCode != "" {
+		inv.Code = inv.InviteCode
+	}
+	return &inv, nil
+}
+
+func (c *Client) RedeemInvite(ctx context.Context, req RedeemInviteRequest) (*RedeemInviteResponse, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/invites/redeem", req, &raw); err != nil {
+		return nil, err
+	}
+	var res RedeemInviteResponse
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, fmt.Errorf("decode redeem invite response: %w", err)
+	}
+	if res.TenantID == "" {
+		var nested struct {
+			Tenant *TenantProfile `json:"tenant"`
+		}
+		if err := json.Unmarshal(raw, &nested); err == nil && nested.Tenant != nil {
+			res.TenantID = nested.Tenant.TenantID
+		}
+	}
+	return &res, nil
+}
+
+func (c *Client) ListBYOK(ctx context.Context) ([]BYOKProviderStatus, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tenant/byok", nil, &raw); err != nil {
+		return nil, err
+	}
+	var list []BYOKProviderStatus
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, nil
+	}
+	var wrapper struct {
+		Providers []BYOKProviderStatus `json:"providers"`
+		Items     []BYOKProviderStatus `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return nil, fmt.Errorf("decode BYOK list response: %w", err)
+	}
+	if len(wrapper.Providers) > 0 {
+		return wrapper.Providers, nil
+	}
+	return wrapper.Items, nil
+}
+
+func (c *Client) SetBYOK(ctx context.Context, provider, apiKey string) (*BYOKProviderStatus, error) {
+	var raw json.RawMessage
+	path := fmt.Sprintf("/api/v1/tenant/byok/%s", url.PathEscape(provider))
+	if err := c.doJSON(ctx, http.MethodPut, path, SetBYOKRequest{APIKey: apiKey}, &raw); err != nil {
+		return nil, err
+	}
+	// Handle both wrapped `{ "provider": { "provider": "anthropic", ... } }` and flat `{ "provider": "anthropic", ... }`
+	var wrapped struct {
+		Provider *BYOKProviderStatus `json:"provider"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err == nil && wrapped.Provider != nil && wrapped.Provider.Provider != "" {
+		return wrapped.Provider, nil
+	}
+	var status BYOKProviderStatus
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return nil, fmt.Errorf("decode BYOK status response: %w", err)
+	}
+	return &status, nil
+}
+
+func (c *Client) DeleteBYOK(ctx context.Context, provider string) error {
+	path := fmt.Sprintf("/api/v1/tenant/byok/%s", url.PathEscape(provider))
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
 }

@@ -68,3 +68,26 @@ func TestLoadSessionMissingFile(t *testing.T) {
 		t.Fatal("expected error when loading missing session file")
 	}
 }
+
+func TestDefaultProductionEndpoints(t *testing.T) {
+	t.Setenv("EXORIG_API_URL", "")
+	t.Setenv("EXORIG_OIDC_AUTHORITY", "")
+	t.Setenv("EXORIG_OIDC_CLIENT_ID", "")
+	t.Setenv("EXORIG_WEB_URL", "")
+
+	if got := ResolveAPIBaseURL(""); got != "https://api.exorig.dev" {
+		t.Fatalf("unexpected default API URL: %q", got)
+	}
+	if got := ResolveOIDCAuthority(""); got != "https://auth.exorig.dev" {
+		t.Fatalf("unexpected default OIDC authority: %q", got)
+	}
+	if got := ResolveOIDCClientID(""); got != "8n5uni9emuim0ahnstue264bv" {
+		t.Fatalf("unexpected default CLI client ID: %q", got)
+	}
+	if got := ResolveWebConsoleURL(""); got != "https://app.exorig.dev" {
+		t.Fatalf("unexpected default Web URL: %q", got)
+	}
+	if got := ResolveAPIBaseURL("https://custom.example.com"); got != "https://custom.example.com" {
+		t.Fatalf("flag override failed: %q", got)
+	}
+}

@@ -1,14 +1,20 @@
 import type {
   AcpStreamEvent,
   ApprovalRequest,
+  ByokProviderStatus,
   LeaseLock,
   SemanticCheckpoint,
   TenantBudgetUsage,
+  TenantInvite,
+  TenantProfile,
   WorkerRecord,
 } from '../types/exorig';
 
 export interface DemoTenantDataset {
   budget: TenantBudgetUsage;
+  tenantProfile: TenantProfile;
+  invites: TenantInvite[];
+  byokProviders: ByokProviderStatus[];
   workers: WorkerRecord[];
   acpEvents: AcpStreamEvent[];
   approvals: ApprovalRequest[];
@@ -440,8 +446,52 @@ export function createInitialDemoDataset(tenantId: string): DemoTenantDataset {
     },
   ];
 
+  const tenantProfile: TenantProfile = {
+    tenant_id: budget.tenant_id,
+    name: budget.tenant_name,
+    budget_usd_monthly: budget.budget_usd_monthly,
+    max_concurrent_machines: budget.max_concurrent_machines,
+    spent_usd: budget.spent_usd,
+    running_machines: budget.running_machines,
+    role: 'admin',
+    created_at: '2026-12-01T00:00:00Z',
+  };
+
+  const invites: TenantInvite[] = [
+    {
+      code: 'EXOR-INV-8K4M-29PQ',
+      budget_usd_monthly: 150,
+      max_concurrent_machines: 4,
+      expires_at: '2026-12-30T18:00:00Z',
+      created_by: 'alex.chen@exorig.dev',
+      redeemed: false,
+    },
+  ];
+
+  const byokProviders: ByokProviderStatus[] = [
+    {
+      provider: 'anthropic',
+      configured: true,
+      last4: '4a9f',
+      updated_at: '2026-12-22T14:18:00Z',
+    },
+    {
+      provider: 'openai',
+      configured: true,
+      last4: '9c2e',
+      updated_at: '2026-12-21T09:42:00Z',
+    },
+    {
+      provider: 'google',
+      configured: false,
+    },
+  ];
+
   return {
     budget,
+    tenantProfile,
+    invites,
+    byokProviders,
     workers,
     acpEvents,
     approvals,

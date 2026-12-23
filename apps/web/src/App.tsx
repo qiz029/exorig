@@ -9,6 +9,7 @@ import {
   OctagonAlert,
   Server,
   ShieldQuestion,
+  Sliders,
   Terminal,
   ToggleLeft,
   ToggleRight,
@@ -22,22 +23,28 @@ import { ApprovalQueuePanel } from './components/ApprovalQueuePanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
+import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
+import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
 import type {
   AcpStreamEvent,
   AgentType,
   ApprovalRequest,
+  ByokProvider,
+  ByokProviderStatus,
   DisplayStreamTicket,
   LargeFilePolicy,
   LeaseLock,
   SemanticCheckpoint,
   SpawnWorkerInput,
   TenantBudgetUsage,
+  TenantInvite,
+  TenantProfile,
   WorkerRecord,
 } from './types/exorig';
 
-type ConsoleTab = 'overview' | 'acp' | 'workers' | 'approvals' | 'checkpoints' | 'budget';
+type ConsoleTab = 'overview' | 'acp' | 'workers' | 'approvals' | 'checkpoints' | 'budget' | 'settings';
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
@@ -60,10 +67,13 @@ const ConsoleShell: React.FC = () => {
   const [selectedAgent, setSelectedAgent] = useState<AgentType>('claude-code');
   const [toast, setToast] = useState<string | null>(null);
 
-  const tenantId = session?.user.tenant_id ?? 'tenant-alpha';
+  const tenantId = session?.user.tenant_id || 'tenant-alpha';
   const initialData = useMemo(() => createInitialDemoDataset(tenantId), [tenantId]);
 
   const [budget, setBudget] = useState<TenantBudgetUsage>(initialData.budget);
+  const [tenantProfile, setTenantProfile] = useState<TenantProfile>(initialData.tenantProfile);
+  const [invites, setInvites] = useState<TenantInvite[]>(initialData.invites);
+  const [byokProviders, setByokProviders] = useState<ByokProviderStatus[]>(initialData.byokProviders);
   const [workers, setWorkers] = useState<WorkerRecord[]>(initialData.workers);
   const [acpEvents, setAcpEvents] = useState<AcpStreamEvent[]>(initialData.acpEvents);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(initialData.approvals);
@@ -75,6 +85,9 @@ const ConsoleShell: React.FC = () => {
   // Reset demo state when switching tenants
   useEffect(() => {
     setBudget(initialData.budget);
+    setTenantProfile(initialData.tenantProfile);
+    setInvites(initialData.invites);
+    setByokProviders(initialData.byokProviders);
     setWorkers(initialData.workers);
     setAcpEvents(initialData.acpEvents);
     setApprovals(initialData.approvals);
@@ -86,24 +99,36 @@ const ConsoleShell: React.FC = () => {
     if (!session || session.mode !== 'oidc' || !config.apiBaseUrl) return null;
     return new ExoRigApiClient({
       baseUrl: config.apiBaseUrl,
-      accessToken: session.access_token,
+      accessToken: session.id_token ?? session.access_token,
       tenantId: session.user.tenant_id,
     });
   }, [config.apiBaseUrl, session]);
 
-  // If connected to a live Control Plane API, hydrate state from live endpoints
+  // If connected to a live Control Plane API and onboarded, hydrate state from live endpoints
   useEffect(() => {
-    if (!apiClient) return;
+    if (!apiClient || session?.needs_onboarding) return;
     let cancelled = false;
     Promise.allSettled([
       apiClient.getBudgetUsage(),
+      apiClient.getTenant(),
+      apiClient.listByok(),
       apiClient.listWorkers(),
       apiClient.listApprovals(),
       apiClient.listCheckpoints(),
       apiClient.listLeaseLocks(),
-    ]).then(([bRes, wRes, aRes, cRes, lRes]) => {
+    ]).then(([bRes, tRes, byokRes, wRes, aRes, cRes, lRes]) => {
       if (cancelled) return;
       if (bRes.status === 'fulfilled') setBudget(bRes.value);
+      if (tRes.status === 'fulfilled') {
+        setTenantProfile(tRes.value);
+        setBudget((prev) => ({
+          ...prev,
+          tenant_id: tRes.value.tenant_id,
+          budget_usd_monthly: tRes.value.budget_usd_monthly,
+          max_concurrent_machines: tRes.value.max_concurrent_machines,
+        }));
+      }
+      if (byokRes.status === 'fulfilled') setByokProviders(byokRes.value);
       if (wRes.status === 'fulfilled') setWorkers(wRes.value);
       if (aRes.status === 'fulfilled') setApprovals(aRes.value);
       if (cRes.status === 'fulfilled') setCheckpoints(cRes.value);
@@ -112,7 +137,7 @@ const ConsoleShell: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [apiClient]);
+  }, [apiClient, session?.needs_onboarding]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -148,10 +173,97 @@ const ConsoleShell: React.FC = () => {
     return <LoginScreen />;
   }
 
+  if (session.needs_onboarding) {
+    return <InviteRedeemView />;
+  }
+
+  const isAdmin =
+    session.user.roles.includes('admin') ||
+    session.user.roles.includes('tenant-admin') ||
+    tenantProfile.role === 'admin';
+
   const hardStopActive =
     budget.hard_stop_triggered || budget.spent_usd >= budget.budget_usd_monthly;
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending').length;
+
+  const handleUpdateTenant = async (patch: {
+    budget_usd_monthly: number;
+    max_concurrent_machines: number;
+  }) => {
+    if (apiClient) {
+      const updated = await apiClient.updateTenant(patch);
+      setTenantProfile(updated);
+      setBudget((prev) => ({
+        ...prev,
+        budget_usd_monthly: updated.budget_usd_monthly,
+        max_concurrent_machines: updated.max_concurrent_machines,
+      }));
+      return;
+    }
+    setTenantProfile((prev) => ({ ...prev, ...patch }));
+    setBudget((prev) => ({
+      ...prev,
+      budget_usd_monthly: patch.budget_usd_monthly,
+      max_concurrent_machines: patch.max_concurrent_machines,
+    }));
+  };
+
+  const handleCreateInvite = async (input: {
+    budget_usd_monthly: number;
+    max_concurrent_machines: number;
+    expires_in_hours: number;
+  }): Promise<TenantInvite> => {
+    if (apiClient) {
+      const created = await apiClient.createTenantInvite(input);
+      setInvites((prev) => [created, ...prev]);
+      return created;
+    }
+    const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const rand2 = Math.random().toString(36).slice(2, 6).toUpperCase();
+    const created: TenantInvite = {
+      code: `EXOR-INV-${rand}-${rand2}`,
+      budget_usd_monthly: input.budget_usd_monthly,
+      max_concurrent_machines: input.max_concurrent_machines,
+      expires_at: new Date(Date.now() + input.expires_in_hours * 3600 * 1000).toISOString(),
+      created_by: session.user.email,
+      redeemed: false,
+    };
+    setInvites((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleSetByok = async (provider: ByokProvider, apiKey: string) => {
+    if (apiClient) {
+      const status = await apiClient.setByok(provider, apiKey);
+      setByokProviders((prev) => {
+        const rest = prev.filter((p) => p.provider !== provider);
+        return [...rest, status];
+      });
+      return;
+    }
+    const last4 = apiKey.slice(-4);
+    const updated: ByokProviderStatus = {
+      provider,
+      configured: true,
+      last4,
+      updated_at: new Date().toISOString(),
+    };
+    setByokProviders((prev) => {
+      const rest = prev.filter((p) => p.provider !== provider);
+      return [...rest, updated];
+    });
+  };
+
+  const handleDeleteByok = async (provider: ByokProvider) => {
+    if (apiClient) {
+      await apiClient.deleteByok(provider);
+    }
+    setByokProviders((prev) => {
+      const rest = prev.filter((p) => p.provider !== provider);
+      return [...rest, { provider, configured: false }];
+    });
+  };
 
   const handleSendPrompt = (workerId: string, agent: AgentType, prompt: string) => {
     const worker = workers.find((w) => w.worker_id === workerId);
@@ -180,7 +292,6 @@ const ConsoleShell: React.FC = () => {
       return;
     }
 
-    // Responsive simulated ACP session/update reply in Local Demo Mode
     window.setTimeout(() => {
       const ackEvent: AcpStreamEvent = {
         id: `evt-${Date.now()}-ack`,
@@ -219,7 +330,7 @@ const ConsoleShell: React.FC = () => {
     const demoTicket: DisplayStreamTicket = {
       worker_id: worker.worker_id,
       machine_id: worker.machine_id ?? 'i-0demo9910',
-      dcv_url: `https://dcv.us-east-2.exorig.local/session/${worker.worker_id}?authToken=oidc-scoped-30m`,
+      dcv_url: `https://dcv.exorig.dev/session/${worker.worker_id}?authToken=oidc-scoped-30m`,
       expires_at: '30m TTL',
       max_bitrate_kbps: 12000,
       session_mode: worker.spec.display,
@@ -521,6 +632,7 @@ const ConsoleShell: React.FC = () => {
     },
     { id: 'checkpoints', label: 'L2 Checkpoints', icon: <Layers className="w-4 h-4" /> },
     { id: 'budget', label: 'L0 Budget Meter', icon: <DollarSign className="w-4 h-4" /> },
+    { id: 'settings', label: 'Tenant & BYOK', icon: <Sliders className="w-4 h-4" /> },
   ];
 
   const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
@@ -537,11 +649,11 @@ const ConsoleShell: React.FC = () => {
               </div>
               <div>
                 <div className="text-sm font-bold tracking-tight text-white">ExoRig</div>
-                <div className="text-[10px] font-mono text-slate-400">us-east-2 · control-plane</div>
+                <div className="text-[10px] font-mono text-slate-400">exorig.dev · us-east-2</div>
               </div>
             </div>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
-              v0.1
+              v0.2
             </span>
           </div>
 
@@ -772,6 +884,19 @@ const ConsoleShell: React.FC = () => {
               checkpoints={checkpoints}
               leases={leases}
               onExportCheckpoint={handleExportCheckpoint}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <TenantSettingsPanel
+              tenant={tenantProfile}
+              isAdmin={isAdmin}
+              invites={invites}
+              byokProviders={byokProviders}
+              onUpdateTenant={handleUpdateTenant}
+              onCreateInvite={handleCreateInvite}
+              onSetByok={handleSetByok}
+              onDeleteByok={handleDeleteByok}
             />
           )}
         </main>

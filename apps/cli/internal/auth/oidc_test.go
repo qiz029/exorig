@@ -180,3 +180,21 @@ func TestDeviceFlowLogin(t *testing.T) {
 		t.Fatalf("expected at least 2 poll attempts, got %d", polls.Load())
 	}
 }
+
+func TestDiscoverMetadataCognitoCustomDomainFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	meta, err := DiscoverMetadata(context.Background(), srv.Client(), srv.URL)
+	if err != nil {
+		t.Fatalf("DiscoverMetadata fallback failed: %v", err)
+	}
+	if meta.AuthorizationEndpoint != srv.URL+"/oauth2/authorize" {
+		t.Fatalf("unexpected authorize endpoint: %q", meta.AuthorizationEndpoint)
+	}
+	if meta.TokenEndpoint != srv.URL+"/oauth2/token" {
+		t.Fatalf("unexpected token endpoint: %q", meta.TokenEndpoint)
+	}
+}

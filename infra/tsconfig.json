@@ -29,6 +29,8 @@
     "bin/**/*.ts",
     "l0-substrate/**/*.ts",
     "l1-machine-runtime/**/*.ts",
+    "web-edge/**/*.ts",
+    "hub/**/*.ts",
     "test/**/*.ts"
   ],
   "exclude": ["node_modules", "cdk.out"]

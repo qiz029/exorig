@@ -1,9 +1,9 @@
 import React from 'react';
-import { Boxes, KeyRound, PlayCircle, ShieldCheck, Terminal } from 'lucide-react';
+import { Boxes, KeyRound, PlayCircle, ShieldCheck, Terminal, Ticket } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 
 export const LoginScreen: React.FC = () => {
-  const { loginWithOidc, enterDemoMode, oidcConfigured, authError, clearError } = useAuth();
+  const { loginWithOidc, enterDemoMode, oidcConfigured, config, authError, clearError } = useAuth();
 
   return (
     <div className="min-h-screen bg-[#090b10] exorig-grid-bg text-slate-100 flex items-center justify-center p-6">
@@ -41,29 +41,49 @@ export const LoginScreen: React.FC = () => {
               Sign in with Amazon Cognito (OIDC PKCE)
             </button>
 
-            <button
-              type="button"
-              onClick={() => enterDemoMode('tenant-alpha')}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-100 font-medium text-sm transition cursor-pointer"
-            >
-              <PlayCircle className="w-4 h-4 text-emerald-400" />
-              Launch Local Demo / Dev Mode
-            </button>
+            <div className="relative py-1 flex items-center">
+              <div className="flex-grow border-t border-slate-800" />
+              <span className="shrink mx-3 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                Dev Fallback Only
+              </span>
+              <div className="flex-grow border-t border-slate-800" />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => enterDemoMode('tenant-alpha', false)}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-100 font-medium text-xs transition cursor-pointer"
+              >
+                <PlayCircle className="w-4 h-4 text-emerald-400" />
+                Local Demo Mode
+              </button>
+
+              <button
+                type="button"
+                onClick={() => enterDemoMode('', true)}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-800 bg-[#0a0d14] hover:bg-slate-800/80 text-slate-300 font-medium text-xs transition cursor-pointer"
+              >
+                <Ticket className="w-3.5 h-3.5 text-cyan-400" />
+                Demo Invite Flow
+              </button>
+            </div>
           </div>
 
           <div className="rounded-lg border border-slate-800 bg-[#0a0d14] p-3.5 space-y-2 text-xs text-slate-400">
             <div className="flex items-center gap-2 text-slate-300 font-medium">
               <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
-              Unified Identity Fabric
+              Unified Identity Fabric ({config.authDomain || 'auth.exorig.dev'})
             </div>
             <p className="leading-relaxed">
-              One OIDC token scopes <span className="text-slate-200">tenant_id</span> across Web Console,{' '}
-              <code className="font-mono text-cyan-300">exorig</code> CLI, L2 Lore VCS, and NICE DCV interactive streams.
+              One Cognito OIDC token scopes <span className="text-slate-200">custom:tenant_id</span> across{' '}
+              <code className="font-mono text-cyan-300">app.exorig.dev</code>,{' '}
+              <code className="font-mono text-cyan-300">exorig</code> CLI, L2 Lore VCS, and NICE DCV streams.
             </p>
             {!oidcConfigured && (
               <div className="pt-1 text-[11px] font-mono text-amber-300/90 flex items-center gap-1.5">
                 <Terminal className="w-3.5 h-3.5 shrink-0" />
-                Set VITE_OIDC_AUTHORITY &amp; VITE_OIDC_CLIENT_ID for live Cognito login.
+                Copy .env.production.example for live Cognito login.
               </div>
             )}
           </div>

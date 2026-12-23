@@ -9,6 +9,61 @@ import (
 	"time"
 )
 
+const (
+	// DefaultAPIBaseURL is the production ExoRig Control Plane endpoint.
+	DefaultAPIBaseURL = "https://api.exorig.dev"
+	// DefaultOIDCAuthority is the production Amazon Cognito custom OAuth domain.
+	DefaultOIDCAuthority = "https://auth.exorig.dev"
+	// DefaultOIDCClientID is the public PKCE/Device Cognito App Client for exorig CLI.
+	DefaultOIDCClientID = "8n5uni9emuim0ahnstue264bv"
+	// DefaultWebConsoleURL is the production ExoRig Multi-Tenant Web Console URL.
+	DefaultWebConsoleURL = "https://app.exorig.dev"
+)
+
+// ResolveAPIBaseURL returns flagOverride, EXORIG_API_URL, or DefaultAPIBaseURL.
+func ResolveAPIBaseURL(flagOverride string) string {
+	if flagOverride != "" {
+		return flagOverride
+	}
+	if v := os.Getenv("EXORIG_API_URL"); v != "" {
+		return v
+	}
+	return DefaultAPIBaseURL
+}
+
+// ResolveOIDCAuthority returns flagOverride, EXORIG_OIDC_AUTHORITY, or DefaultOIDCAuthority.
+func ResolveOIDCAuthority(flagOverride string) string {
+	if flagOverride != "" {
+		return flagOverride
+	}
+	if v := os.Getenv("EXORIG_OIDC_AUTHORITY"); v != "" {
+		return v
+	}
+	return DefaultOIDCAuthority
+}
+
+// ResolveOIDCClientID returns flagOverride, EXORIG_OIDC_CLIENT_ID, or DefaultOIDCClientID.
+func ResolveOIDCClientID(flagOverride string) string {
+	if flagOverride != "" {
+		return flagOverride
+	}
+	if v := os.Getenv("EXORIG_OIDC_CLIENT_ID"); v != "" {
+		return v
+	}
+	return DefaultOIDCClientID
+}
+
+// ResolveWebConsoleURL returns flagOverride, EXORIG_WEB_URL, or DefaultWebConsoleURL.
+func ResolveWebConsoleURL(flagOverride string) string {
+	if flagOverride != "" {
+		return flagOverride
+	}
+	if v := os.Getenv("EXORIG_WEB_URL"); v != "" {
+		return v
+	}
+	return DefaultWebConsoleURL
+}
+
 // Session represents the persisted CLI authentication session stored at ~/.exorig/session.json.
 type Session struct {
 	AccessToken  string    `json:"access_token"`
@@ -112,6 +167,8 @@ func LoadSession(path string) (*Session, error) {
 	}
 	if envAPI := os.Getenv("EXORIG_API_URL"); envAPI != "" {
 		sess.APIBaseURL = envAPI
+	} else if sess.APIBaseURL == "" {
+		sess.APIBaseURL = DefaultAPIBaseURL
 	}
 	return &sess, nil
 }

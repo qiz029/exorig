@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -18,28 +19,34 @@ import (
 	"github.com/exorig/cli/internal/config"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 var (
-	validAgents   = []string{"claude-code", "codex", "antigravity"}
-	validOS       = []string{"windows", "linux"}
-	validCompute  = []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}
-	validDisplay  = []string{"headless", "virtual-gui"}
-	validPricing  = []string{"spot", "on-demand"}
-	validPolicies = []string{"inline", "git-lfs", "manifest-pointer"}
+	validAgents        = []string{"claude-code", "codex", "antigravity"}
+	validOS            = []string{"windows", "linux"}
+	validCompute       = []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}
+	validDisplay       = []string{"headless", "virtual-gui"}
+	validPricing       = []string{"spot", "on-demand"}
+	validPolicies      = []string{"inline", "git-lfs", "manifest-pointer"}
+	validBYOKProviders = []string{"anthropic", "openai", "google"}
 )
 
-// Dependencies allows injecting IO, HTTP client, session path, and browser launcher in tests.
+// Dependencies allows injecting IO, env lookup, HTTP client, session path, and browser launcher in tests.
 type Dependencies struct {
+	In          io.Reader
 	Out         io.Writer
 	ErrOut      io.Writer
 	SessionPath string
 	HTTPClient  *http.Client
 	OpenBrowser func(url string) error
 	Now         func() time.Time
+	Getenv      func(string) string
 }
 
 func (d *Dependencies) normalize() {
+	if d.In == nil {
+		d.In = os.Stdin
+	}
 	if d.Out == nil {
 		d.Out = os.Stdout
 	}
@@ -51,6 +58,9 @@ func (d *Dependencies) normalize() {
 	}
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Getenv == nil {
+		d.Getenv = os.Getenv
 	}
 }
 
@@ -75,6 +85,10 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		return runWhoami(ctx, args[1:], deps)
 	case "status":
 		return runStatus(ctx, args[1:], deps)
+	case "tenant":
+		return runTenant(ctx, args[1:], deps)
+	case "byok":
+		return runBYOK(ctx, args[1:], deps)
 	case "worker":
 		return runWorker(ctx, args[1:], deps)
 	case "dcv":
@@ -94,9 +108,15 @@ Usage:
   exorig <command> [subcommand] [flags]
 
 Commands:
-  login                                Authenticate via unified Cognito/Web OIDC (PKCE + Device Flow fallback)
+  login                                Authenticate via unified Cognito/Web OIDC (auth.exorig.dev)
   whoami                               Show authenticated operator, tenant claim, and session metadata
   status                               Show tenant L0 realtime budget usage and active workers
+  tenant status                        Show tenant profile, monthly budget limit, and concurrency cap
+  tenant invite create [flags]         Generate a single-use invite code for a new tenant (admin)
+  tenant redeem <code>                 Redeem an invite code to provision/join a tenant
+  byok list                            List configured BYOK LLM providers (masked last4 only)
+  byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
+  byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
   worker spawn [flags]                 Provision a cloud worker machine (L1 + L3)
   worker list                          List tenant workers and their compute state
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
@@ -111,10 +131,10 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 
-	authority := fs.String("authority", os.Getenv("EXORIG_OIDC_AUTHORITY"), "OIDC issuer/authority URL")
-	clientID := fs.String("client-id", os.Getenv("EXORIG_OIDC_CLIENT_ID"), "OIDC public client ID")
-	apiURL := fs.String("api-url", os.Getenv("EXORIG_API_URL"), "ExoRig Control Plane API base URL")
-	webURL := fs.String("web-url", os.Getenv("EXORIG_WEB_URL"), "Optional Web Console URL for /cli-auth approval")
+	authority := fs.String("authority", config.ResolveOIDCAuthority(""), "OIDC issuer/authority URL (default https://auth.exorig.dev)")
+	clientID := fs.String("client-id", config.ResolveOIDCClientID(""), "OIDC public client ID")
+	apiURL := fs.String("api-url", config.ResolveAPIBaseURL(""), "ExoRig Control Plane API base URL (default https://api.exorig.dev)")
+	webURL := fs.String("web-url", deps.Getenv("EXORIG_WEB_URL"), "Optional Web Console URL for /cli-auth approval")
 	scopes := fs.String("scopes", "openid profile email", "OAuth2 scopes")
 	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow instead of localhost PKCE")
 	noBrowser := fs.Bool("no-browser", false, "Do not attempt to open system browser automatically")
@@ -181,7 +201,7 @@ func runWhoami(_ context.Context, args []string, deps Dependencies) error {
 	fmt.Fprintf(deps.Out, "Tenant:     %s\n", sess.TenantID)
 	fmt.Fprintf(deps.Out, "Identity:   %s (%s)\n", fallbackStr(sess.Email, "unknown"), fallbackStr(sess.Subject, "n/a"))
 	fmt.Fprintf(deps.Out, "Auth Flow:  %s\n", fallbackStr(sess.AuthFlow, "oidc"))
-	fmt.Fprintf(deps.Out, "API URL:    %s\n", fallbackStr(sess.APIBaseURL, "(unset)"))
+	fmt.Fprintf(deps.Out, "API URL:    %s\n", fallbackStr(sess.APIBaseURL, config.DefaultAPIBaseURL))
 	fmt.Fprintf(deps.Out, "Expires At: %s (expired=%v)\n", sess.ExpiresAt.Format(time.RFC3339), sess.IsExpired(deps.Now()))
 	return nil
 }
@@ -224,6 +244,280 @@ func runStatus(ctx context.Context, args []string, deps Dependencies) error {
 	fmt.Fprintf(deps.Out, "Machines: %d / %d running\n\n", status.Budget.RunningMachines, status.Budget.MaxConcurrentMachines)
 
 	return renderWorkersTable(deps.Out, status.Workers)
+}
+
+func runTenant(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("tenant requires a subcommand: status | invite | redeem")
+	}
+	switch args[0] {
+	case "status":
+		return runTenantStatus(ctx, args[1:], deps)
+	case "invite":
+		if len(args) < 2 || args[1] != "create" {
+			return errors.New("usage: exorig tenant invite create [--budget 150] [--max-workers 4]")
+		}
+		return runTenantInviteCreate(ctx, args[2:], deps)
+	case "redeem":
+		return runTenantRedeem(ctx, args[1:], deps)
+	default:
+		return fmt.Errorf("unknown tenant subcommand %q (expected status, invite, or redeem)", args[0])
+	}
+}
+
+func runTenantStatus(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("tenant status", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	profile, err := client.GetTenant(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, profile)
+	}
+
+	pct := 0.0
+	if profile.BudgetUSDMonthly > 0 {
+		pct = (profile.SpentUSD / profile.BudgetUSDMonthly) * 100
+	}
+	fmt.Fprintf(deps.Out, "Tenant ID:        %s\n", profile.TenantID)
+	if profile.Name != "" {
+		fmt.Fprintf(deps.Out, "Name:             %s\n", profile.Name)
+	}
+	fmt.Fprintf(deps.Out, "Role:             %s\n", fallbackStr(profile.Role, "operator"))
+	fmt.Fprintf(deps.Out, "Monthly Budget:   $%.2f / $%.2f (%.1f%%)\n", profile.SpentUSD, profile.BudgetUSDMonthly, pct)
+	fmt.Fprintf(deps.Out, "Concurrent Cap:   %d / %d workers\n", profile.RunningMachines, profile.MaxConcurrentMachines)
+	fmt.Fprintf(deps.Out, "Hard-Stop Active: %v\n", profile.HardStopTriggered)
+	return nil
+}
+
+func runTenantInviteCreate(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("tenant invite create", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	budget := fs.Float64("budget", 150, "Default monthly USD budget limit for invited tenant")
+	maxWorkers := fs.Int("max-workers", 4, "Maximum concurrent workers for invited tenant")
+	expiresHours := fs.Int("expires-hours", 72, "Invite expiration window in hours")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *budget <= 0 {
+		return errors.New("--budget must be greater than 0")
+	}
+	if *maxWorkers <= 0 {
+		return errors.New("--max-workers must be greater than 0")
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	inv, err := client.CreateTenantInvite(ctx, api.CreateInviteRequest{
+		BudgetUSDMonthly:      *budget,
+		MaxConcurrentMachines: *maxWorkers,
+		ExpiresInHours:        *expiresHours,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, inv)
+	}
+
+	code := inv.EffectiveCode()
+	fmt.Fprintf(deps.Out, "Invite Code:  %s\n", code)
+	fmt.Fprintf(deps.Out, "Budget Cap:   $%.2f/mo\n", inv.BudgetUSDMonthly)
+	fmt.Fprintf(deps.Out, "Max Workers:  %d\n", inv.MaxConcurrentMachines)
+	if inv.ExpiresAt != "" {
+		fmt.Fprintf(deps.Out, "Expires At:   %s\n", inv.ExpiresAt)
+	}
+	fmt.Fprintf(deps.Out, "Share cmd:    exorig tenant redeem %s\n", code)
+	return nil
+}
+
+func runTenantRedeem(ctx context.Context, args []string, deps Dependencies) error {
+	code, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("tenant redeem", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	tenantName := fs.String("name", "", "Optional display name for the new tenant")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if code == "" && fs.NArg() > 0 {
+		code = fs.Arg(0)
+	}
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return errors.New("usage: exorig tenant redeem <invite-code>")
+	}
+
+	client, sess, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.RedeemInvite(ctx, api.RedeemInviteRequest{
+		Code:       code,
+		TenantName: *tenantName,
+	})
+	if err != nil {
+		return err
+	}
+
+	// Update stored session tenant_id locally and instruct user to refresh JWT via `exorig login`
+	if res.TenantID != "" {
+		sess.TenantID = res.TenantID
+		_ = config.SaveSession(deps.SessionPath, sess)
+	}
+
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Redeemed invite! Assigned tenant=%s role=%s\n", res.TenantID, fallbackStr(res.Role, "operator"))
+	fmt.Fprintln(deps.Out, "Run `exorig login` to refresh your OIDC JWT with the new custom:tenant_id claim.")
+	return nil
+}
+
+func runBYOK(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("byok requires a subcommand: list | set | delete")
+	}
+	switch args[0] {
+	case "list":
+		return runBYOKList(ctx, args[1:], deps)
+	case "set":
+		return runBYOKSet(ctx, args[1:], deps)
+	case "delete":
+		return runBYOKDelete(ctx, args[1:], deps)
+	default:
+		return fmt.Errorf("unknown byok subcommand %q (expected list, set, or delete)", args[0])
+	}
+}
+
+func runBYOKList(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("byok list", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	items, err := client.ListBYOK(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, items)
+	}
+
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "PROVIDER\tSTATUS\tMASKED_KEY\tUPDATED_AT")
+	for _, it := range items {
+		status := "not-configured"
+		masked := "-"
+		if it.Configured {
+			status = "configured"
+			masked = "••••" + fallbackStr(it.Last4, "****")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.Provider, status, masked, fallbackStr(it.UpdatedAt, "-"))
+	}
+	return tw.Flush()
+}
+
+func runBYOKSet(ctx context.Context, args []string, deps Dependencies) error {
+	provider, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("byok set", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	fromEnv := fs.String("from-env", "", "Read API key securely from the named environment variable")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if provider == "" && fs.NArg() > 0 {
+		provider = fs.Arg(0)
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return errors.New("usage: exorig byok set <anthropic|openai|google> [--from-env ENV_VAR]")
+	}
+	if err := validateEnum("provider", provider, validBYOKProviders); err != nil {
+		return err
+	}
+
+	var apiKey string
+	if *fromEnv != "" {
+		apiKey = strings.TrimSpace(deps.Getenv(*fromEnv))
+		if apiKey == "" {
+			return fmt.Errorf("environment variable %s is unset or empty", *fromEnv)
+		}
+	} else {
+		var err error
+		apiKey, err = ReadSecret(deps.In, deps.ErrOut, fmt.Sprintf("Enter %s API key (hidden): ", provider))
+		if err != nil {
+			return err
+		}
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.SetBYOK(ctx, provider, apiKey)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Stored %s BYOK credential in tenant Secrets Manager (masked: ••••%s)\n",
+		fallbackStr(res.Provider, provider), fallbackStr(res.Last4, "****"))
+	return nil
+}
+
+func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error {
+	provider, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("byok delete", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if provider == "" && fs.NArg() > 0 {
+		provider = fs.Arg(0)
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return errors.New("usage: exorig byok delete <anthropic|openai|google>")
+	}
+	if err := validateEnum("provider", provider, validBYOKProviders); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	if err := client.DeleteBYOK(ctx, provider); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, map[string]any{"provider": provider, "configured": false})
+	}
+	fmt.Fprintf(deps.Out, "Deleted %s BYOK credential from tenant vault.\n", provider)
+	return nil
 }
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
@@ -361,7 +655,6 @@ func runWorkerStop(ctx context.Context, args []string, deps Dependencies) error 
 }
 
 func runWorkerResume(ctx context.Context, args []string, deps Dependencies) error {
-	// Support both `exorig worker resume <id> --agent codex` and `exorig worker resume --agent codex <id>`
 	workerID, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("worker resume", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
@@ -525,7 +818,11 @@ func loadAuthenticatedClient(deps Dependencies) (*api.Client, *config.Session, e
 	if sess.IsExpired(deps.Now()) {
 		return nil, nil, errors.New("stored OIDC session has expired; run `exorig login` to re-authenticate")
 	}
-	client := api.NewClient(sess.APIBaseURL, sess.AccessToken, sess.TenantID)
+	token := sess.IDToken
+	if token == "" {
+		token = sess.AccessToken
+	}
+	client := api.NewClient(sess.APIBaseURL, token, sess.TenantID)
 	if deps.HTTPClient != nil {
 		client.HTTPClient = deps.HTTPClient
 	}

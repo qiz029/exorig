@@ -17,7 +17,8 @@ Domain-agnostic L2 service providing binary-friendly shared workspace primitives
 - `internal/gitbridge/`: External Git <-> Internal VCS bridge:
   - `Import(git_url, ref)` into an internal branch.
   - `ExportCheckpoint(checkpoint_id, target_git_url, large_file_policy)` supporting `inline`, `git-lfs`, and `manifest-pointer`, always pushing non-force to a dedicated branch `exorig/cp-<id>` (never mutating `main`) and producing PR metadata.
-- `internal/server/` & `cmd/l2-vcs-gateway/`: HTTP REST + MCP JSON-RPC 2.0 (`/mcp`) server with tenant auth middleware (`Authorization: Bearer <jwt>` or `X-Tenant-Id`), `/healthz`, lease APIs, checkpoint APIs, bridge APIs, and internal cache/artifact endpoint metadata.
+- `internal/server/` & `cmd/l2-vcs-gateway/`: HTTP REST + MCP JSON-RPC 2.0 (`/mcp`) server with tenant auth middleware (Cognito OIDC RS256 JWKS verifier in `jwks.go` + HS256 verifier + `X-Tenant-Id` header mode), `/healthz`, lease APIs, checkpoint APIs, bridge APIs, and internal cache/artifact endpoint metadata.
+- `Dockerfile`: Multi-stage production container (Go 1.26 builder -> minimal Alpine runtime with `git` + CA certs, non-root user, port `8081`, `/healthz` healthcheck).
 
 ## Verification
 

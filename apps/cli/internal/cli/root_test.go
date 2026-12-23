@@ -118,6 +118,57 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 				PRURL:           "https://github.com/org/repo/pull/201",
 				LargeFilePolicy: req.LargeFilePolicy,
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant":
+			_ = json.NewEncoder(w).Encode(api.TenantProfile{
+				TenantID:              "tenant-alpha",
+				Name:                  "Core Engineering Alpha",
+				BudgetUSDMonthly:      250,
+				SpentUSD:              142.5,
+				MaxConcurrentMachines: 6,
+				RunningMachines:       2,
+				Role:                  "admin",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/invites":
+			var req api.CreateInviteRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(api.TenantInvite{
+				Code:                  "EXOR-INV-99AA-BB22",
+				BudgetUSDMonthly:      req.BudgetUSDMonthly,
+				MaxConcurrentMachines: req.MaxConcurrentMachines,
+				ExpiresAt:             "2026-12-26T18:00:00Z",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invites/redeem":
+			var req api.RedeemInviteRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(api.RedeemInviteResponse{
+				TenantID:             "tenant-beta",
+				Role:                 "admin",
+				RequiresTokenRefresh: true,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/byok":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"providers": []api.BYOKProviderStatus{
+					{Provider: "anthropic", Configured: true, Last4: "9876", UpdatedAt: "2026-12-23T12:00:00Z"},
+					{Provider: "openai", Configured: false},
+					{Provider: "google", Configured: false},
+				},
+			})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/tenant/byok/"):
+			provider := strings.TrimPrefix(r.URL.Path, "/api/v1/tenant/byok/")
+			var req api.SetBYOKRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			last4 := req.APIKey
+			if len(last4) > 4 {
+				last4 = last4[len(last4)-4:]
+			}
+			_ = json.NewEncoder(w).Encode(api.BYOKProviderStatus{
+				Provider:   provider,
+				Configured: true,
+				Last4:      last4,
+				UpdatedAt:  "2026-12-23T13:45:00Z",
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tenant/byok/"):
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -225,5 +276,88 @@ func TestCLIEndToEndCommands(t *testing.T) {
 	// checkpoint export invalid policy
 	if _, err := run("checkpoint", "export", "cp-20261223-04", "--policy", "bad-policy"); err == nil {
 		t.Fatal("expected error for invalid --policy")
+	}
+}
+
+func TestCLITenantAndBYOKCommands(t *testing.T) {
+	srv, sessPath := setupMockControlPlane(t)
+
+	runWith := func(in string, env map[string]string, args ...string) (string, string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			In:          strings.NewReader(in),
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessPath,
+			HTTPClient:  srv.Client(),
+			Getenv: func(k string) string {
+				if env != nil {
+					return env[k]
+				}
+				return ""
+			},
+		})
+		return out.String(), errOut.String(), err
+	}
+
+	// tenant status
+	out, _, err := runWith("", nil, "tenant", "status")
+	if err != nil || !strings.Contains(out, "tenant-alpha") || !strings.Contains(out, "$250.00") {
+		t.Fatalf("tenant status failed: err=%v out=%q", err, out)
+	}
+
+	// tenant invite create
+	out, _, err = runWith("", nil, "tenant", "invite", "create", "--budget", "150", "--max-workers", "4")
+	if err != nil || !strings.Contains(out, "EXOR-INV-99AA-BB22") {
+		t.Fatalf("tenant invite create failed: err=%v out=%q", err, out)
+	}
+
+	// byok list
+	out, _, err = runWith("", nil, "byok", "list")
+	if err != nil || !strings.Contains(out, "••••9876") {
+		t.Fatalf("byok list failed: err=%v out=%q", err, out)
+	}
+
+	// byok set via stdin — MUST NOT echo plaintext secret anywhere
+	secretKey := "sk-ant-super-secret-value-1234"
+	out, errOut, err := runWith(secretKey+"\n", nil, "byok", "set", "anthropic")
+	if err != nil {
+		t.Fatalf("byok set via stdin failed: %v", err)
+	}
+	if strings.Contains(out, secretKey) || strings.Contains(errOut, secretKey) {
+		t.Fatalf("SECURITY VIOLATION: plaintext BYOK key leaked to output: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(out, "••••1234") {
+		t.Fatalf("expected masked last4 in output, got %q", out)
+	}
+
+	// byok set via --from-env — MUST NOT echo plaintext secret anywhere
+	envSecret := "sk-proj-openai-secret-5678"
+	out, errOut, err = runWith("", map[string]string{"OPENAI_API_KEY": envSecret}, "byok", "set", "openai", "--from-env", "OPENAI_API_KEY")
+	if err != nil {
+		t.Fatalf("byok set --from-env failed: %v", err)
+	}
+	if strings.Contains(out, envSecret) || strings.Contains(errOut, envSecret) {
+		t.Fatalf("SECURITY VIOLATION: plaintext env BYOK key leaked: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(out, "••••5678") {
+		t.Fatalf("expected masked last4 ••••5678, got %q", out)
+	}
+
+	// byok set invalid provider
+	if _, _, err := runWith("dummy\n", nil, "byok", "set", "unknown-provider"); err == nil {
+		t.Fatal("expected error for invalid BYOK provider")
+	}
+
+	// byok delete
+	out, _, err = runWith("", nil, "byok", "delete", "google")
+	if err != nil || !strings.Contains(out, "Deleted google") {
+		t.Fatalf("byok delete failed: err=%v out=%q", err, out)
+	}
+
+	// tenant redeem
+	out, _, err = runWith("", nil, "tenant", "redeem", "EXOR-INV-99AA-BB22")
+	if err != nil || !strings.Contains(out, "tenant-beta") {
+		t.Fatalf("tenant redeem failed: err=%v out=%q", err, out)
 	}
 }

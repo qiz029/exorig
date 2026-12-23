@@ -24,7 +24,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	port := envOrDefault("PORT", "8082")
+	port := envOrDefault("PORT", "8081")
 	driverMode := strings.ToLower(envOrDefault("L2_DRIVER", "memory"))
 	leaseStoreMode := strings.ToLower(envOrDefault("L2_LEASE_STORE", "memory"))
 	artifactBaseURL := envOrDefault("ARTIFACT_BASE_URL", "s3://exorig-artifacts")
@@ -82,8 +82,41 @@ func main() {
 	authCfg := server.AuthConfig{
 		AllowTenantHeader: strings.ToLower(envOrDefault("ALLOW_TENANT_HEADER", "true")) == "true",
 	}
+
+	var rs256Verifier server.TokenVerifier
+	issuerURL := strings.TrimSpace(firstEnv("OIDC_ISSUER_URL", "COGNITO_ISSUER_URL"))
+	if issuerURL != "" {
+		var allowedClients []string
+		if rawClients := strings.TrimSpace(firstEnv("OIDC_ALLOWED_CLIENT_IDS", "COGNITO_CLIENT_IDS")); rawClients != "" {
+			for _, c := range strings.Split(rawClients, ",") {
+				if trimmed := strings.TrimSpace(c); trimmed != "" {
+					allowedClients = append(allowedClients, trimmed)
+				}
+			}
+		}
+		v, err := server.NewCognitoJWKSVerifier(server.CognitoJWKSConfig{
+			Issuer:           issuerURL,
+			JWKSURL:          strings.TrimSpace(firstEnv("OIDC_JWKS_URL", "COGNITO_JWKS_URL")),
+			AllowedClientIDs: allowedClients,
+		})
+		if err != nil {
+			log.Fatalf("init cognito jwks verifier: %v", err)
+		}
+		rs256Verifier = v
+	}
+
+	var hs256Verifier server.TokenVerifier
 	if secret := os.Getenv("JWT_HMAC_SECRET"); secret != "" {
-		authCfg.TokenVerifier = server.HMACJWTVerifier{Secret: []byte(secret)}
+		hs256Verifier = server.HMACJWTVerifier{Secret: []byte(secret)}
+	}
+
+	switch {
+	case rs256Verifier != nil && hs256Verifier != nil:
+		authCfg.TokenVerifier = server.MultiTokenVerifier{RS256: rs256Verifier, HS256: hs256Verifier}
+	case rs256Verifier != nil:
+		authCfg.TokenVerifier = rs256Verifier
+	case hs256Verifier != nil:
+		authCfg.TokenVerifier = hs256Verifier
 	}
 
 	srv := server.New(server.Config{
@@ -121,4 +154,13 @@ func envOrDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }

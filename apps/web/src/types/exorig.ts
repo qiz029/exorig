@@ -168,12 +168,60 @@ export interface TenantBudgetUsage {
   };
 }
 
+export type ByokProvider = 'anthropic' | 'openai' | 'google';
+
+export interface ByokProviderStatus {
+  provider: ByokProvider;
+  configured: boolean;
+  last4?: string;
+  updated_at?: string;
+}
+
+export interface TenantProfile {
+  tenant_id: string;
+  name?: string;
+  budget_usd_monthly: number;
+  max_concurrent_machines: number;
+  spent_usd?: number;
+  running_machines?: number;
+  role?: string;
+  created_at?: string;
+}
+
+export interface TenantInvite {
+  code: string;
+  budget_usd_monthly: number;
+  max_concurrent_machines: number;
+  expires_at: string;
+  created_by?: string;
+  redeemed?: boolean;
+}
+
+export interface MeResponse {
+  sub: string;
+  email: string;
+  name?: string;
+  tenant_id?: string | null;
+  role?: string;
+  is_admin?: boolean;
+  needs_onboarding: boolean;
+}
+
+export interface RedeemInviteResult {
+  tenant_id: string;
+  role: string;
+  token_refresh_required?: boolean;
+  requires_token_refresh?: boolean;
+  message?: string;
+}
+
 export interface AuthSession {
   mode: 'oidc' | 'demo';
   access_token: string;
   id_token?: string;
   refresh_token?: string;
   expires_at: number;
+  needs_onboarding: boolean;
   user: {
     sub: string;
     email: string;
@@ -185,10 +233,12 @@ export interface AuthSession {
 
 export interface OidcConfig {
   authority: string;
+  authDomain: string;
   clientId: string;
   redirectUri: string;
   scopes: string;
   apiBaseUrl: string;
+  appBaseUrl: string;
 }
 
 export interface SpawnWorkerInput {

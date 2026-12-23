@@ -20,10 +20,11 @@ const tenantCtxKey ctxKey = "exorig_tenant_id"
 type Identity struct {
 	TenantID string
 	Subject  string
+	Role     string
 }
 
 // TokenVerifier verifies a Bearer JWT and extracts the tenant identity.
-// Production deployments plug in an OIDC/JWKS verifier bound to the Cognito User Pool.
+// Production deployments plug in CognitoJWKSVerifier bound to the Cognito User Pool.
 type TokenVerifier interface {
 	Verify(ctx context.Context, rawToken string) (Identity, error)
 }
@@ -34,11 +35,21 @@ type HMACJWTVerifier struct {
 	Now    func() time.Time
 }
 
-// Verify validates HS256 signature, expiration (`exp`), and extracts tenant_id.
+// Verify validates HS256 header/signature, expiration (`exp`), and extracts tenant_id.
 func (v HMACJWTVerifier) Verify(_ context.Context, rawToken string) (Identity, error) {
 	parts := strings.Split(rawToken, ".")
 	if len(parts) != 3 {
 		return Identity{}, errors.New("malformed jwt")
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Identity{}, errors.New("invalid jwt header encoding")
+	}
+	var header struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil || header.Alg != "HS256" {
+		return Identity{}, errors.New("invalid jwt alg: expected HS256")
 	}
 	signingInput := parts[0] + "." + parts[1]
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])

@@ -1,0 +1,94 @@
+# ExoRig Persistent Hub Runtime Stack (x86_64 c7i.xlarge)
+# Wires L2 Lore server, L2 VCS Gateway, and L3 Orchestrator behind the HTTPS ALB.
+# Strictly domain-agnostic L0-L3 runtime services only.
+
+services:
+  loreserver:
+    image: ghcr.io/epicgames/lore/loreserver:0.16.0
+    platform: linux/amd64
+    container_name: exorig-loreserver
+    restart: unless-stopped
+    ports:
+      - "41337:41337/tcp"
+      - "41337:41337/udp"
+      - "41339:41339/tcp"
+    environment:
+      AWS_REGION: "${AWS_REGION:-us-east-2}"
+      LORE_S3_BUCKET: "${EXORIG_LORE_BLOBS_BUCKET}"
+      RUST_LOG: "${LORE_LOG_LEVEL:-info}"
+    volumes:
+      - lore_data:/var/lib/lore
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:41339/health_check || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  l2-vcs-gateway:
+    image: "${EXORIG_L2_IMAGE:-exorig/l2-vcs-gateway:latest}"
+    container_name: exorig-l2-vcs-gateway
+    restart: unless-stopped
+    depends_on:
+      loreserver:
+        condition: service_healthy
+    ports:
+      - "8081:8081/tcp"
+    environment:
+      PORT: "8081"
+      AWS_REGION: "${AWS_REGION:-us-east-2}"
+      EXORIG_LEASES_TABLE: "${EXORIG_LEASES_TABLE:-exorig-leases}"
+      EXORIG_CHECKPOINTS_TABLE: "${EXORIG_CHECKPOINTS_TABLE:-exorig-checkpoints}"
+      EXORIG_LORE_ENDPOINT: "loreserver:41337"
+      EXORIG_LORE_HTTP_ENDPOINT: "http://loreserver:41339"
+      OIDC_ISSUER_URL: "${EXORIG_OIDC_ISSUER}"
+      OIDC_ALLOWED_CLIENT_IDS: "${EXORIG_WEB_CLIENT_ID},${EXORIG_CLI_CLIENT_ID}"
+      EXORIG_OIDC_ISSUER: "${EXORIG_OIDC_ISSUER}"
+      EXORIG_OIDC_AUDIENCES: "${EXORIG_WEB_CLIENT_ID},${EXORIG_CLI_CLIENT_ID}"
+      EXORIG_ARTIFACTS_BUCKET: "${EXORIG_ARTIFACTS_BUCKET}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  l3-orchestrator:
+    image: "${EXORIG_L3_IMAGE:-exorig/l3-orchestrator:latest}"
+    container_name: exorig-l3-orchestrator
+    restart: unless-stopped
+    depends_on:
+      l2-vcs-gateway:
+        condition: service_healthy
+    ports:
+      - "8080:8080/tcp"
+    environment:
+      PORT: "8080"
+      NODE_ENV: "production"
+      AWS_REGION: "${AWS_REGION:-us-east-2}"
+      EXORIG_OIDC_ISSUER: "${EXORIG_OIDC_ISSUER}"
+      EXORIG_COGNITO_USER_POOL_ID: "${EXORIG_COGNITO_USER_POOL_ID}"
+      EXORIG_WEB_CLIENT_ID: "${EXORIG_WEB_CLIENT_ID}"
+      EXORIG_CLI_CLIENT_ID: "${EXORIG_CLI_CLIENT_ID}"
+      EXORIG_BOOTSTRAP_ADMIN_EMAIL: "${EXORIG_BOOTSTRAP_ADMIN_EMAIL:-}"
+      EXORIG_TENANTS_TABLE: "${EXORIG_TENANTS_TABLE:-exorig-tenants}"
+      EXORIG_MACHINES_TABLE: "${EXORIG_MACHINES_TABLE:-exorig-machines}"
+      EXORIG_WORKERS_TABLE: "${EXORIG_WORKERS_TABLE:-exorig-workers}"
+      EXORIG_STATE_BUCKET: "${EXORIG_STATE_BUCKET}"
+      EXORIG_ARTIFACTS_BUCKET: "${EXORIG_ARTIFACTS_BUCKET}"
+      EXORIG_L2_GATEWAY_URL: "http://l2-vcs-gateway:8081"
+      EXORIG_LINUX_LAUNCH_TEMPLATE_ID: "${EXORIG_LINUX_LAUNCH_TEMPLATE_ID}"
+      EXORIG_WINDOWS_LAUNCH_TEMPLATE_ID: "${EXORIG_WINDOWS_LAUNCH_TEMPLATE_ID}"
+      EXORIG_WORKER_SECURITY_GROUP_ID: "${EXORIG_WORKER_SECURITY_GROUP_ID}"
+      EXORIG_WORKER_SUBNET_IDS: "${EXORIG_WORKER_SUBNET_IDS}"
+      EXORIG_SIDECAR_PORT: "9443"
+      EXORIG_DCV_CONFIG_PARAM: "${EXORIG_DCV_CONFIG_PARAM:-/exorig/l1/dcv/config}"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  lore_data:
