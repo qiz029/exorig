@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as ecr from 'aws-cdk-lib/aws-ecr';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as elbv2Targets from 'aws-cdk-lib/aws-elasticloadbalancingv2-targets';
 import * as events from 'aws-cdk-lib/aws-events';
@@ -37,6 +38,7 @@ export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
   readonly hubSecurityGroup: ec2.ISecurityGroup;
   readonly workerSecurityGroup: ec2.ISecurityGroup;
   readonly workerRole: iam.IRole;
+  readonly workerInstanceProfileArn?: string;
   readonly linuxLaunchTemplateId: string;
   readonly windowsLaunchTemplateId: string;
   readonly dcvConfigParameterName: string;
@@ -76,6 +78,8 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
   public readonly hubIngressSecurityGroup: ec2.SecurityGroup;
   public readonly hubRole: iam.Role;
   public readonly hubInstanceProfile: iam.InstanceProfile;
+  public readonly l2VcsGatewayRepo: ecr.Repository;
+  public readonly l3OrchestratorRepo: ecr.Repository;
   public readonly hubLaunchTemplate: ec2.LaunchTemplate;
   public readonly hubInstance: ec2.CfnInstance;
   public readonly alb: elbv2.ApplicationLoadBalancer;
@@ -292,6 +296,25 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       role: this.hubRole,
     });
 
+    // --- ECR Private Repositories for Hub Services ---
+    this.l2VcsGatewayRepo = new ecr.Repository(this, 'L2VcsGatewayRepository', {
+      repositoryName: 'exorig/l2-vcs-gateway',
+      encryption: ecr.RepositoryEncryption.AES_256,
+      imageScanOnPush: true,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      lifecycleRules: [{ maxImageCount: 10 }],
+    });
+    this.l2VcsGatewayRepo.grantPull(this.hubRole);
+
+    this.l3OrchestratorRepo = new ecr.Repository(this, 'L3OrchestratorRepository', {
+      repositoryName: 'exorig/l3-orchestrator',
+      encryption: ecr.RepositoryEncryption.AES_256,
+      imageScanOnPush: true,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      lifecycleRules: [{ maxImageCount: 10 }],
+    });
+    this.l3OrchestratorRepo.grantPull(this.hubRole);
+
     // --- Hub EC2 Launch Template + x86_64 c7i.xlarge Instance ---
     const composeYaml = fs.readFileSync(path.join(__dirname, 'docker-compose.hub.yml'), 'utf8');
     const composeBase64 = Buffer.from(composeYaml, 'utf8').toString('base64');
@@ -328,7 +351,13 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       `EXORIG_WINDOWS_LAUNCH_TEMPLATE_ID=${props.windowsLaunchTemplateId}`,
       `EXORIG_WORKER_SECURITY_GROUP_ID=${props.workerSecurityGroup.securityGroupId}`,
       `EXORIG_WORKER_SUBNET_IDS=${workerSubnetIds}`,
+      `EXORIG_WORKER_INSTANCE_PROFILE_ARN=${props.workerInstanceProfileArn ?? ''}`,
       `EXORIG_DCV_CONFIG_PARAM=${props.dcvConfigParameterName}`,
+      `EXORIG_L2_IMAGE=${this.l2VcsGatewayRepo.repositoryUri}:latest`,
+      `EXORIG_L3_IMAGE=${this.l3OrchestratorRepo.repositoryUri}:latest`,
+      'L2_LEASE_STORE=dynamodb',
+      'ALLOW_TENANT_HEADER=false',
+      `EXORIG_CORS_ORIGINS=${props.domainName ? `https://app.${props.domainName},http://localhost:5173` : 'http://localhost:5173'}`,
       'EOF',
       'chmod 0600 /opt/exorig-hub/.env',
     );
@@ -531,6 +560,12 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     });
     new cdk.CfnOutput(this, 'HubRoleArn', {
       value: this.hubRole.roleArn,
+    });
+    new cdk.CfnOutput(this, 'L2VcsGatewayRepoUri', {
+      value: this.l2VcsGatewayRepo.repositoryUri,
+    });
+    new cdk.CfnOutput(this, 'L3OrchestratorRepoUri', {
+      value: this.l3OrchestratorRepo.repositoryUri,
     });
   }
 }

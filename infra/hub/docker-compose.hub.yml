@@ -14,19 +14,23 @@ services:
       - "41339:41339/tcp"
     environment:
       AWS_REGION: "${AWS_REGION:-us-east-2}"
+      LORE_ENV: "${LORE_ENV:-docker}"
+      LORE_CONFIG_PATH: "/etc/lore/config"
       LORE_S3_BUCKET: "${EXORIG_LORE_BLOBS_BUCKET}"
       RUST_LOG: "${LORE_LOG_LEVEL:-info}"
     volumes:
-      - lore_data:/var/lib/lore
+      - lore_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:41339/health_check || exit 1"]
-      interval: 15s
+      # Minimal loreserver image has no curl/wget; verify TCP :41339 (0xA17B) is listening.
+      test: ["CMD-SHELL", "grep -qi ':A17B ' /proc/net/tcp /proc/net/tcp6"]
+      interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      start_period: 10s
 
   l2-vcs-gateway:
     image: "${EXORIG_L2_IMAGE:-exorig/l2-vcs-gateway:latest}"
+    platform: linux/amd64
     container_name: exorig-l2-vcs-gateway
     restart: unless-stopped
     depends_on:
@@ -37,17 +41,19 @@ services:
     environment:
       PORT: "8081"
       AWS_REGION: "${AWS_REGION:-us-east-2}"
+      L2_DRIVER: "${L2_DRIVER:-memory}"
+      L2_LEASE_STORE: "${L2_LEASE_STORE:-dynamodb}"
+      DYNAMODB_LEASES_TABLE: "${EXORIG_LEASES_TABLE:-exorig-leases}"
       EXORIG_LEASES_TABLE: "${EXORIG_LEASES_TABLE:-exorig-leases}"
       EXORIG_CHECKPOINTS_TABLE: "${EXORIG_CHECKPOINTS_TABLE:-exorig-checkpoints}"
-      EXORIG_LORE_ENDPOINT: "loreserver:41337"
-      EXORIG_LORE_HTTP_ENDPOINT: "http://loreserver:41339"
+      LORE_SERVER_URL: "lores://loreserver:41337"
+      LORE_HTTP_URL: "http://loreserver:41339"
       OIDC_ISSUER_URL: "${EXORIG_OIDC_ISSUER}"
       OIDC_ALLOWED_CLIENT_IDS: "${EXORIG_WEB_CLIENT_ID},${EXORIG_CLI_CLIENT_ID}"
-      EXORIG_OIDC_ISSUER: "${EXORIG_OIDC_ISSUER}"
-      EXORIG_OIDC_AUDIENCES: "${EXORIG_WEB_CLIENT_ID},${EXORIG_CLI_CLIENT_ID}"
-      EXORIG_ARTIFACTS_BUCKET: "${EXORIG_ARTIFACTS_BUCKET}"
+      ALLOW_TENANT_HEADER: "${ALLOW_TENANT_HEADER:-false}"
+      ARTIFACT_BASE_URL: "s3://${EXORIG_ARTIFACTS_BUCKET}"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/healthz || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -55,6 +61,7 @@ services:
 
   l3-orchestrator:
     image: "${EXORIG_L3_IMAGE:-exorig/l3-orchestrator:latest}"
+    platform: linux/amd64
     container_name: exorig-l3-orchestrator
     restart: unless-stopped
     depends_on:
@@ -64,6 +71,7 @@ services:
       - "8080:8080/tcp"
     environment:
       PORT: "8080"
+      HOST: "0.0.0.0"
       NODE_ENV: "production"
       AWS_REGION: "${AWS_REGION:-us-east-2}"
       EXORIG_OIDC_ISSUER: "${EXORIG_OIDC_ISSUER}"
@@ -81,8 +89,11 @@ services:
       EXORIG_WINDOWS_LAUNCH_TEMPLATE_ID: "${EXORIG_WINDOWS_LAUNCH_TEMPLATE_ID}"
       EXORIG_WORKER_SECURITY_GROUP_ID: "${EXORIG_WORKER_SECURITY_GROUP_ID}"
       EXORIG_WORKER_SUBNET_IDS: "${EXORIG_WORKER_SUBNET_IDS}"
+      EXORIG_WORKER_INSTANCE_PROFILE_ARN: "${EXORIG_WORKER_INSTANCE_PROFILE_ARN:-}"
       EXORIG_SIDECAR_PORT: "9443"
+      EXORIG_DCV_GATEWAY_URL: "${EXORIG_DCV_GATEWAY_URL:-https://dcv.exorig.dev:8443}"
       EXORIG_DCV_CONFIG_PARAM: "${EXORIG_DCV_CONFIG_PARAM:-/exorig/l1/dcv/config}"
+      EXORIG_CORS_ORIGINS: "${EXORIG_CORS_ORIGINS:-https://app.exorig.dev,http://localhost:5173}"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz || exit 1"]
       interval: 15s

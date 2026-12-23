@@ -302,6 +302,16 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
       Type: 'A',
     });
 
+    // Hub ECR private repositories for l2-vcs-gateway & l3-orchestrator
+    hubTemplate.hasResourceProperties('AWS::ECR::Repository', {
+      RepositoryName: 'exorig/l2-vcs-gateway',
+      ImageScanningConfiguration: { ScanOnPush: true },
+    });
+    hubTemplate.hasResourceProperties('AWS::ECR::Repository', {
+      RepositoryName: 'exorig/l3-orchestrator',
+      ImageScanningConfiguration: { ScanOnPush: true },
+    });
+
     // Hub IAM Role scoping checks: Secrets Manager prefix, Cognito pool, EC2 Project=exorig, PassRole
     hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
       ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
