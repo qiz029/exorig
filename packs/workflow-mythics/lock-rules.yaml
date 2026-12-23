@@ -1,0 +1,117 @@
+schema_version: "1.0.0"
+pack_id: workflow-mythics
+layer: L4
+contract: l2-vcs.schema.json#/$defs/LeaseLock
+
+# L2 Gateway enforces hard pre-commit checks (/v1/leases/check-commit) on top of
+# EpicGames/lore advisory locks so binary and scene edits never conflict across workers.
+enforcement:
+  mode: hard
+  require_worker_id: true
+  require_task_id: true
+  reject_unleased_commit: true
+  conflict_error_code: LEASE_CONFLICT
+
+defaults:
+  ttl_seconds: 1800          # 30 minutes default lease
+  renew_interval_seconds: 300 # Sidecar/worker heartbeat every 5 minutes
+  max_ttl_seconds: 7200      # 2 hours hard ceiling per renewal window
+  auto_release_on_commit: true
+  auto_expire_on_spot_interruption: true
+  auto_expire_on_worker_crash: true
+
+rules:
+  - id: blender-source-assets
+    description: Exclusive lock for Blender source scenes and rigs (non-mergeable binary)
+    globs:
+      - "**/*.blend"
+      - "**/*.blend1"
+    ttl_seconds: 3600
+    max_ttl_seconds: 7200
+    preferred_roles:
+      - art-blender-worker
+
+  - id: exported-3d-meshes
+    description: Exclusive lock for exported glTF/GLB/FBX meshes and skeletal animations
+    globs:
+      - "**/*.glb"
+      - "**/*.gltf"
+      - "**/*.fbx"
+    ttl_seconds: 1800
+    max_ttl_seconds: 5400
+    preferred_roles:
+      - art-blender-worker
+
+  - id: textures-and-images
+    description: Exclusive lock for raster textures, concept plates, and UI sprites
+    globs:
+      - "**/*.png"
+      - "**/*.webp"
+      - "**/*.exr"
+      - "**/*.dds"
+      - "**/*.hdr"
+    ttl_seconds: 1800
+    max_ttl_seconds: 3600
+    preferred_roles:
+      - art-blender-worker
+
+  - id: audio-assets
+    description: Exclusive lock for music, Foley, combat SFX, and Godot audio bus layouts
+    globs:
+      - "**/*.wav"
+      - "**/*.ogg"
+      - "**/*.mp3"
+      - "game/audio/**"
+      - "game/default_bus_layout.tres"
+    ttl_seconds: 1800
+    max_ttl_seconds: 3600
+    preferred_roles:
+      - art-blender-worker
+      - gameplay-worker
+
+  - id: godot-scenes-and-resources
+    description: Exclusive lock for Godot scene trees and typed resource files prone to UID/sub-resource churn
+    globs:
+      - "**/*.tscn"
+      - "**/*.tres"
+      - "**/*.scn"
+      - "**/*.res"
+    ttl_seconds: 1200
+    max_ttl_seconds: 3600
+    preferred_roles:
+      - art-blender-worker
+      - gameplay-worker
+
+  - id: art-directory-tree
+    description: Protect art source folders, palettes, and studio reference renders under art/
+    globs:
+      - "art/**"
+    ttl_seconds: 3600
+    max_ttl_seconds: 7200
+    preferred_roles:
+      - art-blender-worker
+
+  - id: project-global-config
+    description: Short-TTL lock on shared Godot project settings and export presets
+    globs:
+      - "game/project.godot"
+      - "game/export_presets.cfg"
+    ttl_seconds: 600
+    max_ttl_seconds: 1800
+    preferred_roles:
+      - coordinator
+      - gameplay-worker
+      - qa-capture-worker
+
+exempt_globs:
+  - "**/*.gd"
+  - "**/*.py"
+  - "**/*.md"
+  - "**/*.json"
+  - "**/*.yaml"
+  - "**/*.yml"
+  - "**/*.sh"
+  - "**/*.ps1"
+  - "build/**"
+  - ".godot/**"
+  - ".local/**"

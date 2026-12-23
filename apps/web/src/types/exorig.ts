@@ -1,0 +1,204 @@
+export type AgentType = 'claude-code' | 'codex' | 'antigravity';
+
+export type MachineOS = 'windows' | 'linux';
+export type ComputeTier = 'cpu-small' | 'cpu-large' | 'gpu-l4' | 'gpu-a10g';
+export type DisplayMode = 'headless' | 'virtual-gui';
+export type PricingMode = 'spot' | 'on-demand';
+
+export type WorkerState =
+  | 'idle'
+  | 'provisioning'
+  | 'restoring'
+  | 'running'
+  | 'awaiting_approval'
+  | 'snapshotting'
+  | 'stopped';
+
+export type LargeFilePolicy = 'inline' | 'git-lfs' | 'manifest-pointer';
+
+export interface MachineSpec {
+  os: MachineOS;
+  compute: ComputeTier;
+  display: DisplayMode;
+  scratch_nvme: boolean;
+  pricing: PricingMode;
+  image_id: string;
+  ttl_idle_minutes: number;
+  ttl_max_minutes: number;
+}
+
+export interface WorkerRecord {
+  worker_id: string;
+  name: string;
+  tenant_id: string;
+  agent: AgentType;
+  state: WorkerState;
+  machine_id?: string;
+  instance_type: string;
+  hourly_rate_usd: number;
+  spec: MachineSpec;
+  acp_session_id: string;
+  load_session_supported: boolean;
+  snapshot_seq: number;
+  last_snapshot_uri?: string;
+  current_task?: string;
+  uptime_minutes: number;
+  gpu_paused: boolean;
+  dcv_available: boolean;
+  region: string;
+}
+
+export interface DisplayStreamTicket {
+  worker_id: string;
+  machine_id: string;
+  dcv_url: string;
+  expires_at: string;
+  max_bitrate_kbps: number;
+  session_mode: DisplayMode;
+}
+
+export type AcpUpdateKind = 'thought' | 'plan' | 'tool_call' | 'diff' | 'message' | 'system';
+
+export interface AcpDiffLine {
+  type: 'context' | 'add' | 'remove';
+  content: string;
+}
+
+export interface AcpStreamEvent {
+  id: string;
+  jsonrpc: '2.0';
+  method: 'session/update' | 'session/request_permission' | 'session/prompt';
+  timestamp: string;
+  worker_id: string;
+  worker_name: string;
+  agent: AgentType;
+  session_id: string;
+  kind: AcpUpdateKind;
+  title: string;
+  body?: string;
+  plan_steps?: Array<{ label: string; status: 'done' | 'active' | 'pending' }>;
+  tool_name?: string;
+  tool_args?: Record<string, string | number | boolean>;
+  tool_status?: 'running' | 'completed' | 'blocked';
+  diff_file?: string;
+  diff_lines?: AcpDiffLine[];
+}
+
+export interface ApprovalRequest {
+  request_id: string;
+  jsonrpc_id: string;
+  worker_id: string;
+  worker_name: string;
+  agent: AgentType;
+  session_id: string;
+  action_type: 'git_export' | 'shell_exec' | 'lease_override' | 'external_api';
+  title: string;
+  description: string;
+  command_preview: string;
+  risk_level: 'medium' | 'high';
+  requested_at: string;
+  gpu_paused_since: string;
+  saved_hourly_usd: number;
+  status: 'pending' | 'approved' | 'rejected';
+  decision_note?: string;
+}
+
+export interface LeaseLock {
+  lock_id: string;
+  path: string;
+  branch: string;
+  worker_id: string;
+  worker_name: string;
+  task_id: string;
+  ttl_seconds: number;
+  expires_at: string;
+}
+
+export interface VisualPreviewArtifact {
+  id: string;
+  label: string;
+  kind: 'screenshot' | 'recording' | 'diff_render';
+  resolution: string;
+  captured_at: string;
+  s3_uri: string;
+  accent: 'cyan' | 'emerald' | 'amber' | 'violet';
+  metrics: string;
+}
+
+export interface SemanticCheckpoint {
+  checkpoint_id: string;
+  lore_revision: string;
+  branch: string;
+  task_id: string;
+  worker_id: string;
+  agent: AgentType;
+  intent: string;
+  summary: string;
+  test_status: 'passed' | 'running' | 'failed';
+  created_at: string;
+  binary_bytes: number;
+  changed_files: number;
+  previews: VisualPreviewArtifact[];
+  exported_pr?: {
+    branch: string;
+    pr_url: string;
+    policy: LargeFilePolicy;
+    exported_at: string;
+  };
+}
+
+export interface TenantBudgetUsage {
+  tenant_id: string;
+  tenant_name: string;
+  billing_period: string;
+  budget_usd_monthly: number;
+  spent_usd: number;
+  projected_usd: number;
+  running_machines: number;
+  max_concurrent_machines: number;
+  warning_threshold_pct: number;
+  hard_stop_threshold_pct: number;
+  hard_stop_triggered: boolean;
+  last_metered_at: string;
+  breakdown: {
+    hub_and_storage_usd: number;
+    cpu_workers_usd: number;
+    gpu_spot_usd: number;
+    gpu_ondemand_usd: number;
+  };
+}
+
+export interface AuthSession {
+  mode: 'oidc' | 'demo';
+  access_token: string;
+  id_token?: string;
+  refresh_token?: string;
+  expires_at: number;
+  user: {
+    sub: string;
+    email: string;
+    name: string;
+    tenant_id: string;
+    roles: string[];
+  };
+}
+
+export interface OidcConfig {
+  authority: string;
+  clientId: string;
+  redirectUri: string;
+  scopes: string;
+  apiBaseUrl: string;
+}
+
+export interface SpawnWorkerInput {
+  name: string;
+  agent: AgentType;
+  os: MachineOS;
+  compute: ComputeTier;
+  display: DisplayMode;
+  pricing: PricingMode;
+  scratch_nvme: boolean;
+  ttl_idle_minutes: number;
+  ttl_max_minutes: number;
+}

@@ -1,0 +1,318 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  Film,
+  GitPullRequest,
+  Image as ImageIcon,
+  Layers,
+  Lock,
+  Clock,
+  X,
+} from 'lucide-react';
+import type { LargeFilePolicy, LeaseLock, SemanticCheckpoint } from '../types/exorig';
+
+interface CheckpointsPanelProps {
+  checkpoints: SemanticCheckpoint[];
+  leases: LeaseLock[];
+  onExportCheckpoint: (checkpointId: string, policy: LargeFilePolicy, targetGitUrl: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
+  checkpoints,
+  leases,
+  onExportCheckpoint,
+}) => {
+  const [exportModalCp, setExportModalCp] = useState<SemanticCheckpoint | null>(null);
+  const [policy, setPolicy] = useState<LargeFilePolicy>('manifest-pointer');
+  const [targetGitUrl, setTargetGitUrl] = useState('https://github.com/org/workspace-repo.git');
+
+  const handleConfirmExport = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!exportModalCp) return;
+    onExportCheckpoint(exportModalCp.checkpoint_id, policy, targetGitUrl);
+    setExportModalCp(null);
+  };
+
+  const accentGradient = (accent: 'cyan' | 'emerald' | 'amber' | 'violet'): string => {
+    switch (accent) {
+      case 'cyan':
+        return 'from-cyan-500/20 via-sky-500/10 to-slate-950 border-cyan-500/30';
+      case 'emerald':
+        return 'from-emerald-500/20 via-teal-500/10 to-slate-950 border-emerald-500/30';
+      case 'amber':
+        return 'from-amber-500/20 via-orange-500/10 to-slate-950 border-amber-500/30';
+      case 'violet':
+        return 'from-violet-500/20 via-indigo-500/10 to-slate-950 border-violet-500/30';
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
+        <div className="flex items-center gap-2.5">
+          <div className="h-8 w-8 rounded-lg bg-violet-500/10 border border-violet-500/25 flex items-center justify-center text-violet-400">
+            <Layers className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white tracking-tight">L2 Checkpoints &amp; Artifacts</h2>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                Lore + TTL Lease Gateway
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              Semantic revisions with visual evidence, active binary leases &amp; safe Git PR export (never force-pushes main)
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="p-4 space-y-5">
+        {/* Active TTL Lease Locks strip */}
+        <div className="rounded-lg border border-slate-800 bg-[#0a0d14] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              Active Binary Lease Locks ({leases.length})
+            </div>
+            <span className="text-[11px] font-mono text-slate-500">
+              Auto-reclaimed via DynamoDB TTL on worker crash / Spot preemption
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {leases.map((lock) => (
+              <div
+                key={lock.lock_id}
+                className="rounded-md border border-slate-800/90 bg-[#0e121b] px-3 py-2 text-[11px] font-mono space-y-1"
+              >
+                <div className="text-slate-100 truncate" title={lock.path}>
+                  {lock.path}
+                </div>
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>{lock.worker_name}</span>
+                  <span className="inline-flex items-center gap-1 text-amber-300">
+                    <Clock className="w-3 h-3" />
+                    {lock.expires_at}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Semantic Checkpoints list */}
+        <div className="space-y-4">
+          {checkpoints.map((cp) => (
+            <article
+              key={cp.checkpoint_id}
+              className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-white">{cp.intent}</span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      <CheckCircle2 className="w-3 h-3" />
+                      tests:{cp.test_status}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
+                    <span className="text-cyan-300">{cp.checkpoint_id}</span>
+                    <span>·</span>
+                    <span>rev {cp.lore_revision}</span>
+                    <span>·</span>
+                    <span>{cp.branch}</span>
+                    <span>·</span>
+                    <span>
+                      {cp.changed_files} files ({formatBytes(cp.binary_bytes)})
+                    </span>
+                    <span>·</span>
+                    <span>{cp.created_at}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {cp.exported_pr ? (
+                    <a
+                      href={cp.exported_pr.pr_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-xs font-mono hover:bg-emerald-500/25 transition"
+                    >
+                      <GitPullRequest className="w-3.5 h-3.5" />
+                      PR Open ({cp.exported_pr.policy})
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setExportModalCp(cp)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+                    >
+                      <GitPullRequest className="w-3.5 h-3.5" />
+                      Export Checkpoint to Git PR
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-300 leading-relaxed">{cp.summary}</p>
+
+              {/* Visual Preview Gallery */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {cp.previews.map((prv) => (
+                  <div
+                    key={prv.id}
+                    className={`rounded-lg border bg-gradient-to-br p-3 space-y-2 ${accentGradient(prv.accent)}`}
+                  >
+                    <div className="aspect-video rounded-md bg-[#090b10]/85 border border-slate-800/80 p-2.5 flex flex-col justify-between relative overflow-hidden">
+                      {/* Crisp technical wireframe / telemetry preview visual */}
+                      <svg
+                        viewBox="0 0 240 120"
+                        className="absolute inset-0 w-full h-full opacity-30 pointer-events-none"
+                        aria-hidden="true"
+                      >
+                        <defs>
+                          <pattern id={`grid-${prv.id}`} width="16" height="16" patternUnits="userSpaceOnUse">
+                            <path d="M 16 0 L 0 0 0 16" fill="none" stroke="currentColor" strokeWidth="0.6" />
+                          </pattern>
+                        </defs>
+                        <rect width="240" height="120" fill={`url(#grid-${prv.id})`} className="text-slate-600" />
+                        <polyline
+                          fill="none"
+                          stroke="#22d3ee"
+                          strokeWidth="1.5"
+                          points="10,92 48,74 86,78 124,42 162,48 200,26 230,30"
+                        />
+                        <circle cx="124" cy="42" r="3" fill="#34d399" />
+                        <circle cx="200" cy="26" r="3" fill="#22d3ee" />
+                      </svg>
+
+                      <div className="relative flex items-center justify-between text-[10px] font-mono">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-200 border border-slate-700/80">
+                          {prv.kind === 'recording' ? <Film className="w-3 h-3" /> : <ImageIcon className="w-3 h-3" />}
+                          {prv.kind}
+                        </span>
+                        <span className="text-slate-400">{prv.resolution}</span>
+                      </div>
+
+                      <div className="relative text-[10px] font-mono text-cyan-200 bg-slate-950/75 px-2 py-1 rounded border border-slate-800/80 truncate">
+                        {prv.metrics}
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-medium text-slate-100 truncate">{prv.label}</div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate" title={prv.s3_uri}>
+                        {prv.s3_uri}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      </div>
+
+      {/* Export Checkpoint to Git PR Modal */}
+      {exportModalCp && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
+              <div className="flex items-center gap-2">
+                <GitPullRequest className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-semibold text-white">Export Checkpoint to External Git PR</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportModalCp(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmExport} className="p-5 space-y-4 text-xs">
+              <div className="rounded-lg border border-slate-800 bg-[#090b10] p-3 font-mono space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Checkpoint</span>
+                  <span className="text-cyan-300">{exportModalCp.checkpoint_id}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Target PR Branch</span>
+                  <span className="text-emerald-300">exorig/{exportModalCp.checkpoint_id}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Safety Guarantee</span>
+                  <span className="text-slate-200">Never force-pushes main</span>
+                </div>
+              </div>
+
+              <label className="block space-y-1.5">
+                <span className="text-slate-300 font-medium">Target Git Repository URL</span>
+                <input
+                  required
+                  value={targetGitUrl}
+                  onChange={(e) => setTargetGitUrl(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
+                />
+              </label>
+
+              <div className="space-y-1.5">
+                <span className="text-slate-300 font-medium">Large Binary File Policy</span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'inline', desc: 'Commit directly' },
+                      { id: 'git-lfs', desc: 'Push via Git LFS' },
+                      { id: 'manifest-pointer', desc: 'Keep in L2/S3' },
+                    ] as Array<{ id: LargeFilePolicy; desc: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPolicy(opt.id)}
+                      className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                        policy === opt.id
+                          ? 'bg-cyan-500/15 border-cyan-400 text-cyan-200'
+                          : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="font-mono font-semibold">{opt.id}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setExportModalCp(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  Create Clean Git PR
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

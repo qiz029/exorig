@@ -1,0 +1,146 @@
+export type MachineOS = 'windows' | 'linux';
+export type ComputeClass = 'cpu-small' | 'cpu-large' | 'gpu-l4' | 'gpu-a10g';
+export type DisplayMode = 'headless' | 'virtual-gui';
+export type PricingMode = 'spot' | 'on-demand';
+
+export interface MachineSpec {
+  os: MachineOS;
+  compute: ComputeClass;
+  display: DisplayMode;
+  scratchNvme: boolean;
+  pricing: PricingMode;
+  imageId: string;
+  ttlIdleMinutes: number;
+  ttlMaxMinutes: number;
+  subnetId?: string;
+  securityGroupIds?: string[];
+  iamInstanceProfileArn?: string;
+  userDataBase64?: string;
+}
+
+export type MachineStatus =
+  | 'pending'
+  | 'running'
+  | 'stopping'
+  | 'stopped'
+  | 'terminated';
+
+export interface MachineHandle {
+  machineId: string;
+  tenantId: string;
+  spec: MachineSpec;
+  status: MachineStatus;
+  privateIp?: string;
+  sidecarWsUrl?: string;
+  createdAt: string;
+}
+
+export interface ExecOptions {
+  session: 'shell' | 'gui';
+  timeoutSeconds?: number;
+  workingDirectory?: string;
+}
+
+export interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  commandId?: string;
+}
+
+export interface DisplayStreamOptions {
+  ttlMinutes: number;
+  maxBitrateKbps?: number;
+}
+
+export interface DisplayStreamTicket {
+  machineId: string;
+  url: string;
+  expiresAt: string;
+  protocol: 'nice-dcv';
+}
+
+export interface RealtimeUsage {
+  tenantId: string;
+  spentUsd: number;
+  budgetUsdMonthly: number;
+  runningMachines: number;
+  maxConcurrentMachines: number;
+  quotaRemainingUsd: number;
+  hardStopTriggered: boolean;
+}
+
+export type AgentProfileId = 'claude-code' | 'codex' | 'antigravity';
+
+export type WorkerState =
+  | 'idle'
+  | 'provisioning'
+  | 'restoring'
+  | 'running'
+  | 'awaiting_approval'
+  | 'snapshotting'
+  | 'stopped';
+
+export interface HandoffDocument {
+  schemaVersion: '1.0';
+  workerId: string;
+  tenantId: string;
+  sourceAgent: AgentProfileId;
+  objective: string;
+  vcsRevision: string;
+  activeLeases: string[];
+  completedSteps: string[];
+  pendingActions: string[];
+  artifactUrls: string[];
+  updatedAt: string;
+}
+
+export interface SnapshotManifest {
+  seq: number;
+  workerId: string;
+  tenantId: string;
+  agentProfile: AgentProfileId;
+  acpSessionId: string;
+  nativeArchiveUri: string;
+  handoffUri: string;
+  handoff: HandoffDocument;
+  createdAt: string;
+}
+
+export type ResumeMode = 'fresh' | 'session_load' | 'handoff_fallback';
+
+export interface PendingApproval {
+  approvalId: string;
+  workerId: string;
+  tenantId: string;
+  sessionId: string;
+  toolCall: {
+    toolCallId: string;
+    title: string;
+    kind?: string;
+    rawInput?: Record<string, unknown>;
+  };
+  options: Array<{
+    optionId: string;
+    name: string;
+    kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always';
+  }>;
+  machineStoppedForCost: boolean;
+  requestedAt: string;
+}
+
+export interface WorkerRecord {
+  workerId: string;
+  tenantId: string;
+  agentProfile: AgentProfileId;
+  machineSpec: MachineSpec;
+  machineId?: string;
+  state: WorkerState;
+  acpSessionId?: string;
+  resumeMode?: ResumeMode;
+  latestSnapshotSeq: number;
+  pendingApprovals: PendingApproval[];
+  objective: string;
+  createdAt: string;
+  updatedAt: string;
+}

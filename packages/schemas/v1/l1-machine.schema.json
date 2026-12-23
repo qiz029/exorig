@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.exorig.dev/v1/l1-machine.schema.json",
+  "title": "ExoRig L1 Machine Runtime Contracts (v1)",
+  "description": "Computer-as-a-Service provider abstraction, machine specifications, lifecycle records, execution, and on-demand display streaming.",
+  "$defs": {
+    "MachineProvider": {
+      "type": "string",
+      "enum": ["aws-ec2", "modal", "bare-metal", "mock"],
+      "description": "Pluggable L1 compute provider identifier."
+    },
+    "MachineOS": {
+      "type": "string",
+      "enum": ["windows", "linux"]
+    },
+    "ComputeProfile": {
+      "type": "string",
+      "enum": ["cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"]
+    },
+    "DisplayMode": {
+      "type": "string",
+      "enum": ["headless", "virtual-gui"]
+    },
+    "PricingModel": {
+      "type": "string",
+      "enum": ["spot", "on-demand"]
+    },
+    "MachineState": {
+      "type": "string",
+      "enum": [
+        "provisioning",
+        "running",
+        "stopping",
+        "stopped",
+        "snapshotting",
+        "terminating",
+        "terminated",
+        "failed"
+      ]
+    },
+    "MachineSpec": {
+      "type": "object",
+      "required": [
+        "os",
+        "compute",
+        "display",
+        "scratch_nvme",
+        "pricing",
+        "image_id",
+        "ttl_idle_minutes",
+        "ttl_max_minutes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "os": {
+          "$ref": "#/$defs/MachineOS"
+        },
+        "compute": {
+          "$ref": "#/$defs/ComputeProfile"
+        },
+        "display": {
+          "$ref": "#/$defs/DisplayMode"
+        },
+        "scratch_nvme": {
+          "type": "boolean"
+        },
+        "pricing": {
+          "$ref": "#/$defs/PricingModel"
+        },
+        "image_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ttl_idle_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 20
+        },
+        "ttl_max_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 240
+        },
+        "provider": {
+          "$ref": "#/$defs/MachineProvider",
+          "default": "aws-ec2"
+        },
+        "labels": {
+          "$ref": "common.schema.json#/$defs/ResourceTags"
+        }
+      }
+    },
+    "MachineRecord": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "machine_id",
+        "tenant_id",
+        "provider",
+        "provider_instance_id",
+        "spec",
+        "state",
+        "created_at",
+        "last_active_at",
+        "expires_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "machine_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "provider": {
+          "$ref": "#/$defs/MachineProvider"
+        },
+        "provider_instance_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spec": {
+          "$ref": "#/$defs/MachineSpec"
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        },
+        "private_ip": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hourly_rate_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "last_active_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "terminated_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "ExecSession": {
+      "type": "string",
+      "enum": ["shell", "gui"]
+    },
+    "ExecRequest": {
+      "type": "object",
+      "required": ["machine_id", "command", "session"],
+      "additionalProperties": false,
+      "properties": {
+        "machine_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "session": {
+          "$ref": "#/$defs/ExecSession"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 300
+        }
+      }
+    },
+    "ExecResult": {
+      "type": "object",
+      "required": [
+        "machine_id",
+        "exit_code",
+        "stdout",
+        "stderr",
+        "duration_ms",
+        "timed_out",
+        "completed_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "machine_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "stdout": {
+          "type": "string"
+        },
+        "stderr": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "completed_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "DisplayStreamProtocol": {
+      "type": "string",
+      "enum": ["nice-dcv"]
+    },
+    "DisplayStreamTicket": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "ticket_id",
+        "machine_id",
+        "tenant_id",
+        "protocol",
+        "stream_url",
+        "auth_token",
+        "ttl_minutes",
+        "issued_at",
+        "expires_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "ticket_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "machine_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "protocol": {
+          "$ref": "#/$defs/DisplayStreamProtocol"
+        },
+        "stream_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "auth_token": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ttl_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 240,
+          "default": 30
+        },
+        "max_bitrate_kbps": {
+          "type": "integer",
+          "minimum": 500
+        },
+        "issued_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    }
+  }
+}

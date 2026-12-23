@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "base_uri": "https://schemas.exorig.dev/v1",
+  "schemas": [
+    {
+      "id": "https://schemas.exorig.dev/v1/common.schema.json",
+      "layer": "common",
+      "path": "v1/common.schema.json"
+    },
+    {
+      "id": "https://schemas.exorig.dev/v1/l0-substrate.schema.json",
+      "layer": "L0",
+      "path": "v1/l0-substrate.schema.json"
+    },
+    {
+      "id": "https://schemas.exorig.dev/v1/l1-machine.schema.json",
+      "layer": "L1",
+      "path": "v1/l1-machine.schema.json"
+    },
+    {
+      "id": "https://schemas.exorig.dev/v1/l2-vcs.schema.json",
+      "layer": "L2",
+      "path": "v1/l2-vcs.schema.json"
+    },
+    {
+      "id": "https://schemas.exorig.dev/v1/l3-runtime.schema.json",
+      "layer": "L3",
+      "path": "v1/l3-runtime.schema.json"
+    }
+  ]
+}

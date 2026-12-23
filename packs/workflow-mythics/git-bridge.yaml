@@ -1,0 +1,102 @@
+schema_version: "1.0.0"
+pack_id: workflow-mythics
+layer: L4
+contract: l2-vcs.schema.json#/$defs/GitBridgeExportRequest
+
+vcs:
+  internal_driver: lore
+  internal_default_branch: main
+  wip_branch_prefix: wip/
+
+import:
+  source_ref: main
+  target_branch: main
+  exclude_globs:
+    - ".godot/**"
+    - ".local/**"
+    - ".tools/**"
+    - ".ruff_cache/**"
+    - "build/**"
+    - "**/__pycache__/**"
+
+export:
+  # Must match L2 schema pattern ^exorig/cp-[A-Za-z0-9._-]+$
+  branch_prefix: "exorig/cp-"
+  branch_name_template: "exorig/cp-{date}-{seq}"
+  base_branch: main
+  create_pull_request: true
+  squash_wip_history: true
+  force_push: false
+  never_push_direct_to:
+    - main
+    - master
+    - "release/*"
+  require_human_approval: true
+  approval_protocol: acp/session/request_permission
+
+large_file_policy:
+  # Supported L2 policies: inline | git-lfs | manifest-pointer
+  default: manifest-pointer
+  max_inline_bytes: 10485760 # 10 MiB (stays well below GitHub's 100 MiB hard limit)
+  manifest_path: ".exorig/asset-manifest.json"
+  pointer_extensions:
+    - ".blend"
+    - ".glb"
+    - ".fbx"
+    - ".exr"
+    - ".hdr"
+    - ".wav"
+    - ".mp4"
+  inline_extensions:
+    - ".gd"
+    - ".gd.uid"
+    - ".tscn"
+    - ".tres"
+    - ".py"
+    - ".sh"
+    - ".ps1"
+    - ".json"
+    - ".yaml"
+    - ".md"
+    - ".svg"
+    - ".cfg"
+    - ".godot"
+  fallback_if_lfs_enabled: git-lfs
+
+checkpoint_acceptance_checklist:
+  - id: offline-godot-suites
+    required: true
+    owner_role: gameplay-worker
+    description: Offline headless Godot suites pass with zero ERROR/WARNING/SCRIPT ERROR/SHADER ERROR lines.
+    command: "python3 scripts/test.py -j 4"
+
+  - id: net-lab-verification
+    required_when_paths_match:
+      - "game/net/**"
+      - "game/client/**"
+      - "backend/**"
+      - "scripts/net_lab.py"
+    owner_role: net-lab-worker
+    description: Loopback relay rotation and clean/100ms/150ms ENet profiles pass with zero desync.
+    command: "python3 scripts/net_lab.py --check-relay && python3 scripts/net_lab.py --profile all --parallel"
+
+  - id: graphical-closing-and-capture
+    required: true
+    owner_role: qa-capture-worker
+    description: Session 1 Windows GPU closing test (--audio-driver Dummy --script res://tests/closing.gd -- --fight) and Movie Maker capture succeed with valid H.264/AAC tracks and non-empty preview URLs.
+    command: "powershell.exe -NoProfile -ExecutionPolicy Bypass -File packs/workflow-mythics/scripts/run-capture-check.ps1 -Mode showcase -Name cp-check"
+
+  - id: semantic-checkpoint-evidence
+    required: true
+    owner_role: qa-capture-worker
+    description: SemanticCheckpoint recorded in L2 with test_status == 'passed', non-empty summary, and attached screenshot/MP4 preview_urls.
+
+  - id: leases-clean
+    required: true
+    owner_role: coordinator
+    description: All worker binary/scene LeaseLocks for the exported task have been cleanly released in L2.
+
+  - id: human-approval
+    required: true
+    owner_role: coordinator
+    description: Human operator approved the bridge_export via ACP session/request_permission in the Web UI before opening the external Git PR.

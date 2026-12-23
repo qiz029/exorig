@@ -1,0 +1,592 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.exorig.dev/v1/l3-runtime.schema.json",
+  "title": "ExoRig L3 Agent Runtime, Snapshots & ACP JSON-RPC 2.0 Contracts (v1)",
+  "description": "Domain-agnostic 1+N agent orchestration records, dual-track S3 state snapshots, handoff documents, and ACP JSON-RPC 2.0 core messages.",
+  "$defs": {
+    "AgentAdapterKind": {
+      "type": "string",
+      "enum": ["claude-code", "codex", "antigravity", "custom"]
+    },
+    "WorkerState": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "provisioning",
+        "restoring",
+        "running",
+        "awaiting_approval",
+        "snapshotting",
+        "stopped",
+        "failed"
+      ]
+    },
+    "WorkerRecord": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "worker_id",
+        "tenant_id",
+        "name",
+        "adapter",
+        "state",
+        "latest_snapshot_seq",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "adapter": {
+          "$ref": "#/$defs/AgentAdapterKind"
+        },
+        "state": {
+          "$ref": "#/$defs/WorkerState"
+        },
+        "machine_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "acp_session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "latest_snapshot_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "latest_snapshot_uri": {
+          "$ref": "common.schema.json#/$defs/S3Uri"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "HandoffDocument": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "worker_id",
+        "tenant_id",
+        "source_adapter",
+        "task_id",
+        "objective",
+        "workspace_repo_id",
+        "workspace_branch",
+        "workspace_revision",
+        "active_lease_ids",
+        "completed_steps",
+        "pending_steps",
+        "artifact_uris",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "source_adapter": {
+          "$ref": "#/$defs/AgentAdapterKind"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "objective": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "workspace_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "active_lease_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/Identifier"
+          }
+        },
+        "completed_steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pending_steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "string"
+        },
+        "artifact_uris": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "SnapshotTrigger": {
+      "type": "string",
+      "enum": [
+        "prompt_complete",
+        "idle_stop",
+        "spot_interruption",
+        "budget_hard_stop",
+        "manual"
+      ]
+    },
+    "WorkerStateSnapshotManifest": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "snapshot_id",
+        "tenant_id",
+        "worker_id",
+        "seq",
+        "adapter",
+        "supports_session_load",
+        "trigger",
+        "native_archive_uri",
+        "handoff_doc",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "snapshot_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "adapter": {
+          "$ref": "#/$defs/AgentAdapterKind"
+        },
+        "acp_session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "supports_session_load": {
+          "type": "boolean"
+        },
+        "trigger": {
+          "$ref": "#/$defs/SnapshotTrigger"
+        },
+        "native_archive_uri": {
+          "$ref": "common.schema.json#/$defs/S3Uri"
+        },
+        "native_archive_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "native_archive_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "handoff_doc_uri": {
+          "$ref": "common.schema.json#/$defs/S3Uri"
+        },
+        "handoff_doc": {
+          "$ref": "#/$defs/HandoffDocument"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "JsonRpcId": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "integer" }
+      ]
+    },
+    "JsonRpcError": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "integer" },
+        "message": { "type": "string" },
+        "data": {}
+      }
+    },
+    "AcpMcpServerConfig": {
+      "type": "object",
+      "required": ["name", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "command": { "type": "string", "minLength": 1 },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "AcpInitializeRequest": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "id": { "$ref": "#/$defs/JsonRpcId" },
+        "method": { "type": "string", "const": "initialize" },
+        "params": {
+          "type": "object",
+          "required": ["protocolVersion", "clientInfo"],
+          "additionalProperties": false,
+          "properties": {
+            "protocolVersion": { "type": "integer", "minimum": 1 },
+            "clientInfo": {
+              "type": "object",
+              "required": ["name", "version"],
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "version": { "type": "string", "minLength": 1 }
+              }
+            },
+            "clientCapabilities": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    "AcpInitializeResult": {
+      "type": "object",
+      "required": ["protocolVersion", "agentInfo", "agentCapabilities"],
+      "additionalProperties": false,
+      "properties": {
+        "protocolVersion": { "type": "integer", "minimum": 1 },
+        "agentInfo": {
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "version": { "type": "string", "minLength": 1 },
+            "adapter": { "$ref": "#/$defs/AgentAdapterKind" }
+          }
+        },
+        "agentCapabilities": {
+          "type": "object",
+          "required": ["loadSession"],
+          "additionalProperties": true,
+          "properties": {
+            "loadSession": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "AcpSessionNewRequest": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "id": { "$ref": "#/$defs/JsonRpcId" },
+        "method": { "type": "string", "const": "session/new" },
+        "params": {
+          "type": "object",
+          "required": ["cwd"],
+          "additionalProperties": false,
+          "properties": {
+            "cwd": { "type": "string", "minLength": 1 },
+            "mcpServers": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/AcpMcpServerConfig" }
+            },
+            "handoffDocument": { "$ref": "#/$defs/HandoffDocument" }
+          }
+        }
+      }
+    },
+    "AcpSessionNewResult": {
+      "type": "object",
+      "required": ["sessionId"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "AcpSessionLoadRequest": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "id": { "$ref": "#/$defs/JsonRpcId" },
+        "method": { "type": "string", "const": "session/load" },
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "cwd"],
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1 },
+            "cwd": { "type": "string", "minLength": 1 },
+            "mcpServers": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/AcpMcpServerConfig" }
+            }
+          }
+        }
+      }
+    },
+    "AcpSessionLoadResult": {
+      "type": "object",
+      "required": ["sessionId", "loaded"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1 },
+        "loaded": { "type": "boolean" }
+      }
+    },
+    "AcpContentBlock": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["text", "image", "resource_link"]
+        },
+        "text": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "data": { "type": "string" },
+        "uri": { "type": "string", "format": "uri" }
+      }
+    },
+    "AcpSessionPromptRequest": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "id": { "$ref": "#/$defs/JsonRpcId" },
+        "method": { "type": "string", "const": "session/prompt" },
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "prompt"],
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1 },
+            "prompt": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/AcpContentBlock" }
+            }
+          }
+        }
+      }
+    },
+    "AcpSessionPromptResult": {
+      "type": "object",
+      "required": ["stopReason"],
+      "additionalProperties": false,
+      "properties": {
+        "stopReason": {
+          "type": "string",
+          "enum": ["end_turn", "max_tokens", "cancelled", "refusal", "error"]
+        }
+      }
+    },
+    "AcpPlanEntry": {
+      "type": "object",
+      "required": ["content", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "content": { "type": "string", "minLength": 1 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+      }
+    },
+    "AcpSessionUpdateNotification": {
+      "type": "object",
+      "required": ["jsonrpc", "method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "method": { "type": "string", "const": "session/update" },
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "update"],
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1 },
+            "update": {
+              "type": "object",
+              "required": ["sessionUpdate"],
+              "additionalProperties": true,
+              "properties": {
+                "sessionUpdate": {
+                  "type": "string",
+                  "enum": [
+                    "agent_thought_chunk",
+                    "agent_message_chunk",
+                    "plan",
+                    "tool_call",
+                    "tool_call_update",
+                    "diff",
+                    "status"
+                  ]
+                },
+                "content": { "$ref": "#/$defs/AcpContentBlock" },
+                "entries": {
+                  "type": "array",
+                  "items": { "$ref": "#/$defs/AcpPlanEntry" }
+                },
+                "toolCallId": { "type": "string" },
+                "title": { "type": "string" },
+                "status": { "type": "string" },
+                "rawInput": {},
+                "rawOutput": {},
+                "diff": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AcpPermissionOption": {
+      "type": "object",
+      "required": ["optionId", "name", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "optionId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["allow_once", "allow_always", "reject_once", "reject_always"]
+        }
+      }
+    },
+    "AcpSessionRequestPermissionRequest": {
+      "type": "object",
+      "required": ["jsonrpc", "id", "method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "id": { "$ref": "#/$defs/JsonRpcId" },
+        "method": { "type": "string", "const": "session/request_permission" },
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "toolCall", "options"],
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": { "type": "string", "minLength": 1 },
+            "toolCall": {
+              "type": "object",
+              "required": ["toolCallId", "title"],
+              "additionalProperties": false,
+              "properties": {
+                "toolCallId": { "type": "string", "minLength": 1 },
+                "title": { "type": "string", "minLength": 1 },
+                "kind": { "type": "string" },
+                "rawInput": {}
+              }
+            },
+            "options": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/AcpPermissionOption" }
+            },
+            "reason": { "type": "string" }
+          }
+        }
+      }
+    },
+    "AcpSessionRequestPermissionResult": {
+      "type": "object",
+      "required": ["outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "type": "object",
+          "required": ["outcome"],
+          "additionalProperties": false,
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "enum": ["selected", "cancelled"]
+            },
+            "optionId": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "JsonRpcResponse": {
+      "type": "object",
+      "required": ["jsonrpc", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": { "type": "string", "const": "2.0" },
+        "id": { "$ref": "#/$defs/JsonRpcId" },
+        "result": {},
+        "error": { "$ref": "#/$defs/JsonRpcError" }
+      }
+    }
+  }
+}

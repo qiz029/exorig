@@ -1,0 +1,410 @@
+package contracts
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+type AgentAdapterKind string
+
+const (
+	AgentAdapterClaudeCode  AgentAdapterKind = "claude-code"
+	AgentAdapterCodex       AgentAdapterKind = "codex"
+	AgentAdapterAntigravity AgentAdapterKind = "antigravity"
+	AgentAdapterCustom      AgentAdapterKind = "custom"
+)
+
+type WorkerState string
+
+const (
+	WorkerStateIdle             WorkerState = "idle"
+	WorkerStateProvisioning     WorkerState = "provisioning"
+	WorkerStateRestoring        WorkerState = "restoring"
+	WorkerStateRunning          WorkerState = "running"
+	WorkerStateAwaitingApproval WorkerState = "awaiting_approval"
+	WorkerStateSnapshotting     WorkerState = "snapshotting"
+	WorkerStateStopped          WorkerState = "stopped"
+	WorkerStateFailed           WorkerState = "failed"
+)
+
+type SnapshotTrigger string
+
+const (
+	SnapshotTriggerPromptComplete   SnapshotTrigger = "prompt_complete"
+	SnapshotTriggerIdleStop         SnapshotTrigger = "idle_stop"
+	SnapshotTriggerSpotInterruption SnapshotTrigger = "spot_interruption"
+	SnapshotTriggerBudgetHardStop   SnapshotTrigger = "budget_hard_stop"
+	SnapshotTriggerManual           SnapshotTrigger = "manual"
+)
+
+func validateAgentAdapter(a AgentAdapterKind) error {
+	switch a {
+	case AgentAdapterClaudeCode, AgentAdapterCodex, AgentAdapterAntigravity, AgentAdapterCustom:
+		return nil
+	default:
+		return fmt.Errorf("invalid adapter %q", a)
+	}
+}
+
+type WorkerRecord struct {
+	SchemaVersion     string           `json:"schema_version"`
+	WorkerID          string           `json:"worker_id"`
+	TenantID          string           `json:"tenant_id"`
+	Name              string           `json:"name"`
+	Role              string           `json:"role,omitempty"`
+	Adapter           AgentAdapterKind `json:"adapter"`
+	State             WorkerState      `json:"state"`
+	MachineID         string           `json:"machine_id,omitempty"`
+	ACPSessionID      string           `json:"acp_session_id,omitempty"`
+	LatestSnapshotSeq int              `json:"latest_snapshot_seq"`
+	LatestSnapshotURI string           `json:"latest_snapshot_uri,omitempty"`
+	RepoID            string           `json:"repo_id,omitempty"`
+	Branch            string           `json:"branch,omitempty"`
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
+}
+
+func (w WorkerRecord) Validate() error {
+	if err := validateSchemaVersion(w.SchemaVersion); err != nil {
+		return err
+	}
+	if err := validateIdentifier("worker_id", w.WorkerID); err != nil {
+		return err
+	}
+	if err := validateTenantID(w.TenantID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("name", w.Name); err != nil {
+		return err
+	}
+	if err := validateAgentAdapter(w.Adapter); err != nil {
+		return err
+	}
+	switch w.State {
+	case WorkerStateIdle, WorkerStateProvisioning, WorkerStateRestoring,
+		WorkerStateRunning, WorkerStateAwaitingApproval, WorkerStateSnapshotting,
+		WorkerStateStopped, WorkerStateFailed:
+	default:
+		return fmt.Errorf("invalid worker state %q", w.State)
+	}
+	if w.LatestSnapshotSeq < 0 {
+		return fmt.Errorf("latest_snapshot_seq must be >= 0")
+	}
+	if w.LatestSnapshotURI != "" {
+		if err := validateS3URI("latest_snapshot_uri", w.LatestSnapshotURI); err != nil {
+			return err
+		}
+	}
+	if err := validateTimestamp("created_at", w.CreatedAt); err != nil {
+		return err
+	}
+	return validateTimestamp("updated_at", w.UpdatedAt)
+}
+
+type HandoffDocument struct {
+	SchemaVersion     string           `json:"schema_version"`
+	WorkerID          string           `json:"worker_id"`
+	TenantID          string           `json:"tenant_id"`
+	SourceAdapter     AgentAdapterKind `json:"source_adapter"`
+	TaskID            string           `json:"task_id"`
+	Objective         string           `json:"objective"`
+	WorkspaceRepoID   string           `json:"workspace_repo_id"`
+	WorkspaceBranch   string           `json:"workspace_branch"`
+	WorkspaceRevision string           `json:"workspace_revision"`
+	ActiveLeaseIDs    []string         `json:"active_lease_ids"`
+	CompletedSteps    []string         `json:"completed_steps"`
+	PendingSteps      []string         `json:"pending_steps"`
+	Notes             string           `json:"notes,omitempty"`
+	ArtifactURIs      []string         `json:"artifact_uris"`
+	CreatedAt         time.Time        `json:"created_at"`
+}
+
+func (h HandoffDocument) Validate() error {
+	if err := validateSchemaVersion(h.SchemaVersion); err != nil {
+		return err
+	}
+	if err := validateIdentifier("worker_id", h.WorkerID); err != nil {
+		return err
+	}
+	if err := validateTenantID(h.TenantID); err != nil {
+		return err
+	}
+	if err := validateAgentAdapter(h.SourceAdapter); err != nil {
+		return err
+	}
+	if err := validateIdentifier("task_id", h.TaskID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("objective", h.Objective); err != nil {
+		return err
+	}
+	if err := validateIdentifier("workspace_repo_id", h.WorkspaceRepoID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("workspace_branch", h.WorkspaceBranch); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("workspace_revision", h.WorkspaceRevision); err != nil {
+		return err
+	}
+	return validateTimestamp("created_at", h.CreatedAt)
+}
+
+type WorkerStateSnapshotManifest struct {
+	SchemaVersion       string           `json:"schema_version"`
+	SnapshotID          string           `json:"snapshot_id"`
+	TenantID            string           `json:"tenant_id"`
+	WorkerID            string           `json:"worker_id"`
+	Seq                 int              `json:"seq"`
+	Adapter             AgentAdapterKind `json:"adapter"`
+	ACPSessionID        string           `json:"acp_session_id,omitempty"`
+	SupportsSessionLoad bool             `json:"supports_session_load"`
+	Trigger             SnapshotTrigger  `json:"trigger"`
+	NativeArchiveURI    string           `json:"native_archive_uri"`
+	NativeArchiveSHA256 string           `json:"native_archive_sha256,omitempty"`
+	NativeArchiveBytes  int64            `json:"native_archive_bytes,omitempty"`
+	HandoffDocURI       string           `json:"handoff_doc_uri,omitempty"`
+	HandoffDoc          HandoffDocument  `json:"handoff_doc"`
+	CreatedAt           time.Time        `json:"created_at"`
+}
+
+func (m WorkerStateSnapshotManifest) Validate() error {
+	if err := validateSchemaVersion(m.SchemaVersion); err != nil {
+		return err
+	}
+	if err := validateIdentifier("snapshot_id", m.SnapshotID); err != nil {
+		return err
+	}
+	if err := validateTenantID(m.TenantID); err != nil {
+		return err
+	}
+	if err := validateIdentifier("worker_id", m.WorkerID); err != nil {
+		return err
+	}
+	if m.Seq < 1 {
+		return fmt.Errorf("seq must be >= 1")
+	}
+	if err := validateAgentAdapter(m.Adapter); err != nil {
+		return err
+	}
+	switch m.Trigger {
+	case SnapshotTriggerPromptComplete, SnapshotTriggerIdleStop,
+		SnapshotTriggerSpotInterruption, SnapshotTriggerBudgetHardStop, SnapshotTriggerManual:
+	default:
+		return fmt.Errorf("invalid trigger %q", m.Trigger)
+	}
+	if err := validateS3URI("native_archive_uri", m.NativeArchiveURI); err != nil {
+		return err
+	}
+	if m.NativeArchiveSHA256 != "" && !sha256HexRegexp.MatchString(m.NativeArchiveSHA256) {
+		return fmt.Errorf("invalid native_archive_sha256")
+	}
+	if m.HandoffDocURI != "" {
+		if err := validateS3URI("handoff_doc_uri", m.HandoffDocURI); err != nil {
+			return err
+		}
+	}
+	if err := m.HandoffDoc.Validate(); err != nil {
+		return fmt.Errorf("handoff_doc: %w", err)
+	}
+	return validateTimestamp("created_at", m.CreatedAt)
+}
+
+// ---- ACP JSON-RPC 2.0 Core Messages ----
+
+const JSONRPCVersion = "2.0"
+
+const (
+	ACPMethodInitialize               = "initialize"
+	ACPMethodSessionNew               = "session/new"
+	ACPMethodSessionLoad              = "session/load"
+	ACPMethodSessionPrompt            = "session/prompt"
+	ACPMethodSessionUpdate            = "session/update"
+	ACPMethodSessionRequestPermission = "session/request_permission"
+)
+
+type JSONRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
+}
+
+type JSONRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type JSONRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *JSONRPCError   `json:"error,omitempty"`
+}
+
+type ACPClientInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type ACPAgentInfo struct {
+	Name    string           `json:"name"`
+	Version string           `json:"version"`
+	Adapter AgentAdapterKind `json:"adapter,omitempty"`
+}
+
+type ACPAgentCapabilities struct {
+	LoadSession bool `json:"loadSession"`
+}
+
+type ACPMCPServerConfig struct {
+	Name    string            `json:"name"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+type ACPInitializeParams struct {
+	ProtocolVersion    int            `json:"protocolVersion"`
+	ClientInfo         ACPClientInfo  `json:"clientInfo"`
+	ClientCapabilities map[string]any `json:"clientCapabilities,omitempty"`
+}
+
+type ACPInitializeRequest struct {
+	JSONRPC string              `json:"jsonrpc"`
+	ID      any                 `json:"id"`
+	Method  string              `json:"method"`
+	Params  ACPInitializeParams `json:"params"`
+}
+
+type ACPInitializeResult struct {
+	ProtocolVersion   int                  `json:"protocolVersion"`
+	AgentInfo         ACPAgentInfo         `json:"agentInfo"`
+	AgentCapabilities ACPAgentCapabilities `json:"agentCapabilities"`
+}
+
+type ACPSessionNewParams struct {
+	Cwd             string               `json:"cwd"`
+	MCPServers      []ACPMCPServerConfig `json:"mcpServers,omitempty"`
+	HandoffDocument *HandoffDocument     `json:"handoffDocument,omitempty"`
+}
+
+type ACPSessionNewRequest struct {
+	JSONRPC string              `json:"jsonrpc"`
+	ID      any                 `json:"id"`
+	Method  string              `json:"method"`
+	Params  ACPSessionNewParams `json:"params"`
+}
+
+type ACPSessionNewResult struct {
+	SessionID string `json:"sessionId"`
+}
+
+type ACPSessionLoadParams struct {
+	SessionID  string               `json:"sessionId"`
+	Cwd        string               `json:"cwd"`
+	MCPServers []ACPMCPServerConfig `json:"mcpServers,omitempty"`
+}
+
+type ACPSessionLoadRequest struct {
+	JSONRPC string               `json:"jsonrpc"`
+	ID      any                  `json:"id"`
+	Method  string               `json:"method"`
+	Params  ACPSessionLoadParams `json:"params"`
+}
+
+type ACPSessionLoadResult struct {
+	SessionID string `json:"sessionId"`
+	Loaded    bool   `json:"loaded"`
+}
+
+type ACPContentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+	Data     string `json:"data,omitempty"`
+	URI      string `json:"uri,omitempty"`
+}
+
+type ACPSessionPromptParams struct {
+	SessionID string            `json:"sessionId"`
+	Prompt    []ACPContentBlock `json:"prompt"`
+}
+
+type ACPSessionPromptRequest struct {
+	JSONRPC string                 `json:"jsonrpc"`
+	ID      any                    `json:"id"`
+	Method  string                 `json:"method"`
+	Params  ACPSessionPromptParams `json:"params"`
+}
+
+type ACPSessionPromptResult struct {
+	StopReason string `json:"stopReason"`
+}
+
+type ACPPlanEntry struct {
+	Content  string `json:"content"`
+	Priority string `json:"priority,omitempty"`
+	Status   string `json:"status"`
+}
+
+type ACPSessionUpdatePayload struct {
+	SessionUpdate string           `json:"sessionUpdate"`
+	Content       *ACPContentBlock `json:"content,omitempty"`
+	Entries       []ACPPlanEntry   `json:"entries,omitempty"`
+	ToolCallID    string           `json:"toolCallId,omitempty"`
+	Title         string           `json:"title,omitempty"`
+	Status        string           `json:"status,omitempty"`
+	RawInput      any              `json:"rawInput,omitempty"`
+	RawOutput     any              `json:"rawOutput,omitempty"`
+	Diff          string           `json:"diff,omitempty"`
+}
+
+type ACPSessionUpdateParams struct {
+	SessionID string                  `json:"sessionId"`
+	Update    ACPSessionUpdatePayload `json:"update"`
+}
+
+type ACPSessionUpdateNotification struct {
+	JSONRPC string                 `json:"jsonrpc"`
+	Method  string                 `json:"method"`
+	Params  ACPSessionUpdateParams `json:"params"`
+}
+
+type ACPPermissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+
+type ACPToolCallInfo struct {
+	ToolCallID string `json:"toolCallId"`
+	Title      string `json:"title"`
+	Kind       string `json:"kind,omitempty"`
+	RawInput   any    `json:"rawInput,omitempty"`
+}
+
+type ACPSessionRequestPermissionParams struct {
+	SessionID string                `json:"sessionId"`
+	ToolCall  ACPToolCallInfo       `json:"toolCall"`
+	Options   []ACPPermissionOption `json:"options"`
+	Reason    string                `json:"reason,omitempty"`
+}
+
+type ACPSessionRequestPermissionRequest struct {
+	JSONRPC string                            `json:"jsonrpc"`
+	ID      any                               `json:"id"`
+	Method  string                            `json:"method"`
+	Params  ACPSessionRequestPermissionParams `json:"params"`
+}
+
+type ACPPermissionOutcome struct {
+	Outcome  string `json:"outcome"`
+	OptionID string `json:"optionId,omitempty"`
+}
+
+type ACPSessionRequestPermissionResult struct {
+	Outcome ACPPermissionOutcome `json:"outcome"`
+}

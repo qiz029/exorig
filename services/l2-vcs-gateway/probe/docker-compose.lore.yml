@@ -1,0 +1,31 @@
+services:
+  loreserver:
+    image: ghcr.io/epicgames/lore/loreserver:0.16.0
+    platform: linux/amd64
+    container_name: exorig-l2-loreserver
+    restart: unless-stopped
+    ports:
+      - "41337:41337/tcp" # Public gRPC services (admin, storage, revision, repository, lock, notification)
+      - "41337:41337/udp" # Public QUIC transport (ALPNs: urc/0.2, lore-storage/0.4)
+      - "41339:41339/tcp" # HTTP health & presigned content server (/health_check)
+    environment:
+      - RUST_LOG=info
+      - LORE_CONFIG_PATH=/etc/lore/config
+      - LORE_ENV=${LORE_ENV:-docker}
+      # For AWS S3 + DynamoDB mode, mount ./config/aws.toml as /etc/lore/config/aws.toml,
+      # set LORE_ENV=aws, and pass AWS_REGION / IAM credentials or task role.
+      - AWS_REGION=${AWS_REGION:-us-east-2}
+    volumes:
+      - lore-data:/data
+      # Mount local override config (optional; falls back cleanly to baked-in defaults + docker.toml).
+      - ./config/local.toml:/etc/lore/config/local.toml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:41339/health_check || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  lore-data:
+    driver: local

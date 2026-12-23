@@ -1,0 +1,30 @@
+{
+  "name": "exorig-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ExoRig multi-tenant layered cloud agent workstation monorepo",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "packages/contracts",
+    "infra",
+    "services/l3-orchestrator",
+    "apps/web"
+  ],
+  "scripts": {
+    "build:contracts": "npm --prefix packages/contracts run build",
+    "typecheck:contracts": "npm --prefix packages/contracts run typecheck",
+    "test:contracts": "npm --prefix packages/contracts test",
+    "typecheck:infra": "npm --prefix infra run typecheck",
+    "test:infra": "npm --prefix infra test",
+    "synth:infra": "npm --prefix infra run synth",
+    "typecheck:l3": "npm --prefix services/l3-orchestrator run typecheck",
+    "test:l3": "npm --prefix services/l3-orchestrator test",
+    "typecheck:web": "npm --prefix apps/web run typecheck",
+    "build:web": "npm --prefix apps/web run build",
+    "test:go:contracts": "cd packages/contracts-go && go test -v -race ./...",
+    "test:go": "go test -race ./packages/contracts-go/... ./services/l2-vcs-gateway/... ./services/l3-worker-sidecar/... ./apps/cli/...",
+    "typecheck": "npm run typecheck:contracts && npm run typecheck:infra && npm run typecheck:l3 && npm run typecheck:web"
+  }
+}

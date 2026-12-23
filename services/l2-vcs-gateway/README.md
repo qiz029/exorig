@@ -1,0 +1,27 @@
+# `l2-vcs-gateway` — ExoRig L2 Shared State & AI-Native VCS Gateway
+
+Domain-agnostic L2 service providing binary-friendly shared workspace primitives, TTL-bounded exclusive lease locks, semantic checkpoints, and a safe bidirectional external Git bridge.
+
+## Architecture & Packages
+
+- `probe/`: Phase 0 verification assets for `ghcr.io/epicgames/lore/loreserver` (`docker-compose.lore.yml`, `probe_lore.sh`, `config/`, `PROBE_REPORT.md`).
+- `internal/driver/`: Pluggable `VcsDriver` contract (`InitRepo`, `CreateBranch`, `SyncWorkspace`, `CommitRevision`, `Lock`, `Unlock`, `LockStatus`, `ExportTree`, `ImportTree`) with:
+  - `LoreDriver` (`lore` CLI wrapper supporting sparse hydration, revisions, and advisory `lore lock` mirroring).
+  - `MemoryDriver` (full thread-safe in-memory/tempdir implementation for deterministic tests).
+- `internal/lease/`: AI-native exclusive lease lock manager bound to `(tenant_id, repo_id, branch, path, worker_id, task_id, ttl_seconds, expires_at)`:
+  - Hard pre-commit lock guard (`CheckCommitAllowed`) even when the underlying VCS lock is advisory.
+  - On-read + background reaper automatic TTL expiration (anti-zombie lock).
+  - Structured JSON `LeaseConflict` payload (`holder_worker_id`, `holder_task_id`, `expires_at`, `path`).
+  - Backed by pluggable `Store` (`MemoryStore` and AWS SDK v2 `DynamoDBStore` targeting `exorig-leases` with PK `lease_key` and native TTL `expires_at`).
+- `internal/checkpoint/`: `SemanticCheckpoint` manager binding `revision`, `task_id`, `agent_id`, `intent`, `summary`, `test_status`, and `preview_urls`.
+- `internal/gitbridge/`: External Git <-> Internal VCS bridge:
+  - `Import(git_url, ref)` into an internal branch.
+  - `ExportCheckpoint(checkpoint_id, target_git_url, large_file_policy)` supporting `inline`, `git-lfs`, and `manifest-pointer`, always pushing non-force to a dedicated branch `exorig/cp-<id>` (never mutating `main`) and producing PR metadata.
+- `internal/server/` & `cmd/l2-vcs-gateway/`: HTTP REST + MCP JSON-RPC 2.0 (`/mcp`) server with tenant auth middleware (`Authorization: Bearer <jwt>` or `X-Tenant-Id`), `/healthz`, lease APIs, checkpoint APIs, bridge APIs, and internal cache/artifact endpoint metadata.
+
+## Verification
+
+```bash
+go test -v -race ./...
+go build ./...
+```

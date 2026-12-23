@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0.0",
+  "pack_id": "env-godot-blender-win",
+  "kind": "environment",
+  "version": "0.1.0",
+  "description": "Windows GPU virtual-gui environment pack overlaying Godot 4.8, Blender 5.2, Python 3.12, and ffmpeg onto the ExoRig L1 Windows virtual-gui base AMI.",
+  "layer": "L4",
+  "base_image": {
+    "layer": "L1",
+    "ami_name_filter": "exorig-*windows-virtual-gui-*",
+    "tags": {
+      "Project": "exorig",
+      "Layer": "L1",
+      "OsFamily": "windows",
+      "DisplayMode": "virtual-gui"
+    }
+  },
+  "machine_spec": {
+    "os": "windows",
+    "compute": "gpu-l4",
+    "display": "virtual-gui",
+    "scratch_nvme": true,
+    "pricing": "spot",
+    "image_id": "${EXORIG_AMI_GODOT_BLENDER_WIN}",
+    "ttl_idle_minutes": 20,
+    "ttl_max_minutes": 240,
+    "provider": "aws-ec2"
+  },
+  "software": {
+    "godot": {
+      "version": "4.8-stable",
+      "channel": "standard",
+      "install_dir": "C:\\Tools\\exorig-pack\\godot-4.8",
+      "executable": "C:\\Tools\\exorig-pack\\godot-4.8\\Godot_v4.8-stable_win64.exe",
+      "console_executable": "C:\\Tools\\exorig-pack\\godot-4.8\\Godot_v4.8-stable_win64_console.exe",
+      "export_templates_version": "4.8.stable"
+    },
+    "blender": {
+      "version": "5.2.0",
+      "install_dir": "C:\\Tools\\exorig-pack\\blender-5.2",
+      "executable": "C:\\Tools\\exorig-pack\\blender-5.2\\blender.exe"
+    },
+    "python": {
+      "version": "3.12.9",
+      "install_dir": "C:\\Tools\\exorig-pack\\python-3.12",
+      "executable": "C:\\Tools\\exorig-pack\\python-3.12\\python.exe",
+      "packages": [
+        "numpy>=2.0.0"
+      ]
+    },
+    "ffmpeg": {
+      "version": "7.1",
+      "install_dir": "C:\\Tools\\exorig-pack\\ffmpeg",
+      "executable": "C:\\Tools\\exorig-pack\\ffmpeg\\bin\\ffmpeg.exe",
+      "ffprobe_executable": "C:\\Tools\\exorig-pack\\ffmpeg\\bin\\ffprobe.exe"
+    }
+  },
+  "environment": {
+    "GODOT_BIN": "C:\\Tools\\exorig-pack\\godot-4.8\\Godot_v4.8-stable_win64_console.exe",
+    "GODOT_GUI_BIN": "C:\\Tools\\exorig-pack\\godot-4.8\\Godot_v4.8-stable_win64.exe",
+    "BLENDER_BIN": "C:\\Tools\\exorig-pack\\blender-5.2\\blender.exe",
+    "PYTHON_BIN": "C:\\Tools\\exorig-pack\\python-3.12\\python.exe",
+    "FFMPEG_BIN": "C:\\Tools\\exorig-pack\\ffmpeg\\bin\\ffmpeg.exe",
+    "FFPROBE_BIN": "C:\\Tools\\exorig-pack\\ffmpeg\\bin\\ffprobe.exe",
+    "EXORIG_SCRATCH_DIR": "D:\\scratch",
+    "EXORIG_PACK_ID": "env-godot-blender-win"
+  },
+  "packer": {
+    "recipe": "godot-blender-win.pkr.hcl",
+    "manifest_output": "manifest-godot-blender-win.json",
+    "install_script": "scripts/install-toolchain.ps1"
+  },
+  "smoke_check": {
+    "exec_session": "gui",
+    "command": "powershell.exe",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "C:\\ProgramData\\ExoRig\\packs\\env-godot-blender-win\\scripts\\verify-pack.ps1",
+      "-OutputJson",
+      "D:\\scratch\\verify-pack-report.json"
+    ],
+    "timeout_seconds": 180,
+    "verifies": [
+      "windows_session_1_interactive",
+      "gpu_and_virtual_display",
+      "virtual_audio_device",
+      "godot_4_8_graphical_launch",
+      "blender_5_2_background_glb_export",
+      "python_3_12_numpy_and_ffmpeg"
+    ]
+  }
+}

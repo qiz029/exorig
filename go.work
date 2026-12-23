@@ -1,0 +1,8 @@
+go 1.26.4
+
+use (
+	./apps/cli
+	./packages/contracts-go
+	./services/l2-vcs-gateway
+	./services/l3-worker-sidecar
+)

@@ -1,0 +1,238 @@
+{
+  "schema_version": "1.0.0",
+  "workflow_id": "workflow-mythics",
+  "kind": "workflow",
+  "version": "0.1.0",
+  "project": "mythics",
+  "layer": "L4",
+  "description": "Multi-agent L4 workflow pack for the mythics Godot 4.8 + Blender 5.2 action-RPG dungeon project, wiring 1 persistent L3 Coordinator and 4 specialized Workers across CPU headless and Windows GPU virtual-gui L1 tiers.",
+  "workspace": {
+    "vcs_driver": "lore",
+    "default_branch": "main",
+    "lock_rules_path": "lock-rules.yaml",
+    "git_bridge_path": "git-bridge.yaml",
+    "mcp_servers": [
+      {
+        "name": "exorig-l2-vcs-gateway",
+        "command": "exorig-mcp-proxy",
+        "args": [
+          "--endpoint",
+          "${EXORIG_L2_GATEWAY_URL}/mcp"
+        ],
+        "env": {
+          "EXORIG_TENANT_ID": "${EXORIG_TENANT_ID}",
+          "EXORIG_L2_GATEWAY_URL": "${EXORIG_L2_GATEWAY_URL}"
+        }
+      }
+    ]
+  },
+  "coordinator": {
+    "role": "coordinator",
+    "name": "mythics-coordinator",
+    "adapter": "claude-code",
+    "prompt_path": "prompts/coordinator.md",
+    "persistent": true,
+    "machine_spec": {
+      "os": "linux",
+      "compute": "cpu-small",
+      "display": "headless",
+      "scratch_nvme": false,
+      "pricing": "on-demand",
+      "image_id": "${EXORIG_AMI_LINUX_HEADLESS}",
+      "ttl_idle_minutes": 1440,
+      "ttl_max_minutes": 43200,
+      "provider": "aws-ec2"
+    },
+    "cost_policy": {
+      "stop_gpu_workers_while_awaiting_approval": true,
+      "max_concurrent_gpu_workers": 2,
+      "max_concurrent_total_workers": 4
+    },
+    "approval_gates": [
+      {
+        "gate_id": "external-git-export",
+        "acp_method": "session/request_permission",
+        "trigger": "bridge_export",
+        "require_human_approval": true,
+        "require_checkpoint_status": "passed",
+        "description": "Require explicit human approval in Web UI before exporting a verified SemanticCheckpoint to external Git branch exorig/cp-*."
+      },
+      {
+        "gate_id": "destructive-asset-override",
+        "acp_method": "session/request_permission",
+        "trigger": "lease_force_break",
+        "require_human_approval": true,
+        "description": "Require human approval before overriding an unexpired binary asset lease."
+      }
+    ]
+  },
+  "workers": [
+    {
+      "worker_role": "gameplay-worker",
+      "name": "mythics-gameplay",
+      "adapter": "codex",
+      "prompt_path": "prompts/gameplay-worker.md",
+      "owned_paths": [
+        "game/core/**",
+        "game/expedition/**",
+        "game/party/**",
+        "game/sword_trial/**",
+        "game/content/**",
+        "game/training/**",
+        "game/ui/**",
+        "game/tests/**",
+        "game/main.gd",
+        "game/expedition.gd",
+        "scripts/test.py",
+        "scripts/room_*.py"
+      ],
+      "machine_spec": {
+        "os": "linux",
+        "compute": "cpu-large",
+        "display": "headless",
+        "scratch_nvme": false,
+        "pricing": "spot",
+        "image_id": "${EXORIG_AMI_LINUX_GODOT_HEADLESS}",
+        "ttl_idle_minutes": 20,
+        "ttl_max_minutes": 240,
+        "provider": "aws-ec2"
+      },
+      "exec_session_default": "shell",
+      "verification_commands": [
+        "python3 scripts/test.py -j 4"
+      ],
+      "snapshot_triggers": [
+        "prompt_complete",
+        "idle_stop",
+        "spot_interruption",
+        "budget_hard_stop"
+      ]
+    },
+    {
+      "worker_role": "art-blender-worker",
+      "name": "mythics-art-blender",
+      "adapter": "claude-code",
+      "prompt_path": "prompts/art-blender-worker.md",
+      "env_pack": "env-godot-blender-win",
+      "owned_paths": [
+        "art/**",
+        "game/presentation/**",
+        "game/world/**",
+        "game/atelier/**",
+        "game/audio/**",
+        "game/fonts/**",
+        "**/*.blend",
+        "**/*.glb",
+        "**/*.tscn",
+        "**/*.tres",
+        "**/*.png",
+        "**/*.wav"
+      ],
+      "requires_lease_locks": true,
+      "machine_spec": {
+        "os": "windows",
+        "compute": "gpu-l4",
+        "display": "virtual-gui",
+        "scratch_nvme": true,
+        "pricing": "spot",
+        "image_id": "${EXORIG_AMI_GODOT_BLENDER_WIN}",
+        "ttl_idle_minutes": 20,
+        "ttl_max_minutes": 240,
+        "provider": "aws-ec2"
+      },
+      "exec_session_default": "gui",
+      "verification_commands": [
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\ProgramData\\ExoRig\\packs\\env-godot-blender-win\\scripts\\verify-pack.ps1"
+      ],
+      "snapshot_triggers": [
+        "prompt_complete",
+        "idle_stop",
+        "spot_interruption",
+        "budget_hard_stop"
+      ]
+    },
+    {
+      "worker_role": "net-lab-worker",
+      "name": "mythics-net-lab",
+      "adapter": "codex",
+      "prompt_path": "prompts/net-lab-worker.md",
+      "owned_paths": [
+        "game/net/**",
+        "game/client/**",
+        "backend/**",
+        "deploy/**",
+        "scripts/net_lab.py",
+        "scripts/server_lab.py",
+        "scripts/lobby_lab.py",
+        "scripts/online_lab.py",
+        "scripts/integration_lab.py",
+        "scripts/test_backend.sh"
+      ],
+      "machine_spec": {
+        "os": "linux",
+        "compute": "cpu-large",
+        "display": "headless",
+        "scratch_nvme": false,
+        "pricing": "spot",
+        "image_id": "${EXORIG_AMI_LINUX_GODOT_HEADLESS}",
+        "ttl_idle_minutes": 20,
+        "ttl_max_minutes": 240,
+        "provider": "aws-ec2"
+      },
+      "exec_session_default": "shell",
+      "verification_commands": [
+        "python3 scripts/net_lab.py --check-relay",
+        "python3 scripts/net_lab.py --profile all --parallel",
+        "python3 scripts/test.py -j 4 net_contract net_service net_dtls online parity authority"
+      ],
+      "snapshot_triggers": [
+        "prompt_complete",
+        "idle_stop",
+        "spot_interruption",
+        "budget_hard_stop"
+      ]
+    },
+    {
+      "worker_role": "qa-capture-worker",
+      "name": "mythics-qa-capture",
+      "adapter": "antigravity",
+      "prompt_path": "prompts/qa-capture-worker.md",
+      "env_pack": "env-godot-blender-win",
+      "owned_paths": [
+        "build/movies/**",
+        "build/logs/**",
+        "scripts/capture_run.py",
+        "scripts/play_report.py",
+        "scripts/room_compare.py",
+        "scripts/room_trace.py"
+      ],
+      "machine_spec": {
+        "os": "windows",
+        "compute": "gpu-l4",
+        "display": "virtual-gui",
+        "scratch_nvme": true,
+        "pricing": "spot",
+        "image_id": "${EXORIG_AMI_GODOT_BLENDER_WIN}",
+        "ttl_idle_minutes": 20,
+        "ttl_max_minutes": 240,
+        "provider": "aws-ec2"
+      },
+      "interactive_playtest_override": {
+        "pricing": "on-demand",
+        "display_stream_protocol": "nice-dcv",
+        "stream_ttl_minutes": 30,
+        "max_bitrate_kbps": 12000
+      },
+      "exec_session_default": "gui",
+      "verification_commands": [
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File packs/workflow-mythics/scripts/run-capture-check.ps1 -Mode showcase -Name ci-showcase"
+      ],
+      "snapshot_triggers": [
+        "prompt_complete",
+        "idle_stop",
+        "spot_interruption",
+        "budget_hard_stop"
+      ]
+    }
+  ]
+}

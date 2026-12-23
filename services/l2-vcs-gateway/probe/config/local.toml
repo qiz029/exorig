@@ -1,0 +1,25 @@
+# Local standalone override for Phase 0 Lore probe.
+# Mounted at /etc/lore/config/local.toml (layered after default.toml and docker.toml).
+
+[immutable_store]
+mode = "local"
+
+[immutable_store.local]
+path = "/data/immutable"
+flush_delay_seconds = 5
+
+[mutable_store]
+mode = "local"
+
+[mutable_store.local]
+path = "/data/mutable"
+flush_delay_seconds = 5
+
+[lock_store]
+mode = "local"
+
+[server.http]
+enabled = true
+host = "0.0.0.0"
+port = 41339
+store_health_check = true

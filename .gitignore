@@ -1,0 +1,55 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*.log
+*.tmp
+
+# Node / TypeScript
+node_modules/
+dist/
+dist-test/
+build/
+coverage/
+.turbo/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# AWS CDK & Infrastructure
+cdk.out/
+.cdk.staging/
+cdk-outputs.json
+cdk-outputs*.json
+*.tfstate
+*.tfstate.*
+.terraform/
+packer_cache/
+packer-manifest.json
+
+# Go
+bin/
+*.exe
+*.out
+*.test
+*.prof
+go.work.sum
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local secrets & runtime state
+.env
+.env.*
+!.env.example
+.exorig/
+*.pem
+*.key
+*.p12
+*.pfx

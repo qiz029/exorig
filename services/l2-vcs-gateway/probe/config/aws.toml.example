@@ -1,0 +1,47 @@
+# Production AWS storage override template for ExoRig L2 Lore Server (us-east-2).
+# Verified via live binary inspection: loreserver v0.16.0 ships with compiled-in
+# plugins for immutable_store=["aws"], mutable_store=["aws"], lock_store=["aws"].
+#
+# Usage:
+#   1. Copy to aws.toml and fill in your S3 bucket and DynamoDB table names.
+#   2. Mount to /etc/lore/config/aws.toml and set LORE_ENV=aws.
+#   3. Provide TLS certs (do NOT rely on ephemeral self-signed certs in production).
+#   4. Configure OIDC verifier matching the ExoRig Cognito User Pool issuer.
+
+[immutable_store]
+mode = "remote"
+
+[immutable_store.remote]
+plugin = "aws"
+region = "us-east-2"
+bucket = "exorig-lore-blobs"
+
+[mutable_store]
+mode = "remote"
+
+[mutable_store.remote]
+plugin = "aws"
+region = "us-east-2"
+table = "exorig-lore-mutable"
+
+[lock_store]
+mode = "aws"
+
+[server.quic]
+enabled = true
+host = "0.0.0.0"
+port = 41337
+# Configure PEM cert/key paths in production:
+# certificate = { cert_path = "/etc/lore/certs/server.crt", key_path = "/etc/lore/certs/server.key" }
+
+[server.grpc]
+enabled = true
+host = "0.0.0.0"
+port = 41337
+
+[server.http]
+enabled = true
+host = "0.0.0.0"
+port = 41339
+health_only = true
+store_health_check = true

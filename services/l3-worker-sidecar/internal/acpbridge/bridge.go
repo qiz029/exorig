@@ -1,0 +1,231 @@
+package acpbridge
+
+import (
+	"bufio"
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Config configures the stdio <-> WebSocket ACP bridge.
+type Config struct {
+	// Profile selects a built-in adapter ("claude-code", "codex", "antigravity")
+	// when Command is empty.
+	Profile string
+	// Command overrides the adapter executable path (useful for custom/mock adapters).
+	Command string
+	// Args are passed to the adapter command.
+	Args []string
+	// Env specifies additional environment variables ("KEY=VALUE") for the subprocess.
+	Env []string
+	// WorkDir sets the working directory of the spawned adapter subprocess.
+	WorkDir string
+	// AuthToken, when non-empty, requires callers to present Bearer <AuthToken>
+	// via Authorization header or ?token=<AuthToken>.
+	AuthToken string
+	// MaxLineBytes bounds a single newline-delimited JSON-RPC frame (default 4 MiB).
+	MaxLineBytes int
+}
+
+// Bridge proxies newline-delimited JSON-RPC over stdio of an ACP adapter
+// subprocess to an authenticated WebSocket endpoint.
+type Bridge struct {
+	cfg      Config
+	upgrader websocket.Upgrader
+}
+
+// New creates a new ACP stdio <-> WebSocket bridge.
+func New(cfg Config) (*Bridge, error) {
+	if cfg.Command == "" {
+		if cfg.Profile == "" {
+			return nil, errors.New("acpbridge: either Profile or Command must be configured")
+		}
+		profile, err := ResolveProfile(cfg.Profile)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Command = profile.Command
+		if len(cfg.Args) == 0 {
+			cfg.Args = profile.DefaultArgs
+		}
+	}
+	if cfg.MaxLineBytes <= 0 {
+		cfg.MaxLineBytes = 4 * 1024 * 1024
+	}
+	return &Bridge{
+		cfg: cfg,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  64 * 1024,
+			WriteBufferSize: 64 * 1024,
+			CheckOrigin: func(r *http.Request) bool {
+				return true
+			},
+		},
+	}, nil
+}
+
+// ServeHTTP authenticates incoming WebSocket upgrade requests and bridges
+// each connection to a dedicated ACP adapter subprocess.
+func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !b.authenticate(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	ws, err := b.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+
+	_ = b.proxyConnection(r.Context(), ws)
+}
+
+func (b *Bridge) authenticate(r *http.Request) bool {
+	if b.cfg.AuthToken == "" {
+		return true
+	}
+	var presented string
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+		presented = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	} else if q := r.URL.Query().Get("token"); q != "" {
+		presented = q
+	}
+	if presented == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(presented), []byte(b.cfg.AuthToken)) == 1
+}
+
+func (b *Bridge) proxyConnection(parentCtx context.Context, ws *websocket.Conn) error {
+	ctx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, b.cfg.Command, b.cfg.Args...)
+	if b.cfg.WorkDir != "" {
+		cmd.Dir = b.cfg.WorkDir
+	}
+	if len(b.cfg.Env) > 0 {
+		cmd.Env = append(cmd.Environ(), b.cfg.Env...)
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return fmt.Errorf("acpbridge: stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("acpbridge: stdout pipe: %w", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("acpbridge: stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = ws.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "adapter start failed"),
+			time.Now().Add(time.Second),
+		)
+		return fmt.Errorf("acpbridge: start command %q: %w", b.cfg.Command, err)
+	}
+
+	// Drain stderr so subprocess never blocks on a full pipe.
+	go func() {
+		_, _ = io.Copy(io.Discard, stderr)
+	}()
+
+	var wsWriteMu sync.Mutex
+	var wg sync.WaitGroup
+	errCh := make(chan error, 2)
+
+	// Subprocess stdout (newline-delimited JSON-RPC) -> WebSocket text frames.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64*1024), b.cfg.MaxLineBytes)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			wsWriteMu.Lock()
+			writeErr := ws.WriteMessage(websocket.TextMessage, []byte(line))
+			wsWriteMu.Unlock()
+			if writeErr != nil {
+				cancel()
+				errCh <- writeErr
+				return
+			}
+		}
+		if scanErr := scanner.Err(); scanErr != nil {
+			cancel()
+			errCh <- scanErr
+			return
+		}
+		// Subprocess closed stdout -> close WS cleanly.
+		wsWriteMu.Lock()
+		_ = ws.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, "adapter exited"),
+			time.Now().Add(time.Second),
+		)
+		wsWriteMu.Unlock()
+		cancel()
+		errCh <- nil
+	}()
+
+	// WebSocket text frames -> subprocess stdin (newline-delimited JSON-RPC).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer stdin.Close()
+		for {
+			msgType, payload, readErr := ws.ReadMessage()
+			if readErr != nil {
+				cancel()
+				errCh <- readErr
+				return
+			}
+			if msgType != websocket.TextMessage && msgType != websocket.BinaryMessage {
+				continue
+			}
+			trimmed := strings.TrimRight(string(payload), "\r\n")
+			if trimmed == "" {
+				continue
+			}
+			if _, writeErr := io.WriteString(stdin, trimmed+"\n"); writeErr != nil {
+				cancel()
+				errCh <- writeErr
+				return
+			}
+		}
+	}()
+
+	// Close websocket when context cancels so the WS reader goroutine unblocks.
+	go func() {
+		<-ctx.Done()
+		_ = ws.Close()
+	}()
+
+	wg.Wait()
+	_ = cmd.Wait()
+
+	select {
+	case err := <-errCh:
+		return err
+	default:
+		return nil
+	}
+}

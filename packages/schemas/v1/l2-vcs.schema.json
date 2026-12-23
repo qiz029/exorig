@@ -1,0 +1,425 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.exorig.dev/v1/l2-vcs.schema.json",
+  "title": "ExoRig L2 Shared State, AI-Native VCS & Artifacts Contracts (v1)",
+  "description": "Shared workspace repositories, TTL lease locks, semantic checkpoints, and external Git bidirectional bridge contracts.",
+  "$defs": {
+    "VcsDriverKind": {
+      "type": "string",
+      "enum": ["lore", "memory"]
+    },
+    "WorkspaceRepo": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "repo_id",
+        "tenant_id",
+        "name",
+        "driver",
+        "default_branch",
+        "endpoint_url",
+        "blob_bucket_uri",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "driver": {
+          "$ref": "#/$defs/VcsDriverKind"
+        },
+        "default_branch": {
+          "type": "string",
+          "minLength": 1,
+          "default": "main"
+        },
+        "endpoint_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "blob_bucket_uri": {
+          "$ref": "common.schema.json#/$defs/S3Uri"
+        },
+        "external_git_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "LeaseLock": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "lock_id",
+        "tenant_id",
+        "repo_id",
+        "branch",
+        "worker_id",
+        "task_id",
+        "paths",
+        "ttl_seconds",
+        "acquired_at",
+        "expires_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "lock_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "ttl_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "acquired_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "renewed_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "LeaseConflict": {
+      "type": "object",
+      "required": [
+        "error_code",
+        "repo_id",
+        "branch",
+        "path",
+        "requested_by_worker_id",
+        "holder_worker_id",
+        "holder_task_id",
+        "holder_lock_id",
+        "expires_at",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "error_code": {
+          "type": "string",
+          "const": "LEASE_CONFLICT"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requested_by_worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "holder_worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "holder_task_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "holder_lock_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "TestStatus": {
+      "type": "string",
+      "enum": ["pending", "running", "passed", "failed", "skipped"]
+    },
+    "SemanticCheckpoint": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "checkpoint_id",
+        "tenant_id",
+        "repo_id",
+        "branch",
+        "revision",
+        "task_id",
+        "summary",
+        "test_status",
+        "preview_urls",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "checkpoint_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "worker_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "test_status": {
+          "$ref": "#/$defs/TestStatus"
+        },
+        "preview_urls": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "artifact_uris": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/S3Uri"
+          }
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "LargeFilePolicy": {
+      "type": "string",
+      "enum": ["inline", "git-lfs", "manifest-pointer"]
+    },
+    "GitBridgeImportRequest": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "repo_id",
+        "git_url",
+        "ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "git_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requested_by": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        }
+      }
+    },
+    "GitBridgeImportResult": {
+      "type": "object",
+      "required": [
+        "import_id",
+        "repo_id",
+        "target_branch",
+        "revision",
+        "imported_files_count",
+        "completed_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "import_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "target_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "imported_files_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "completed_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "GitBridgeExportRequest": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "tenant_id",
+        "repo_id",
+        "checkpoint_id",
+        "target_git_url",
+        "large_file_policy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "checkpoint_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "target_git_url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_branch": {
+          "type": "string",
+          "minLength": 1,
+          "default": "main"
+        },
+        "export_branch": {
+          "type": "string",
+          "pattern": "^exorig/cp-[A-Za-z0-9._-]+$",
+          "description": "Dedicated export branch name; never targets main directly."
+        },
+        "large_file_policy": {
+          "$ref": "#/$defs/LargeFilePolicy"
+        },
+        "pr_title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pr_body": {
+          "type": "string"
+        },
+        "create_pull_request": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "GitBridgeExportResult": {
+      "type": "object",
+      "required": [
+        "export_id",
+        "checkpoint_id",
+        "export_branch",
+        "commit_sha",
+        "large_file_policy",
+        "completed_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "export_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "checkpoint_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "export_branch": {
+          "type": "string",
+          "pattern": "^exorig/cp-[A-Za-z0-9._-]+$"
+        },
+        "commit_sha": {
+          "type": "string",
+          "minLength": 7
+        },
+        "large_file_policy": {
+          "$ref": "#/$defs/LargeFilePolicy"
+        },
+        "manifest_uri": {
+          "$ref": "common.schema.json#/$defs/S3Uri"
+        },
+        "pull_request_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "completed_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    }
+  }
+}
