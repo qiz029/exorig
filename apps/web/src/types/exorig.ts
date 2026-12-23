@@ -215,8 +215,11 @@ export interface RedeemInviteResult {
   message?: string;
 }
 
+export type AuthProvider = 'workos' | 'cognito';
+
 export interface AuthSession {
   mode: 'oidc' | 'demo';
+  auth_provider?: AuthProvider;
   access_token: string;
   id_token?: string;
   refresh_token?: string;
@@ -227,11 +230,13 @@ export interface AuthSession {
     email: string;
     name: string;
     tenant_id: string;
+    org_id?: string;
     roles: string[];
   };
 }
 
 export interface OidcConfig {
+  authProvider: AuthProvider;
   authority: string;
   authDomain: string;
   clientId: string;

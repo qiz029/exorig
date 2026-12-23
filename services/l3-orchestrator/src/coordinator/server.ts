@@ -172,7 +172,11 @@ export class ControlPlaneServer {
     if (!token) {
       throw new AuthError('Missing Bearer JWT token', 401);
     }
-    return this.jwtVerifier.verify(token);
+    const verified = await this.jwtVerifier.verify(token);
+    if (this.tenantService) {
+      return this.tenantService.resolveClaims(verified);
+    }
+    return verified;
   }
 
   private async handleUpgrade(

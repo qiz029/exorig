@@ -5,7 +5,12 @@ import {
   PutCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { InviteRecord, TenantRecord } from './types.js';
+import type {
+  InviteRecord,
+  TenantRecord,
+  TenantRole,
+  UserMembershipRecord,
+} from './types.js';
 
 export interface TenantUpdatePatch {
   name?: string;
@@ -33,6 +38,8 @@ export interface TenantStore {
     redeemedTenantId: string,
     nowIso: string,
   ): Promise<InviteRecord>;
+  getUserMembership(sub: string): Promise<UserMembershipRecord | undefined>;
+  putUserMembership(membership: UserMembershipRecord): Promise<void>;
 }
 
 export class InviteError extends Error {
@@ -48,6 +55,7 @@ export class InviteError extends Error {
 export class InMemoryTenantStore implements TenantStore {
   private readonly tenants = new Map<string, TenantRecord>();
   private readonly invites = new Map<string, InviteRecord>();
+  private readonly memberships = new Map<string, UserMembershipRecord>();
 
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
     const t = this.tenants.get(tenantId);
@@ -119,6 +127,17 @@ export class InMemoryTenantStore implements TenantStore {
     this.invites.set(code, structuredClone(consumed));
     return structuredClone(consumed);
   }
+
+  async getUserMembership(
+    sub: string,
+  ): Promise<UserMembershipRecord | undefined> {
+    const rec = this.memberships.get(sub);
+    return rec ? structuredClone(rec) : undefined;
+  }
+
+  async putUserMembership(membership: UserMembershipRecord): Promise<void> {
+    this.memberships.set(membership.sub, structuredClone(membership));
+  }
 }
 
 export interface DynamoDbTenantStoreConfig {
@@ -129,6 +148,10 @@ export interface DynamoDbTenantStoreConfig {
 
 function invitePartitionKey(code: string): string {
   return `INVITE#${code}`;
+}
+
+function userMembershipPartitionKey(sub: string): string {
+  return `USER#${sub}`;
 }
 
 export class DynamoDbTenantStore implements TenantStore {
@@ -149,7 +172,10 @@ export class DynamoDbTenantStore implements TenantStore {
         Key: { tenant_id: tenantId },
       }),
     );
-    if (!res.Item || res.Item.item_type === 'invite') {
+    if (
+      !res.Item ||
+      (res.Item.item_type !== undefined && res.Item.item_type !== 'tenant')
+    ) {
       return undefined;
     }
     return res.Item as TenantRecord;
@@ -287,6 +313,53 @@ export class DynamoDbTenantStore implements TenantStore {
     }
   }
 
+  async getUserMembership(
+    sub: string,
+  ): Promise<UserMembershipRecord | undefined> {
+    const res = await this.doc.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { tenant_id: userMembershipPartitionKey(sub) },
+      }),
+    );
+    if (!res.Item || res.Item.item_type !== 'user_membership') {
+      return undefined;
+    }
+    return this.toUserMembershipRecord(res.Item);
+  }
+
+  async putUserMembership(membership: UserMembershipRecord): Promise<void> {
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: {
+          tenant_id: userMembershipPartitionKey(membership.sub),
+          item_type: 'user_membership',
+          sub: membership.sub,
+          member_tenant_id: membership.tenant_id,
+          role: membership.role,
+          email: membership.email,
+          created_at: membership.created_at,
+          updated_at: membership.updated_at,
+        },
+      }),
+    );
+  }
+
+  private toUserMembershipRecord(
+    item: Record<string, unknown>,
+  ): UserMembershipRecord {
+    const role: TenantRole = item.role === 'admin' ? 'admin' : 'member';
+    return {
+      sub: String(item.sub ?? ''),
+      tenant_id: String(item.member_tenant_id ?? ''),
+      role,
+      email: typeof item.email === 'string' ? item.email : undefined,
+      created_at: String(item.created_at ?? ''),
+      updated_at: String(item.updated_at ?? ''),
+    };
+  }
+
   private toInviteRecord(item: Record<string, unknown>): InviteRecord {
     return {
       code: String(item.code ?? ''),
@@ -299,7 +372,7 @@ export class DynamoDbTenantStore implements TenantStore {
         typeof item.target_tenant_id === 'string'
           ? item.target_tenant_id
           : undefined,
-      role: (item.role === 'admin' ? 'admin' : 'member') as 'admin' | 'member',
+      role: (item.role === 'admin' ? 'admin' : 'member') as TenantRole,
       budget_usd_monthly: Number(item.budget_usd_monthly ?? 0),
       max_concurrent_machines: Number(item.max_concurrent_machines ?? 0),
       expires_at: String(item.expires_at ?? ''),

@@ -1,1 +1,6 @@
-export { ExorigHubRuntimeStack, type ExorigHubRuntimeStackProps } from './stack';
+export {
+  ExorigHubRuntimeStack,
+  type ExorigHubRuntimeStackProps,
+  type HubAuthProvider,
+  type HubTenantMode,
+} from './stack';

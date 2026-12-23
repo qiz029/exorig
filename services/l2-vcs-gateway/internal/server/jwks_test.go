@@ -276,3 +276,176 @@ func TestCognitoJWKSVerifierAndHTTPMiddleware(t *testing.T) {
 		t.Fatalf("expected 401 for tampered Cognito JWT, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestWorkOSAuthKitStandardOIDCAndDefaults(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Default JWKS URL derivation for WorkOS AuthKit vs Cognito/standard OIDC.
+	if got := DefaultJWKSURL("https://demo.authkit.app"); got != "https://demo.authkit.app/oauth2/jwks" {
+		t.Fatalf("unexpected AuthKit default JWKS URL: %q", got)
+	}
+	if got := DefaultJWKSURL("https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST"); got != "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST/.well-known/jwks.json" {
+		t.Fatalf("unexpected Cognito default JWKS URL: %q", got)
+	}
+
+	workosKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve JWKS at /oauth2/jwks (WorkOS AuthKit convention).
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/oauth2/jwks" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"keys": []map[string]any{rsaToJWK("workos-kid-1", &workosKey.PublicKey)},
+		})
+	}))
+	defer jwksSrv.Close()
+
+	now := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+	workosIssuer := "https://demo.authkit.app"
+
+	verifier, err := NewCognitoJWKSVerifier(CognitoJWKSConfig{
+		Issuer:           workosIssuer,
+		JWKSURL:          jwksSrv.URL + "/oauth2/jwks",
+		AllowedClientIDs: []string{"client_01EXORIGWEB", "client_01EXORIGCLI"},
+		HTTPClient:       jwksSrv.Client(),
+		Now:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewCognitoJWKSVerifier for WorkOS failed: %v", err)
+	}
+
+	// 2. Realistic WorkOS AuthKit RS256 token (NO token_use, uses org_id + azp).
+	workosTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":    workosIssuer,
+		"sub":    "user_01JXYZ000000000000000001",
+		"org_id": "org_01JABC000000000000000001",
+		"role":   "member",
+		"azp":    "client_01EXORIGWEB",
+		"exp":    now.Add(30 * time.Minute).Unix(),
+	})
+	id, err := verifier.Verify(ctx, workosTok)
+	if err != nil {
+		t.Fatalf("expected WorkOS RS256 token to verify cleanly: %v", err)
+	}
+	if id.TenantID != "org_01JABC000000000000000001" || id.Subject != "user_01JXYZ000000000000000001" || id.Role != "member" {
+		t.Fatalf("unexpected WorkOS identity: %+v", id)
+	}
+
+	// 3. Tenant claim precedence: custom:tenant_id -> tenant_id -> org_id.
+	precedenceTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":              workosIssuer,
+		"sub":              "user_01JXYZ",
+		"custom:tenant_id": "tenant-custom-wins",
+		"tenant_id":        "tenant-plain",
+		"org_id":           "org_01IGNORED",
+		"aud":              []string{"client_01EXORIGCLI"},
+		"exp":              now.Add(30 * time.Minute).Unix(),
+	})
+	idPref, err := verifier.Verify(ctx, precedenceTok)
+	if err != nil || idPref.TenantID != "tenant-custom-wins" {
+		t.Fatalf("expected custom:tenant_id precedence, got id=%+v err=%v", idPref, err)
+	}
+
+	plainTenantTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":       workosIssuer,
+		"sub":       "user_01JXYZ",
+		"tenant_id": "tenant-plain-wins",
+		"org_id":    "org_01IGNORED",
+		"client_id": "client_01EXORIGCLI",
+		"exp":       now.Add(30 * time.Minute).Unix(),
+	})
+	idPlain, err := verifier.Verify(ctx, plainTenantTok)
+	if err != nil || idPlain.TenantID != "tenant-plain-wins" {
+		t.Fatalf("expected tenant_id precedence over org_id, got id=%+v err=%v", idPlain, err)
+	}
+
+	// 4. Reject tampered WorkOS token, HS256 downgrade, wrong issuer, and wrong azp/aud.
+	parts := strings.Split(workosTok, ".")
+	tamperedPayload, _ := json.Marshal(map[string]any{
+		"iss":    workosIssuer,
+		"sub":    "user_01JXYZ000000000000000001",
+		"org_id": "org_01VICTIM",
+		"azp":    "client_01EXORIGWEB",
+		"exp":    now.Add(30 * time.Minute).Unix(),
+	})
+	tamperedWorkosTok := parts[0] + "." + base64.RawURLEncoding.EncodeToString(tamperedPayload) + "." + parts[2]
+	if _, err := verifier.Verify(ctx, tamperedWorkosTok); err == nil {
+		t.Fatalf("expected tampered WorkOS token to fail")
+	}
+
+	hs256WorkosTok := makeTestJWT([]byte("downgrade-secret"), map[string]any{
+		"iss":    workosIssuer,
+		"sub":    "user_01JXYZ",
+		"org_id": "org_01JABC000000000000000001",
+		"azp":    "client_01EXORIGWEB",
+		"exp":    now.Add(30 * time.Minute).Unix(),
+	})
+	if _, err := verifier.Verify(ctx, hs256WorkosTok); err == nil {
+		t.Fatalf("expected HS256 downgrade against WorkOS verifier to fail")
+	}
+
+	wrongIssTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":    "https://evil.authkit.app",
+		"sub":    "user_01JXYZ",
+		"org_id": "org_01JABC000000000000000001",
+		"azp":    "client_01EXORIGWEB",
+		"exp":    now.Add(30 * time.Minute).Unix(),
+	})
+	if _, err := verifier.Verify(ctx, wrongIssTok); err == nil {
+		t.Fatalf("expected wrong-issuer WorkOS token to fail")
+	}
+
+	// 5. Cognito issuer strictly requires token_use (`id` | `access`).
+	cognitoStrictVerifier, err := NewCognitoJWKSVerifier(CognitoJWKSConfig{
+		Issuer:     "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST",
+		JWKSURL:    jwksSrv.URL + "/oauth2/jwks",
+		HTTPClient: jwksSrv.Client(),
+		Now:        func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewCognitoJWKSVerifier strict cognito failed: %v", err)
+	}
+	missingTokenUseTok := signRS256JWT(t, workosKey, "workos-kid-1", map[string]any{
+		"iss":              "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TEST",
+		"sub":              "user-cognito",
+		"custom:tenant_id": "tenant-1",
+		"exp":              now.Add(30 * time.Minute).Unix(),
+	})
+	if _, err := cognitoStrictVerifier.Verify(ctx, missingTokenUseTok); err == nil {
+		t.Fatalf("expected Cognito issuer verifier to reject token without token_use")
+	}
+
+	// 6. End-to-end HTTP middleware test with WorkOS AuthKit token.
+	srv := New(Config{
+		Driver: driver.NewMemoryDriver(),
+		Auth: AuthConfig{
+			AllowTenantHeader: false,
+			TokenVerifier:     verifier,
+		},
+	})
+	rec := doReq(t, srv, http.MethodPost, "/v1/repos", map[string]string{
+		"Authorization": "Bearer " + workosTok,
+	}, map[string]any{"repo_id": "repo-workos"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid WorkOS JWT, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, srv, http.MethodPost, "/v1/leases/acquire", map[string]string{
+		"Authorization": "Bearer " + workosTok,
+	}, map[string]any{
+		"tenant_id": "org_01OTHER",
+		"repo_id":   "repo-workos",
+		"branch":    "main",
+		"path":      "assets/item.bin",
+		"worker_id": "w1",
+		"task_id":   "t1",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-tenant spoofing with WorkOS JWT, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

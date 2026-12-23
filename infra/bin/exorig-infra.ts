@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
-import { ExorigHubRuntimeStack } from '../hub';
+import { ExorigHubRuntimeStack, type HubAuthProvider, type HubTenantMode } from '../hub';
 import { ExorigEdgeCertsStack, ExorigL0SubstrateStack } from '../l0-substrate';
 import { ExorigL1MachineRuntimeStack } from '../l1-machine-runtime';
 import { ExorigWebEdgeStack } from '../web-edge';
@@ -31,6 +31,22 @@ const dcvGatewayHostname =
   (domainName ? `dcv.${domainName}` : undefined);
 const bootstrapAdminEmail = app.node.tryGetContext('bootstrapAdminEmail') as string | undefined;
 const edgeCertArn = app.node.tryGetContext('edgeCertArn') as string | undefined;
+
+const rawAuthProvider = (app.node.tryGetContext('authProvider') as string | undefined) ?? 'cognito';
+if (rawAuthProvider !== 'cognito' && rawAuthProvider !== 'workos') {
+  throw new Error(`Invalid CDK context authProvider="${rawAuthProvider}" (expected "cognito" or "workos")`);
+}
+const authProvider: HubAuthProvider = rawAuthProvider;
+
+const rawTenantMode = (app.node.tryGetContext('tenantMode') as string | undefined) ?? 'invite';
+if (rawTenantMode !== 'invite' && rawTenantMode !== 'workos-org') {
+  throw new Error(`Invalid CDK context tenantMode="${rawTenantMode}" (expected "invite" or "workos-org")`);
+}
+const tenantMode: HubTenantMode = rawTenantMode;
+
+const oidcIssuerUrlOverride = app.node.tryGetContext('oidcIssuerUrl') as string | undefined;
+const oidcJwksUrl = app.node.tryGetContext('oidcJwksUrl') as string | undefined;
+const oidcClientIds = app.node.tryGetContext('oidcClientIds') as string | undefined;
 
 const edgeCertsStack =
   domainName && !edgeCertArn
@@ -115,6 +131,11 @@ const hubRuntimeStack = new ExorigHubRuntimeStack(app, 'ExorigHubRuntimeStack', 
   dcvConfigParameterName: l1Stack.dcvGateway.configParameter.parameterName,
   domainName,
   bootstrapAdminEmail,
+  authProvider,
+  oidcIssuerUrlOverride,
+  oidcJwksUrl,
+  oidcClientIds,
+  tenantMode,
 });
 hubRuntimeStack.addStackDependency(l0Stack);
 hubRuntimeStack.addStackDependency(l1Stack);

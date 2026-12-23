@@ -1,13 +1,18 @@
 import crypto from 'node:crypto';
 import { AuthError, type AuthClaims } from '../coordinator/auth.js';
 import type { ByokVault } from './byok-store.js';
-import type { IdentityAdmin } from './identity-admin.js';
-import { InviteError, type TenantStore, type TenantUpdatePatch } from './tenant-store.js';
+import { NoopIdentityAdmin, type IdentityAdmin } from './identity-admin.js';
+import {
+  InviteError,
+  type TenantStore,
+  type TenantUpdatePatch,
+} from './tenant-store.js';
 import {
   isByokProvider,
   type ByokKeyMetadata,
   type ByokProvider,
   type InviteRecord,
+  type TenantMode,
   type TenantRecord,
   type TenantRole,
   type UserProfileResponse,
@@ -15,8 +20,11 @@ import {
 
 export interface TenantServiceConfig {
   store: TenantStore;
-  identityAdmin: IdentityAdmin;
+  /** Optional IdP attribute admin (e.g. CognitoIdentityAdmin). Omit or use NoopIdentityAdmin for WorkOS/provider-agnostic invite mode. */
+  identityAdmin?: IdentityAdmin;
   byokVault: ByokVault;
+  /** Tenant resolution mode: 'invite' (default, uses JWT claim or USER#<sub> store) or 'workos-org' (maps WorkOS org_id directly). */
+  tenantMode?: TenantMode;
   /** Optional bootstrap admin email (EXORIG_BOOTSTRAP_ADMIN_EMAIL) for initial owner onboarding. */
   bootstrapAdminEmail?: string;
   defaultBudgetUsdMonthly?: number;
@@ -56,8 +64,9 @@ function generateTenantId(): string {
 
 export class TenantService {
   private readonly store: TenantStore;
-  private readonly identityAdmin: IdentityAdmin;
+  private readonly identityAdmin?: IdentityAdmin;
   private readonly byokVault: ByokVault;
+  readonly tenantMode: TenantMode;
   private readonly bootstrapAdminEmail?: string;
   private readonly defaultBudgetUsdMonthly: number;
   private readonly defaultMaxConcurrentMachines: number;
@@ -67,6 +76,7 @@ export class TenantService {
     this.store = config.store;
     this.identityAdmin = config.identityAdmin;
     this.byokVault = config.byokVault;
+    this.tenantMode = config.tenantMode ?? 'invite';
     this.bootstrapAdminEmail = config.bootstrapAdminEmail
       ?.trim()
       .toLowerCase();
@@ -86,7 +96,47 @@ export class TenantService {
     return claims.role === 'admin' || this.isBootstrapAdmin(claims);
   }
 
-  async getMe(claims: AuthClaims): Promise<UserProfileResponse> {
+  /**
+   * Resolves effective tenantId & role for any verified JWT claims across both
+   * Cognito and WorkOS AuthKit:
+   * - In `workos-org` mode: maps WorkOS `org_id` directly to `tenantId`,
+   *   auto-creating a default tenant budget record on first access.
+   * - In `invite` mode: uses JWT `custom:tenant_id`/`tenant_id` if present,
+   *   or falls back to `TenantStore.getUserMembership(sub)` (`USER#<sub>`).
+   */
+  async resolveClaims(claims: AuthClaims): Promise<AuthClaims> {
+    if (this.tenantMode === 'workos-org') {
+      const mappedTenantId = claims.tenantId ?? claims.orgId;
+      if (mappedTenantId) {
+        await this.ensureOrgTenantExists(mappedTenantId, claims);
+        const role =
+          claims.role ?? (this.isBootstrapAdmin(claims) ? 'admin' : 'member');
+        return {
+          ...claims,
+          tenantId: mappedTenantId,
+          role,
+        };
+      }
+    }
+
+    if (claims.tenantId) {
+      return claims;
+    }
+
+    const membership = await this.store.getUserMembership(claims.sub);
+    if (!membership) {
+      return claims;
+    }
+
+    return {
+      ...claims,
+      tenantId: membership.tenant_id,
+      role: claims.role ?? membership.role,
+    };
+  }
+
+  async getMe(rawClaims: AuthClaims): Promise<UserProfileResponse> {
+    const claims = await this.resolveClaims(rawClaims);
     const admin = this.isAdmin(claims);
     const role = claims.role ?? (admin ? 'admin' : 'member');
     return {
@@ -100,9 +150,10 @@ export class TenantService {
   }
 
   async createInvite(
-    claims: AuthClaims,
+    rawClaims: AuthClaims,
     input: CreateInviteInput = {},
   ): Promise<InviteRecord> {
+    const claims = await this.resolveClaims(rawClaims);
     if (!this.isAdmin(claims)) {
       throw new AuthError('Admin role is required to create invite codes', 403);
     }
@@ -114,7 +165,10 @@ export class TenantService {
       input.expires_in_hours ?? input.ttl_hours ?? this.defaultInviteTtlHours;
 
     if (!Number.isFinite(budget) || budget <= 0 || budget > 100_000) {
-      throw new InviteError('budget_usd_monthly must be between 1 and 100000', 400);
+      throw new InviteError(
+        'budget_usd_monthly must be between 1 and 100000',
+        400,
+      );
     }
     if (
       !Number.isInteger(maxMachines) ||
@@ -163,9 +217,10 @@ export class TenantService {
   }
 
   async redeemInvite(
-    claims: AuthClaims,
+    rawClaims: AuthClaims,
     input: RedeemInviteInput,
   ): Promise<RedeemInviteResult> {
+    const claims = await this.resolveClaims(rawClaims);
     if (claims.tenantId) {
       throw new InviteError(
         'Authenticated user already belongs to a tenant',
@@ -218,7 +273,9 @@ export class TenantService {
         tenant_id: targetTenantId,
         name:
           input.tenant_name?.trim() ||
-          (claims.email ? `${claims.email.split('@')[0]}-workspace` : targetTenantId),
+          (claims.email
+            ? `${claims.email.split('@')[0]}-workspace`
+            : targetTenantId),
         budget_usd_monthly: consumed.budget_usd_monthly,
         spent_usd_current_month: 0,
         max_concurrent_machines: consumed.max_concurrent_machines,
@@ -231,22 +288,38 @@ export class TenantService {
       await this.store.putTenant(tenant);
     }
 
-    // Stamp Cognito custom:tenant_id & custom:role so refreshed JWTs carry tenant scope.
-    await this.identityAdmin.assignTenantAttributes({
-      username: claims.username ?? claims.sub,
-      tenantId: tenant.tenant_id,
+    // Persist provider-agnostic USER#<sub> -> { tenant_id, role, email } binding in TenantStore.
+    await this.store.putUserMembership({
+      sub: claims.sub,
+      tenant_id: tenant.tenant_id,
       role: assignedRole,
+      email: claims.email,
+      created_at: nowIso,
+      updated_at: nowIso,
     });
+
+    // Stamp Cognito custom attributes when an active IdentityAdmin is configured.
+    const usesIdpAttributeSync =
+      Boolean(this.identityAdmin) &&
+      !(this.identityAdmin instanceof NoopIdentityAdmin);
+    if (usesIdpAttributeSync && this.identityAdmin) {
+      await this.identityAdmin.assignTenantAttributes({
+        username: claims.username ?? claims.sub,
+        tenantId: tenant.tenant_id,
+        role: assignedRole,
+      });
+    }
 
     return {
       tenant_id: tenant.tenant_id,
       tenant,
       role: assignedRole,
-      token_refresh_required: true,
+      token_refresh_required: usesIdpAttributeSync,
     };
   }
 
-  async getTenant(claims: AuthClaims): Promise<TenantRecord> {
+  async getTenant(rawClaims: AuthClaims): Promise<TenantRecord> {
+    const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     const tenant = await this.store.getTenant(tenantId);
     if (!tenant) {
@@ -256,12 +329,16 @@ export class TenantService {
   }
 
   async updateTenant(
-    claims: AuthClaims,
+    rawClaims: AuthClaims,
     patch: TenantUpdatePatch,
   ): Promise<TenantRecord> {
+    const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     if (!this.isAdmin(claims)) {
-      throw new AuthError('Admin role is required to update tenant settings', 403);
+      throw new AuthError(
+        'Admin role is required to update tenant settings',
+        403,
+      );
     }
     if (
       patch.budget_usd_monthly !== undefined &&
@@ -269,7 +346,10 @@ export class TenantService {
         patch.budget_usd_monthly <= 0 ||
         patch.budget_usd_monthly > 100_000)
     ) {
-      throw new InviteError('budget_usd_monthly must be between 1 and 100000', 400);
+      throw new InviteError(
+        'budget_usd_monthly must be between 1 and 100000',
+        400,
+      );
     }
     if (
       patch.max_concurrent_machines !== undefined &&
@@ -285,25 +365,53 @@ export class TenantService {
     return this.store.updateTenant(tenantId, patch, new Date().toISOString());
   }
 
-  async listByok(claims: AuthClaims): Promise<ByokKeyMetadata[]> {
+  async listByok(rawClaims: AuthClaims): Promise<ByokKeyMetadata[]> {
+    const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     return this.byokVault.list(tenantId);
   }
 
   async setByok(
-    claims: AuthClaims,
+    rawClaims: AuthClaims,
     providerRaw: string,
     apiKey: string,
   ): Promise<ByokKeyMetadata> {
+    const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     const provider = this.validateProvider(providerRaw);
     return this.byokVault.set(tenantId, provider, apiKey);
   }
 
-  async deleteByok(claims: AuthClaims, providerRaw: string): Promise<void> {
+  async deleteByok(rawClaims: AuthClaims, providerRaw: string): Promise<void> {
+    const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     const provider = this.validateProvider(providerRaw);
     await this.byokVault.delete(tenantId, provider);
+  }
+
+  private async ensureOrgTenantExists(
+    orgTenantId: string,
+    claims: AuthClaims,
+  ): Promise<TenantRecord> {
+    const existing = await this.store.getTenant(orgTenantId);
+    if (existing) {
+      return existing;
+    }
+    const nowIso = new Date().toISOString();
+    const record: TenantRecord = {
+      tenant_id: orgTenantId,
+      name: `org-${orgTenantId}`,
+      budget_usd_monthly: this.defaultBudgetUsdMonthly,
+      spent_usd_current_month: 0,
+      max_concurrent_machines: this.defaultMaxConcurrentMachines,
+      status: 'active',
+      owner_sub: claims.sub,
+      owner_email: claims.email,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    await this.store.putTenant(record);
+    return record;
   }
 
   private requireTenantId(claims: AuthClaims): string {

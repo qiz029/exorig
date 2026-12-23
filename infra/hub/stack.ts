@@ -16,6 +16,9 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { RegionalDomainCert, TENANT_SECRETS_PREFIX } from '../l0-substrate';
 
+export type HubAuthProvider = 'cognito' | 'workos';
+export type HubTenantMode = 'invite' | 'workos-org';
+
 export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
   readonly vpc: ec2.IVpc;
   readonly encryptionKey: kms.IKey;
@@ -57,6 +60,32 @@ export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
    * Optional bootstrap admin email passed to `l3-orchestrator` (`EXORIG_BOOTSTRAP_ADMIN_EMAIL`).
    */
   readonly bootstrapAdminEmail?: string;
+  /**
+   * Active OIDC identity provider for L2/L3 services on the Hub.
+   * Defaults to `'cognito'` so existing deployments remain unchanged.
+   * @default 'cognito'
+   */
+  readonly authProvider?: HubAuthProvider;
+  /**
+   * Optional OIDC issuer URL override (e.g. `https://<subdomain>.authkit.app` for WorkOS AuthKit).
+   * Falls back to `oidcIssuerUrl` (L0 Cognito issuer) when omitted.
+   */
+  readonly oidcIssuerUrlOverride?: string;
+  /**
+   * Optional explicit JWKS URL override (e.g. `https://<subdomain>.authkit.app/oauth2/jwks`).
+   * When omitted in `'workos'` mode, defaults to `<effectiveIssuer>/oauth2/jwks`.
+   */
+  readonly oidcJwksUrl?: string;
+  /**
+   * Optional comma-separated allowed OIDC client IDs (e.g. `client_...`).
+   * Falls back to `${webSpaClientId},${cliClientId}` when omitted.
+   */
+  readonly oidcClientIds?: string;
+  /**
+   * Tenant binding mode for L3 (`'invite'` or `'workos-org'`).
+   * @default 'invite'
+   */
+  readonly tenantMode?: HubTenantMode;
 }
 
 /**
@@ -320,6 +349,17 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     const composeBase64 = Buffer.from(composeYaml, 'utf8').toString('base64');
     const workerSubnetIds = props.vpc.publicSubnets.map((s) => s.subnetId).join(',');
 
+    const authProvider: HubAuthProvider = props.authProvider ?? 'cognito';
+    const tenantMode: HubTenantMode = props.tenantMode ?? 'invite';
+    const effectiveIssuer = (props.oidcIssuerUrlOverride ?? props.oidcIssuerUrl).replace(/\/+$/, '');
+    const effectiveJwksUrl =
+      props.oidcJwksUrl ??
+      (authProvider === 'workos'
+        ? `${effectiveIssuer}/oauth2/jwks`
+        : `${effectiveIssuer}/.well-known/jwks.json`);
+    const effectiveClientIds =
+      props.oidcClientIds ?? `${props.webSpaClientId},${props.cliClientId}`;
+
     const hubUserData = ec2.UserData.forLinux();
     hubUserData.addCommands(
       'set -euo pipefail',
@@ -334,7 +374,15 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       `echo '${composeBase64}' | base64 -d > /opt/exorig-hub/docker-compose.hub.yml`,
       'cat <<EOF > /opt/exorig-hub/.env',
       `AWS_REGION=${this.region}`,
-      `EXORIG_OIDC_ISSUER=${props.oidcIssuerUrl}`,
+      `EXORIG_AUTH_PROVIDER=${authProvider}`,
+      `EXORIG_OIDC_ISSUER=${effectiveIssuer}`,
+      `EXORIG_OIDC_ISSUER_URL=${effectiveIssuer}`,
+      `EXORIG_OIDC_JWKS_URL=${effectiveJwksUrl}`,
+      `EXORIG_OIDC_CLIENT_IDS=${effectiveClientIds}`,
+      `EXORIG_TENANT_MODE=${tenantMode}`,
+      `OIDC_ISSUER_URL=${effectiveIssuer}`,
+      `OIDC_JWKS_URL=${effectiveJwksUrl}`,
+      `OIDC_ALLOWED_CLIENT_IDS=${effectiveClientIds}`,
       `EXORIG_COGNITO_USER_POOL_ID=${props.userPool.userPoolId}`,
       `EXORIG_WEB_CLIENT_ID=${props.webSpaClientId}`,
       `EXORIG_CLI_CLIENT_ID=${props.cliClientId}`,

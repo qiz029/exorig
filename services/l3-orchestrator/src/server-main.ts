@@ -1,4 +1,9 @@
-import { CognitoJwtVerifier } from './auth/cognito-verifier.js';
+import {
+  CognitoJwtVerifier,
+  OidcJwtVerifier,
+  detectAuthProvider,
+  type AuthProvider,
+} from './auth/index.js';
 import {
   ControlPlaneServer,
   CoordinatorEngine,
@@ -22,8 +27,11 @@ import {
   InMemoryByokVault,
   InMemoryIdentityAdmin,
   InMemoryTenantStore,
+  NoopIdentityAdmin,
   SecretsManagerByokVault,
   TenantService,
+  type IdentityAdmin,
+  type TenantMode,
 } from './tenants/index.js';
 
 function parseCsvEnv(value: string | undefined): string[] {
@@ -34,16 +42,45 @@ function parseCsvEnv(value: string | undefined): string[] {
     .filter((s) => s.length > 0);
 }
 
+function parseAuthProviderEnv(value: string | undefined): AuthProvider | undefined {
+  if (!value) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'workos' || normalized === 'cognito') {
+    return normalized;
+  }
+  throw new Error(
+    `Unsupported EXORIG_AUTH_PROVIDER="${value}" (expected "workos" or "cognito")`,
+  );
+}
+
+function parseTenantModeEnv(value: string | undefined): TenantMode {
+  if (!value || value.trim().length === 0) return 'invite';
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'invite' || normalized === 'workos-org') {
+    return normalized;
+  }
+  throw new Error(
+    `Unsupported EXORIG_TENANT_MODE="${value}" (expected "invite" or "workos-org")`,
+  );
+}
+
 async function main(): Promise<void> {
   const port = Number(process.env.PORT ?? '8080');
   const host = process.env.HOST ?? '0.0.0.0';
   const region = process.env.AWS_REGION ?? 'us-east-2';
 
+  const explicitAuthProvider = parseAuthProviderEnv(
+    process.env.EXORIG_AUTH_PROVIDER,
+  );
+  const tenantMode = parseTenantModeEnv(process.env.EXORIG_TENANT_MODE);
   const cognitoPoolId =
     process.env.EXORIG_COGNITO_USER_POOL_ID ?? process.env.COGNITO_USER_POOL_ID;
-  const oidcIssuer = process.env.EXORIG_OIDC_ISSUER;
+  const oidcIssuerUrl =
+    process.env.EXORIG_OIDC_ISSUER_URL ?? process.env.EXORIG_OIDC_ISSUER;
+  const oidcJwksUrl = process.env.EXORIG_OIDC_JWKS_URL;
   const allowedClientIds = Array.from(
     new Set([
+      ...parseCsvEnv(process.env.EXORIG_OIDC_CLIENT_IDS),
       ...parseCsvEnv(process.env.COGNITO_ALLOWED_CLIENT_IDS),
       ...parseCsvEnv(process.env.EXORIG_WEB_CLIENT_ID),
       ...parseCsvEnv(process.env.EXORIG_CLI_CLIENT_ID),
@@ -51,25 +88,59 @@ async function main(): Promise<void> {
   );
   const devJwtSecret = process.env.EXORIG_JWT_SECRET;
 
+  let resolvedAuthProvider: AuthProvider | 'dev-hs256';
   let jwtVerifier: JwtVerifier;
-  if (cognitoPoolId) {
-    jwtVerifier = new CognitoJwtVerifier({
-      region,
-      userPoolId: cognitoPoolId,
-      issuer: oidcIssuer || undefined,
+
+  if (
+    explicitAuthProvider === 'workos' ||
+    (!explicitAuthProvider &&
+      oidcIssuerUrl &&
+      detectAuthProvider(oidcIssuerUrl) === 'workos')
+  ) {
+    if (!oidcIssuerUrl) {
+      throw new Error(
+        'EXORIG_OIDC_ISSUER_URL is required when EXORIG_AUTH_PROVIDER=workos',
+      );
+    }
+    resolvedAuthProvider = 'workos';
+    jwtVerifier = new OidcJwtVerifier({
+      issuer: oidcIssuerUrl,
+      authProvider: 'workos',
+      jwksUrl: oidcJwksUrl || undefined,
       allowedClientIds,
     });
+  } else if (cognitoPoolId || oidcIssuerUrl) {
+    resolvedAuthProvider = 'cognito';
+    if (cognitoPoolId) {
+      jwtVerifier = new CognitoJwtVerifier({
+        region,
+        userPoolId: cognitoPoolId,
+        issuer: oidcIssuerUrl || undefined,
+        jwksUrl: oidcJwksUrl || undefined,
+        allowedClientIds,
+      });
+    } else {
+      jwtVerifier = new OidcJwtVerifier({
+        issuer: oidcIssuerUrl!,
+        authProvider: 'cognito',
+        jwksUrl: oidcJwksUrl || undefined,
+        allowedClientIds,
+      });
+    }
   } else if (devJwtSecret) {
+    resolvedAuthProvider = 'dev-hs256';
     jwtVerifier = new Hs256JwtVerifier(devJwtSecret);
   } else {
     throw new Error(
-      'Set EXORIG_COGNITO_USER_POOL_ID (or COGNITO_USER_POOL_ID) for production, or EXORIG_JWT_SECRET for dev',
+      'Set EXORIG_OIDC_ISSUER_URL (WorkOS/OIDC), EXORIG_COGNITO_USER_POOL_ID (Cognito), or EXORIG_JWT_SECRET (dev) to start l3-orchestrator',
     );
   }
 
   const budgetGate = new InMemoryBudgetGate();
   const useAwsRuntime = Boolean(
-    process.env.EXORIG_USE_AWS === 'true' || cognitoPoolId,
+    process.env.EXORIG_USE_AWS === 'true' ||
+      resolvedAuthProvider === 'cognito' ||
+      resolvedAuthProvider === 'workos',
   );
 
   const workerSubnets = parseCsvEnv(
@@ -106,9 +177,17 @@ async function main(): Promise<void> {
     ? new DynamoDbTenantStore({ tableName: tenantsTable, region })
     : new InMemoryTenantStore();
 
-  const identityAdmin = cognitoPoolId
-    ? new CognitoIdentityAdmin({ region, userPoolId: cognitoPoolId })
-    : new InMemoryIdentityAdmin();
+  let identityAdmin: IdentityAdmin;
+  if (resolvedAuthProvider === 'cognito' && cognitoPoolId) {
+    identityAdmin = new CognitoIdentityAdmin({
+      region,
+      userPoolId: cognitoPoolId,
+    });
+  } else if (resolvedAuthProvider === 'workos') {
+    identityAdmin = new NoopIdentityAdmin();
+  } else {
+    identityAdmin = new InMemoryIdentityAdmin();
+  }
 
   const byokVault = useAwsRuntime
     ? new SecretsManagerByokVault({ region })
@@ -118,6 +197,7 @@ async function main(): Promise<void> {
     store: tenantStore,
     identityAdmin,
     byokVault,
+    tenantMode,
     bootstrapAdminEmail: process.env.EXORIG_BOOTSTRAP_ADMIN_EMAIL,
   });
 
@@ -143,7 +223,8 @@ async function main(): Promise<void> {
       event: 'server_started',
       service: 'l3-orchestrator',
       url: info.url,
-      authMode: cognitoPoolId ? 'cognito-rs256-jwks' : 'dev-hs256',
+      authProvider: resolvedAuthProvider,
+      tenantMode,
       region,
     }),
   );

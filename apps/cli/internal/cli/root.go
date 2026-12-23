@@ -29,6 +29,7 @@ var (
 	validPricing       = []string{"spot", "on-demand"}
 	validPolicies      = []string{"inline", "git-lfs", "manifest-pointer"}
 	validBYOKProviders = []string{"anthropic", "openai", "google"}
+	validAuthProviders = []string{config.AuthProviderWorkOS, config.AuthProviderCognito}
 )
 
 // Dependencies allows injecting IO, env lookup, HTTP client, session path, and browser launcher in tests.
@@ -131,19 +132,28 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 
+	authProvider := fs.String("auth-provider", deps.Getenv("EXORIG_AUTH_PROVIDER"), "Auth provider: workos|cognito (auto-detected from --authority if omitted)")
 	authority := fs.String("authority", config.ResolveOIDCAuthority(""), "OIDC issuer/authority URL (default https://auth.exorig.dev)")
 	clientID := fs.String("client-id", config.ResolveOIDCClientID(""), "OIDC public client ID")
 	apiURL := fs.String("api-url", config.ResolveAPIBaseURL(""), "ExoRig Control Plane API base URL (default https://api.exorig.dev)")
 	webURL := fs.String("web-url", deps.Getenv("EXORIG_WEB_URL"), "Optional Web Console URL for /cli-auth approval")
 	scopes := fs.String("scopes", "openid profile email", "OAuth2 scopes")
-	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow instead of localhost PKCE")
+	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow (native RFC 8628 for WorkOS)")
 	noBrowser := fs.Bool("no-browser", false, "Do not attempt to open system browser automatically")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *authProvider != "" {
+		if err := validateEnum("--auth-provider", strings.ToLower(strings.TrimSpace(*authProvider)), validAuthProviders); err != nil {
+			return err
+		}
+	}
+
+	resolvedProvider := config.ResolveAuthProvider(*authProvider, *authority)
 
 	sess, err := auth.Login(ctx, auth.LoginOptions{
+		AuthProvider:  resolvedProvider,
 		Authority:     *authority,
 		ClientID:      *clientID,
 		APIBaseURL:    *apiURL,
@@ -167,8 +177,9 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	if path == "" {
 		path, _ = config.DefaultSessionPath()
 	}
-	fmt.Fprintf(deps.Out, "Authenticated as %s (tenant: %s) via %s.\nSession saved securely to %s\n",
-		fallbackStr(sess.Email, sess.Subject), sess.TenantID, sess.AuthFlow, path)
+	fmt.Fprintf(deps.Out, "Authenticated as %s (tenant: %s, provider: %s) via %s.\nSession saved securely to %s\n",
+		fallbackStr(sess.Email, sess.Subject), fallbackStr(sess.TenantID, "(pending onboarding)"),
+		fallbackStr(sess.AuthProvider, resolvedProvider), sess.AuthFlow, path)
 	return nil
 }
 
@@ -187,22 +198,28 @@ func runWhoami(_ context.Context, args []string, deps Dependencies) error {
 
 	if *asJSON {
 		return writeJSON(deps.Out, map[string]any{
-			"tenant_id":    sess.TenantID,
-			"sub":          sess.Subject,
-			"email":        sess.Email,
-			"name":         sess.Name,
-			"api_base_url": sess.APIBaseURL,
-			"auth_flow":    sess.AuthFlow,
-			"expires_at":   sess.ExpiresAt,
-			"expired":      sess.IsExpired(deps.Now()),
+			"tenant_id":     sess.TenantID,
+			"org_id":        sess.OrgID,
+			"sub":           sess.Subject,
+			"email":         sess.Email,
+			"name":          sess.Name,
+			"api_base_url":  sess.APIBaseURL,
+			"auth_provider": fallbackStr(sess.AuthProvider, config.AuthProviderCognito),
+			"auth_flow":     sess.AuthFlow,
+			"expires_at":    sess.ExpiresAt,
+			"expired":       sess.IsExpired(deps.Now()),
 		})
 	}
 
-	fmt.Fprintf(deps.Out, "Tenant:     %s\n", sess.TenantID)
-	fmt.Fprintf(deps.Out, "Identity:   %s (%s)\n", fallbackStr(sess.Email, "unknown"), fallbackStr(sess.Subject, "n/a"))
-	fmt.Fprintf(deps.Out, "Auth Flow:  %s\n", fallbackStr(sess.AuthFlow, "oidc"))
-	fmt.Fprintf(deps.Out, "API URL:    %s\n", fallbackStr(sess.APIBaseURL, config.DefaultAPIBaseURL))
-	fmt.Fprintf(deps.Out, "Expires At: %s (expired=%v)\n", sess.ExpiresAt.Format(time.RFC3339), sess.IsExpired(deps.Now()))
+	fmt.Fprintf(deps.Out, "Tenant:        %s\n", fallbackStr(sess.TenantID, "(pending onboarding)"))
+	if sess.OrgID != "" {
+		fmt.Fprintf(deps.Out, "Org ID:        %s\n", sess.OrgID)
+	}
+	fmt.Fprintf(deps.Out, "Identity:      %s (%s)\n", fallbackStr(sess.Email, "unknown"), fallbackStr(sess.Subject, "n/a"))
+	fmt.Fprintf(deps.Out, "Auth Provider: %s\n", fallbackStr(sess.AuthProvider, config.AuthProviderCognito))
+	fmt.Fprintf(deps.Out, "Auth Flow:     %s\n", fallbackStr(sess.AuthFlow, "oidc"))
+	fmt.Fprintf(deps.Out, "API URL:       %s\n", fallbackStr(sess.APIBaseURL, config.DefaultAPIBaseURL))
+	fmt.Fprintf(deps.Out, "Expires At:    %s (expired=%v)\n", sess.ExpiresAt.Format(time.RFC3339), sess.IsExpired(deps.Now()))
 	return nil
 }
 
@@ -819,7 +836,7 @@ func loadAuthenticatedClient(deps Dependencies) (*api.Client, *config.Session, e
 		return nil, nil, errors.New("stored OIDC session has expired; run `exorig login` to re-authenticate")
 	}
 	token := sess.IDToken
-	if token == "" {
+	if sess.AuthProvider == config.AuthProviderWorkOS || token == "" {
 		token = sess.AccessToken
 	}
 	client := api.NewClient(sess.APIBaseURL, token, sess.TenantID)

@@ -1,4 +1,4 @@
-import type { AuthSession, OidcConfig } from '../types/exorig';
+import type { AuthProvider, AuthSession, OidcConfig } from '../types/exorig';
 
 const SESSION_STORAGE_KEY = 'exorig.auth.session.v1';
 const PKCE_STATE_KEY = 'exorig.oidc.pkce.v1';
@@ -19,11 +19,36 @@ interface OidcDiscoveryDoc {
   issuer: string;
 }
 
+export interface BeginOidcLoginOptions {
+  prompt?: string;
+  providerHint?: string;
+}
+
+export function detectAuthProvider(explicit: string | undefined, authority: string, authDomain: string): AuthProvider {
+  const normalized = explicit?.trim().toLowerCase();
+  if (normalized === 'workos') return 'workos';
+  if (normalized === 'cognito') return 'cognito';
+  const combined = `${authority} ${authDomain}`.toLowerCase();
+  if (combined.includes('authkit.app') || combined.includes('workos.com')) {
+    return 'workos';
+  }
+  return 'cognito';
+}
+
 export function getOidcConfig(): OidcConfig {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://app.exorig.dev';
+  const authority = (import.meta.env.VITE_OIDC_AUTHORITY as string | undefined)?.trim() ?? '';
+  const authDomain = (import.meta.env.VITE_OIDC_AUTH_DOMAIN as string | undefined)?.trim() ?? '';
+  const authProvider = detectAuthProvider(
+    import.meta.env.VITE_AUTH_PROVIDER as string | undefined,
+    authority,
+    authDomain,
+  );
+
   return {
-    authority: (import.meta.env.VITE_OIDC_AUTHORITY as string | undefined)?.trim() ?? '',
-    authDomain: (import.meta.env.VITE_OIDC_AUTH_DOMAIN as string | undefined)?.trim() ?? '',
+    authProvider,
+    authority,
+    authDomain,
     clientId: (import.meta.env.VITE_OIDC_CLIENT_ID as string | undefined)?.trim() ?? '',
     redirectUri:
       (import.meta.env.VITE_OIDC_REDIRECT_URI as string | undefined)?.trim() ||
@@ -36,6 +61,13 @@ export function getOidcConfig(): OidcConfig {
 
 export function isOidcConfigured(config: OidcConfig = getOidcConfig()): boolean {
   return Boolean((config.authority || config.authDomain) && config.clientId);
+}
+
+export function getApiBearerToken(session: AuthSession): string {
+  if (session.auth_provider === 'workos') {
+    return session.access_token;
+  }
+  return session.id_token ?? session.access_token;
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {
@@ -74,6 +106,25 @@ export function decodeJwtPayload(token: string): Record<string, unknown> {
 }
 
 export async function discoverOidcMetadata(config: OidcConfig): Promise<OidcDiscoveryDoc> {
+  if (config.authProvider === 'workos') {
+    const base = (config.authority || config.authDomain).replace(/\/+$/, '');
+    const discoveryUrl = `${base}/.well-known/openid-configuration`;
+    try {
+      const resp = await fetch(discoveryUrl);
+      if (resp.ok) {
+        return (await resp.json()) as OidcDiscoveryDoc;
+      }
+    } catch {
+      // Fall back to standard WorkOS AuthKit OAuth2 endpoints below
+    }
+    return {
+      issuer: base,
+      authorization_endpoint: `${base}/oauth2/authorize`,
+      token_endpoint: `${base}/oauth2/token`,
+      end_session_endpoint: `${base}/oauth2/logout`,
+    };
+  }
+
   // Cognito custom domains (e.g. https://auth.exorig.dev) expose /oauth2/authorize & /oauth2/token directly.
   if (config.authDomain) {
     const domain = config.authDomain.replace(/\/+$/, '');
@@ -105,7 +156,7 @@ export async function discoverOidcMetadata(config: OidcConfig): Promise<OidcDisc
   throw new Error(`OIDC discovery failed (${resp.status}) at ${discoveryUrl}`);
 }
 
-export async function beginOidcLogin(returnTo = '/', prompt?: string): Promise<void> {
+export async function beginOidcLogin(returnTo = '/', options: BeginOidcLoginOptions = {}): Promise<void> {
   const config = getOidcConfig();
   if (!isOidcConfigured(config)) {
     throw new Error('OIDC is not configured. Set VITE_OIDC_AUTHORITY (or VITE_OIDC_AUTH_DOMAIN) and VITE_OIDC_CLIENT_ID.');
@@ -137,26 +188,44 @@ export async function beginOidcLogin(returnTo = '/', prompt?: string): Promise<v
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
   });
-  if (prompt) {
-    params.set('prompt', prompt);
+  if (options.prompt) {
+    params.set('prompt', options.prompt);
+  }
+  if (options.providerHint && config.authProvider === 'workos') {
+    params.set('provider', options.providerHint);
   }
 
   window.location.assign(`${discovery.authorization_endpoint}?${params.toString()}`);
 }
 
-function buildOidcSessionFromTokens(tokens: {
-  access_token: string;
-  id_token?: string;
-  refresh_token?: string;
-  expires_in?: number;
-}): AuthSession {
-  const claims = decodeJwtPayload(tokens.id_token ?? tokens.access_token);
+function buildOidcSessionFromTokens(
+  tokens: {
+    access_token: string;
+    id_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  },
+  config: OidcConfig,
+): AuthSession {
+  const accessClaims = decodeJwtPayload(tokens.access_token);
+  const idClaims = tokens.id_token ? decodeJwtPayload(tokens.id_token) : {};
+  // Merge claims: WorkOS carries org_id/sub in access_token and email/name in id_token; Cognito carries custom:tenant_id in id_token.
+  const claims: Record<string, unknown> = { ...accessClaims, ...idClaims };
+
+  const orgId =
+    (accessClaims['org_id'] as string | undefined)?.trim() ||
+    (idClaims['org_id'] as string | undefined)?.trim() ||
+    undefined;
+
   const rawTenantId =
     (claims['custom:tenant_id'] as string | undefined)?.trim() ||
     (claims['tenant_id'] as string | undefined)?.trim() ||
+    orgId ||
     '';
 
-  const customRole = (claims['custom:role'] as string | undefined)?.trim();
+  const customRole =
+    (claims['custom:role'] as string | undefined)?.trim() ||
+    (claims['role'] as string | undefined)?.trim();
   const groupsRaw = claims['cognito:groups'];
   const roles: string[] = [];
   if (customRole) roles.push(customRole);
@@ -168,18 +237,23 @@ function buildOidcSessionFromTokens(tokens: {
   }
   if (roles.length === 0) roles.push('operator');
 
+  const expClaim = typeof claims.exp === 'number' ? claims.exp * 1000 : undefined;
+  const expiresAt = expClaim ?? Date.now() + (tokens.expires_in ?? 3600) * 1000;
+
   return {
     mode: 'oidc',
+    auth_provider: config.authProvider,
     access_token: tokens.access_token,
     id_token: tokens.id_token,
     refresh_token: tokens.refresh_token,
-    expires_at: Date.now() + (tokens.expires_in ?? 3600) * 1000,
+    expires_at: expiresAt,
     needs_onboarding: rawTenantId.length === 0,
     user: {
       sub: String(claims.sub ?? 'unknown-sub'),
       email: String(claims.email ?? 'operator@exorig.dev'),
       name: String(claims.name ?? claims['cognito:username'] ?? claims.email ?? 'Operator'),
       tenant_id: rawTenantId,
+      org_id: orgId,
       roles,
     },
   };
@@ -237,7 +311,7 @@ export async function completeOidcCallback(search: string): Promise<{ session: A
     expires_in?: number;
   };
 
-  const session = buildOidcSessionFromTokens(tokens);
+  const session = buildOidcSessionFromTokens(tokens, config);
   saveSession(session);
   return { session, returnTo: tx.returnTo || '/' };
 }
@@ -266,10 +340,13 @@ export async function refreshOidcTokens(refreshToken: string): Promise<AuthSessi
     refresh_token?: string;
     expires_in?: number;
   };
-  const session = buildOidcSessionFromTokens({
-    ...tokens,
-    refresh_token: tokens.refresh_token ?? refreshToken,
-  });
+  const session = buildOidcSessionFromTokens(
+    {
+      ...tokens,
+      refresh_token: tokens.refresh_token ?? refreshToken,
+    },
+    config,
+  );
   saveSession(session);
   return session;
 }

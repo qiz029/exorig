@@ -28,15 +28,38 @@ type OIDCProviderMetadata struct {
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint,omitempty"`
 }
 
-// TokenResponse represents the OAuth2 token endpoint response.
+// TokenResponse represents the OAuth2 / WorkOS authenticate token response.
 type TokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	IDToken      string `json:"id_token,omitempty"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Error        string `json:"error,omitempty"`
-	ErrorDesc    string `json:"error_description,omitempty"`
+	AccessToken    string `json:"access_token"`
+	IDToken        string `json:"id_token,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenType      string `json:"token_type"`
+	ExpiresIn      int64  `json:"expires_in"`
+	OrganizationID string `json:"organization_id,omitempty"`
+	User           *struct {
+		ID        string `json:"id"`
+		Email     string `json:"email"`
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+	} `json:"user,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Code      string `json:"code,omitempty"`
+	ErrorDesc string `json:"error_description,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+func (t TokenResponse) errorCode() string {
+	if t.Error != "" {
+		return t.Error
+	}
+	return t.Code
+}
+
+func (t TokenResponse) errorDetail() string {
+	if t.ErrorDesc != "" {
+		return t.ErrorDesc
+	}
+	return t.Message
 }
 
 // DeviceAuthResponse represents RFC 8628 device authorization response.
@@ -49,21 +72,23 @@ type DeviceAuthResponse struct {
 	Interval                int64  `json:"interval"`
 }
 
-// LoginOptions configures the unified OIDC login flow.
+// LoginOptions configures the unified OIDC login flow (Cognito or WorkOS AuthKit).
 type LoginOptions struct {
-	Authority      string
-	ClientID       string
-	APIBaseURL     string
-	WebConsoleURL  string
-	Scopes         string
-	UseDeviceFlow  bool
-	NoBrowser      bool
-	CallbackAddr   string
-	HTTPClient     *http.Client
-	OpenBrowser    func(targetURL string) error
-	Out            io.Writer
-	PollInterval   time.Duration
-	CallbackReady  func(authURL string, callbackURL string)
+	AuthProvider     string
+	Authority        string
+	ClientID         string
+	APIBaseURL       string
+	WebConsoleURL    string
+	WorkOSAPIBaseURL string
+	Scopes           string
+	UseDeviceFlow    bool
+	NoBrowser        bool
+	CallbackAddr     string
+	HTTPClient       *http.Client
+	OpenBrowser      func(targetURL string) error
+	Out              io.Writer
+	PollInterval     time.Duration
+	CallbackReady    func(authURL string, callbackURL string)
 }
 
 // GenerateCodeVerifier produces a cryptographically random RFC 7636 PKCE verifier.
@@ -91,7 +116,7 @@ func GenerateState() (string, error) {
 }
 
 // DecodeJWTClaims extracts unverified payload claims from a JWT for local session metadata display.
-// Token signature validation is always enforced server-side by the Control Plane and Cognito JWKS.
+// Token signature validation is always enforced server-side by the Control Plane JWKS verifier.
 func DecodeJWTClaims(token string) map[string]any {
 	parts := strings.Split(token, ".")
 	if len(parts) < 2 {
@@ -109,7 +134,8 @@ func DecodeJWTClaims(token string) map[string]any {
 }
 
 // DiscoverMetadata fetches OIDC provider endpoints from /.well-known/openid-configuration,
-// falling back to standard Amazon Cognito Hosted UI OAuth2 paths when targeting a Cognito custom domain (e.g. https://auth.exorig.dev).
+// falling back to standard /oauth2/authorize & /oauth2/token paths when targeting a Cognito custom domain
+// or AuthKit domain whose discovery endpoint returns 404.
 func DiscoverMetadata(ctx context.Context, client *http.Client, authority string) (*OIDCProviderMetadata, error) {
 	if authority == "" {
 		return nil, errors.New("OIDC authority URL is required (set --authority or EXORIG_OIDC_AUTHORITY)")
@@ -129,7 +155,6 @@ func DiscoverMetadata(ctx context.Context, client *http.Client, authority string
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		// Cognito custom domains expose /oauth2/authorize & /oauth2/token directly.
 		return &OIDCProviderMetadata{
 			Issuer:                base,
 			AuthorizationEndpoint: base + "/oauth2/authorize",
@@ -152,6 +177,8 @@ func DiscoverMetadata(ctx context.Context, client *http.Client, authority string
 
 // Login executes OAuth2 PKCE with localhost callback, falling back to Device Authorization Flow
 // when requested or when a local callback port cannot be bound (e.g., headless SSH sessions).
+// When AuthProvider is "workos" (or auto-detected from *.authkit.app / workos.com),
+// Device Flow uses native WorkOS RFC 8628 endpoints (/user_management/authorize/device & /user_management/authenticate).
 func Login(ctx context.Context, opts LoginOptions) (*config.Session, error) {
 	if opts.ClientID == "" {
 		return nil, errors.New("OIDC client_id is required (set --client-id or EXORIG_OIDC_CLIENT_ID)")
@@ -168,6 +195,14 @@ func Login(ctx context.Context, opts LoginOptions) (*config.Session, error) {
 	if opts.Out == nil {
 		opts.Out = io.Discard
 	}
+	opts.AuthProvider = config.ResolveAuthProvider(opts.AuthProvider, opts.Authority)
+	if opts.WorkOSAPIBaseURL == "" {
+		opts.WorkOSAPIBaseURL = config.DefaultWorkOSAPIBaseURL
+	}
+
+	if opts.UseDeviceFlow && opts.AuthProvider == config.AuthProviderWorkOS {
+		return loginWorkOSDeviceFlow(ctx, opts)
+	}
 
 	meta, err := DiscoverMetadata(ctx, opts.HTTPClient, opts.Authority)
 	if err != nil {
@@ -181,6 +216,9 @@ func Login(ctx context.Context, opts LoginOptions) (*config.Session, error) {
 	sess, err := loginPKCELocalhost(ctx, meta, opts)
 	if err != nil && errors.Is(err, errLocalhostBindFailed) {
 		fmt.Fprintf(opts.Out, "Localhost callback unavailable (%v); falling back to OAuth2 Device Flow...\n", err)
+		if opts.AuthProvider == config.AuthProviderWorkOS {
+			return loginWorkOSDeviceFlow(ctx, opts)
+		}
 		return loginDeviceFlow(ctx, meta, opts)
 	}
 	return sess, err
@@ -289,7 +327,7 @@ func loginPKCELocalhost(ctx context.Context, meta *OIDCProviderMetadata, opts Lo
 	}
 	authURL := authBase + "?" + params.Encode()
 
-	fmt.Fprintf(opts.Out, "Opening browser for ExoRig OIDC login...\nIf it does not open automatically, visit:\n  %s\n", authURL)
+	fmt.Fprintf(opts.Out, "Opening browser for ExoRig %s login...\nIf it does not open automatically, visit:\n  %s\n", opts.AuthProvider, authURL)
 	if opts.CallbackReady != nil {
 		opts.CallbackReady(authURL, redirectURI)
 	}
@@ -342,13 +380,133 @@ func exchangeAuthCode(
 	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {
 		return nil, fmt.Errorf("decode token response: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK || tok.Error != "" {
-		return nil, fmt.Errorf("token exchange failed (%d): %s %s", resp.StatusCode, tok.Error, tok.ErrorDesc)
+	if resp.StatusCode != http.StatusOK || tok.errorCode() != "" {
+		return nil, fmt.Errorf("token exchange failed (%d): %s %s", resp.StatusCode, tok.errorCode(), tok.errorDetail())
 	}
 	if tok.AccessToken == "" {
 		return nil, errors.New("token endpoint returned empty access_token")
 	}
 	return &tok, nil
+}
+
+// loginWorkOSDeviceFlow implements WorkOS AuthKit native RFC 8628 Device Authorization Grant:
+//   POST <WorkOSAPIBaseURL>/user_management/authorize/device
+//   POST <WorkOSAPIBaseURL>/user_management/authenticate (grant_type=urn:ietf:params:oauth:grant-type:device_code)
+func loginWorkOSDeviceFlow(ctx context.Context, opts LoginOptions) (*config.Session, error) {
+	apiBase := strings.TrimRight(opts.WorkOSAPIBaseURL, "/")
+	deviceEndpoint := apiBase + "/user_management/authorize/device"
+	authEndpoint := apiBase + "/user_management/authenticate"
+
+	form := url.Values{
+		"client_id": {opts.ClientID},
+	}
+	if opts.Scopes != "" {
+		form.Set("scope", opts.Scopes)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, deviceEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("build WorkOS device authorization request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := opts.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("request WorkOS device authorization: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("WorkOS device authorization failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var dev DeviceAuthResponse
+	if err := json.NewDecoder(resp.Body).Decode(&dev); err != nil {
+		return nil, fmt.Errorf("decode WorkOS device authorization response: %w", err)
+	}
+	if dev.DeviceCode == "" || dev.UserCode == "" {
+		return nil, errors.New("WorkOS device authorization response missing device_code or user_code")
+	}
+
+	verifyURL := dev.VerificationURIComplete
+	if verifyURL == "" {
+		verifyURL = dev.VerificationURI
+	}
+
+	fmt.Fprintf(opts.Out, "Approve ExoRig CLI via WorkOS AuthKit:\n  URL:  %s\n  Code: %s\nWaiting for browser confirmation...\n", verifyURL, dev.UserCode)
+	if !opts.NoBrowser && verifyURL != "" {
+		_ = opts.OpenBrowser(verifyURL)
+	}
+
+	interval := time.Duration(dev.Interval) * time.Second
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	if opts.PollInterval > 0 {
+		interval = opts.PollInterval
+	}
+
+	deadline := time.Now().Add(time.Duration(dev.ExpiresIn) * time.Second)
+	if dev.ExpiresIn <= 0 {
+		deadline = time.Now().Add(5 * time.Minute)
+	}
+
+	for {
+		if time.Now().After(deadline) {
+			return nil, errors.New("WorkOS device authorization code expired; please run `exorig login` again")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
+
+		pollForm := url.Values{
+			"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
+			"client_id":   {opts.ClientID},
+			"device_code": {dev.DeviceCode},
+		}
+		pollReq, err := http.NewRequestWithContext(ctx, http.MethodPost, authEndpoint, strings.NewReader(pollForm.Encode()))
+		if err != nil {
+			return nil, err
+		}
+		pollReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		pollReq.Header.Set("Accept", "application/json")
+
+		pollResp, err := opts.HTTPClient.Do(pollReq)
+		if err != nil {
+			return nil, fmt.Errorf("poll WorkOS device authentication: %w", err)
+		}
+		var tok TokenResponse
+		decodeErr := json.NewDecoder(pollResp.Body).Decode(&tok)
+		_ = pollResp.Body.Close()
+		if decodeErr != nil {
+			return nil, fmt.Errorf("decode WorkOS authenticate response: %w", decodeErr)
+		}
+
+		if pollResp.StatusCode == http.StatusOK && tok.AccessToken != "" {
+			return buildSessionFromToken(&tok, opts, "workos-device-flow"), nil
+		}
+
+		switch tok.errorCode() {
+		case "authorization_pending":
+			continue
+		case "slow_down":
+			if opts.PollInterval > 0 {
+				interval += opts.PollInterval
+			} else {
+				interval += 5 * time.Second
+			}
+			continue
+		case "access_denied":
+			return nil, errors.New("WorkOS login request was denied in browser")
+		case "expired_token":
+			return nil, errors.New("WorkOS device authorization token expired; please run `exorig login` again")
+		default:
+			return nil, fmt.Errorf("WorkOS device authentication failed (%d): %s %s", pollResp.StatusCode, tok.errorCode(), tok.errorDetail())
+		}
+	}
 }
 
 func loginDeviceFlow(ctx context.Context, meta *OIDCProviderMetadata, opts LoginOptions) (*config.Session, error) {
@@ -448,41 +606,79 @@ func loginDeviceFlow(ctx context.Context, meta *OIDCProviderMetadata, opts Login
 			return buildSessionFromToken(&tok, opts, "device-flow"), nil
 		}
 
-		switch tok.Error {
+		switch tok.errorCode() {
 		case "authorization_pending":
 			continue
 		case "slow_down":
-			interval += 2 * time.Second
+			if opts.PollInterval > 0 {
+				interval += opts.PollInterval
+			} else {
+				interval += 2 * time.Second
+			}
 			continue
 		case "access_denied":
 			return nil, errors.New("login request was denied in browser")
 		case "expired_token":
 			return nil, errors.New("device code expired")
 		default:
-			return nil, fmt.Errorf("device token polling failed (%d): %s %s", pollResp.StatusCode, tok.Error, tok.ErrorDesc)
+			return nil, fmt.Errorf("device token polling failed (%d): %s %s", pollResp.StatusCode, tok.errorCode(), tok.errorDetail())
 		}
 	}
 }
 
 func buildSessionFromToken(tok *TokenResponse, opts LoginOptions, flow string) *config.Session {
-	claimSource := tok.IDToken
-	if claimSource == "" {
-		claimSource = tok.AccessToken
+	accessClaims := DecodeJWTClaims(tok.AccessToken)
+	idClaims := map[string]any{}
+	if tok.IDToken != "" {
+		idClaims = DecodeJWTClaims(tok.IDToken)
 	}
-	claims := DecodeJWTClaims(claimSource)
+	merged := map[string]any{}
+	for k, v := range accessClaims {
+		merged[k] = v
+	}
+	for k, v := range idClaims {
+		merged[k] = v
+	}
 
-	tenantID := firstStringClaim(claims, "custom:tenant_id", "tenant_id")
+	orgID := firstStringClaim(merged, "org_id")
+	if orgID == "" {
+		orgID = tok.OrganizationID
+	}
+
+	tenantID := firstStringClaim(merged, "custom:tenant_id", "tenant_id")
 	if tenantID == "" {
+		tenantID = orgID
+	}
+	if tenantID == "" && opts.AuthProvider != config.AuthProviderWorkOS {
 		tenantID = "tenant-default"
 	}
-	sub := firstStringClaim(claims, "sub")
-	email := firstStringClaim(claims, "email")
-	name := firstStringClaim(claims, "name", "cognito:username")
 
-	expiresIn := tok.ExpiresIn
-	if expiresIn <= 0 {
-		expiresIn = 3600
+	sub := firstStringClaim(merged, "sub")
+	email := firstStringClaim(merged, "email")
+	name := firstStringClaim(merged, "name", "cognito:username")
+	if tok.User != nil {
+		if sub == "" {
+			sub = tok.User.ID
+		}
+		if email == "" {
+			email = tok.User.Email
+		}
+		if name == "" {
+			name = strings.TrimSpace(tok.User.FirstName + " " + tok.User.LastName)
+		}
 	}
+
+	var expiresAt time.Time
+	if expVal, ok := merged["exp"].(float64); ok && expVal > 0 {
+		expiresAt = time.Unix(int64(expVal), 0).UTC()
+	} else {
+		expiresIn := tok.ExpiresIn
+		if expiresIn <= 0 {
+			expiresIn = 3600
+		}
+		expiresAt = time.Now().UTC().Add(time.Duration(expiresIn) * time.Second)
+	}
+
 	tokenType := tok.TokenType
 	if tokenType == "" {
 		tokenType = "Bearer"
@@ -493,14 +689,16 @@ func buildSessionFromToken(tok *TokenResponse, opts LoginOptions, flow string) *
 		IDToken:      tok.IDToken,
 		RefreshToken: tok.RefreshToken,
 		TokenType:    tokenType,
-		ExpiresAt:    time.Now().UTC().Add(time.Duration(expiresIn) * time.Second),
+		ExpiresAt:    expiresAt,
 		TenantID:     tenantID,
+		OrgID:        orgID,
 		Subject:      sub,
 		Email:        email,
 		Name:         name,
 		Authority:    opts.Authority,
 		ClientID:     opts.ClientID,
 		APIBaseURL:   opts.APIBaseURL,
+		AuthProvider: opts.AuthProvider,
 		AuthFlow:     flow,
 	}
 }

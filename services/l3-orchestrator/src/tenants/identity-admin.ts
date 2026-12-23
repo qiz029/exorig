@@ -56,3 +56,12 @@ export class InMemoryIdentityAdmin implements IdentityAdmin {
     this.assignments.push({ ...input });
   }
 }
+
+export class NoopIdentityAdmin implements IdentityAdmin {
+  async assignTenantAttributes(
+    _input: AssignTenantAttributesInput,
+  ): Promise<void> {
+    // Provider-agnostic invite mode persists membership directly in TenantStore (USER#<sub>)
+    // and does not require IdP custom attribute mutations.
+  }
+}

@@ -4,6 +4,7 @@ import type { IncomingMessage } from 'node:http';
 export interface AuthClaims {
   sub: string;
   tenantId?: string;
+  orgId?: string;
   role?: string;
   email?: string;
   username?: string;
@@ -53,6 +54,7 @@ export function signHs256Jwt(
     sub: string;
     tenant_id?: string;
     'custom:tenant_id'?: string;
+    org_id?: string;
     role?: string;
     'custom:role'?: string;
     email?: string;
@@ -162,6 +164,10 @@ export class Hs256JwtVerifier implements JwtVerifier {
     return {
       sub,
       tenantId,
+      orgId:
+        typeof payload.org_id === 'string' && payload.org_id.trim().length > 0
+          ? payload.org_id.trim()
+          : undefined,
       role,
       email: typeof payload.email === 'string' ? payload.email : undefined,
       username:

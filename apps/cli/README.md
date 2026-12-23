@@ -11,6 +11,7 @@ go build -o exorig ./cmd/exorig
 ## Default Endpoints (`exorig.dev`)
 
 - Control Plane API: `https://api.exorig.dev` (`EXORIG_API_URL`)
+- Auth Provider: `cognito` or `workos` (`EXORIG_AUTH_PROVIDER`, auto-detected from `*.authkit.app`)
 - Cognito OIDC Auth: `https://auth.exorig.dev` (`EXORIG_OIDC_AUTHORITY`)
 - Cognito CLI Client: `8n5uni9emuim0ahnstue264bv` (`EXORIG_OIDC_CLIENT_ID`)
 - Web Console: `https://app.exorig.dev` (`EXORIG_WEB_URL`)
@@ -18,9 +19,10 @@ go build -o exorig ./cmd/exorig
 ## Commands
 
 ```bash
-# Authenticate using unified Amazon Cognito / Web OIDC (PKCE localhost callback + Device Flow fallback)
+# Authenticate using Amazon Cognito or WorkOS AuthKit (PKCE localhost callback + native RFC 8628 Device Flow)
 exorig login
 exorig login --device
+exorig login --auth-provider workos --authority https://your-subdomain.authkit.app --client-id client_... --device
 
 # Inspect identity & realtime L0 budget / active workers
 exorig whoami

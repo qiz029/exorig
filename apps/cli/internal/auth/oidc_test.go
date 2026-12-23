@@ -198,3 +198,199 @@ func TestDiscoverMetadataCognitoCustomDomainFallback(t *testing.T) {
 		t.Fatalf("unexpected token endpoint: %q", meta.TokenEndpoint)
 	}
 }
+
+func TestWorkOSDeviceFlowSuccessWithPendingAndSlowDown(t *testing.T) {
+	var polls atomic.Int32
+	workosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user_management/authorize/device":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			_ = r.ParseForm()
+			if r.FormValue("client_id") != "client_workos_test" {
+				http.Error(w, "unexpected client_id", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(DeviceAuthResponse{
+				DeviceCode:              "wos-dev-code-123",
+				UserCode:                "WORK-9942",
+				VerificationURI:         "https://demo.authkit.app/device",
+				VerificationURIComplete: "https://demo.authkit.app/device?user_code=WORK-9942",
+				ExpiresIn:               300,
+				Interval:                1,
+			})
+		case "/user_management/authenticate":
+			_ = r.ParseForm()
+			if r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" {
+				http.Error(w, "unexpected grant_type", http.StatusBadRequest)
+				return
+			}
+			if r.FormValue("device_code") != "wos-dev-code-123" {
+				http.Error(w, "unexpected device_code", http.StatusBadRequest)
+				return
+			}
+			switch polls.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(TokenResponse{Error: "authorization_pending"})
+			case 2:
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(TokenResponse{Error: "slow_down"})
+			default:
+				accessJWT := makeTestJWT(map[string]any{
+					"sub":    "user_01WORKOS",
+					"org_id": "org_01EXORIG",
+					"iss":    "https://demo.authkit.app",
+					"exp":    float64(time.Now().Add(1 * time.Hour).Unix()),
+				})
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":    accessJWT,
+					"refresh_token":   "wos-refresh-xyz",
+					"organization_id": "org_01EXORIG",
+					"user": map[string]any{
+						"id":         "user_01WORKOS",
+						"email":      "sso.user@exorig.dev",
+						"first_name": "Jordan",
+						"last_name":  "Lee",
+					},
+				})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer workosSrv.Close()
+
+	var out bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := Login(ctx, LoginOptions{
+		AuthProvider:     "workos",
+		Authority:        "https://demo.authkit.app",
+		ClientID:         "client_workos_test",
+		APIBaseURL:       "https://api.exorig.dev",
+		WorkOSAPIBaseURL: workosSrv.URL,
+		UseDeviceFlow:    true,
+		NoBrowser:        true,
+		HTTPClient:       workosSrv.Client(),
+		Out:              &out,
+		PollInterval:     10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("WorkOS device flow failed: %v", err)
+	}
+	if polls.Load() != 3 {
+		t.Fatalf("expected 3 polls (pending -> slow_down -> ok), got %d", polls.Load())
+	}
+	if sess.AuthProvider != "workos" || sess.AuthFlow != "workos-device-flow" {
+		t.Fatalf("unexpected auth metadata: provider=%q flow=%q", sess.AuthProvider, sess.AuthFlow)
+	}
+	if sess.OrgID != "org_01EXORIG" || sess.TenantID != "org_01EXORIG" {
+		t.Fatalf("expected org_id/tenant_id org_01EXORIG, got org=%q tenant=%q", sess.OrgID, sess.TenantID)
+	}
+	if sess.Email != "sso.user@exorig.dev" || sess.Name != "Jordan Lee" || sess.Subject != "user_01WORKOS" {
+		t.Fatalf("unexpected user metadata: %+v", sess)
+	}
+}
+
+func TestWorkOSDeviceFlowExpiredToken(t *testing.T) {
+	workosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user_management/authorize/device":
+			_ = json.NewEncoder(w).Encode(DeviceAuthResponse{
+				DeviceCode:      "wos-dev-expired",
+				UserCode:        "EXPD-0001",
+				VerificationURI: "https://demo.authkit.app/device",
+				ExpiresIn:       300,
+				Interval:        1,
+			})
+		case "/user_management/authenticate":
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(TokenResponse{Error: "expired_token"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer workosSrv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	_, err := Login(ctx, LoginOptions{
+		AuthProvider:     "workos",
+		Authority:        "https://demo.authkit.app",
+		ClientID:         "client_workos_test",
+		WorkOSAPIBaseURL: workosSrv.URL,
+		UseDeviceFlow:    true,
+		NoBrowser:        true,
+		HTTPClient:       workosSrv.Client(),
+		PollInterval:     10 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("expected error for expired_token")
+	}
+}
+
+func TestWorkOSPKCELocalhostLogin(t *testing.T) {
+	var idp *httptest.Server
+	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(OIDCProviderMetadata{
+				Issuer:                idp.URL,
+				AuthorizationEndpoint: idp.URL + "/oauth2/authorize",
+				TokenEndpoint:         idp.URL + "/oauth2/token",
+			})
+		case "/oauth2/token":
+			_ = r.ParseForm()
+			accessJWT := makeTestJWT(map[string]any{
+				"sub":    "user_01PKCE",
+				"org_id": "org_01PKCE",
+				"email":  "pkce.workos@exorig.dev",
+				"exp":    float64(time.Now().Add(1 * time.Hour).Unix()),
+			})
+			_ = json.NewEncoder(w).Encode(TokenResponse{
+				AccessToken: accessJWT,
+				TokenType:   "Bearer",
+				ExpiresIn:   3600,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer idp.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := Login(ctx, LoginOptions{
+		AuthProvider: "workos",
+		Authority:    idp.URL,
+		ClientID:     "client_workos_pkce",
+		APIBaseURL:   "https://api.exorig.dev",
+		NoBrowser:    true,
+		HTTPClient:   idp.Client(),
+		CallbackReady: func(authURL string, callbackURL string) {
+			parsed, err := url.Parse(authURL)
+			if err != nil {
+				return
+			}
+			state := parsed.Query().Get("state")
+			go func() {
+				resp, err := http.Get(callbackURL + "?code=wos-pkce-code&state=" + url.QueryEscape(state))
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+		},
+	})
+	if err != nil {
+		t.Fatalf("WorkOS PKCE login failed: %v", err)
+	}
+	if sess.AuthProvider != "workos" || sess.AuthFlow != "pkce-localhost" || sess.OrgID != "org_01PKCE" {
+		t.Fatalf("unexpected WorkOS PKCE session: %+v", sess)
+	}
+}

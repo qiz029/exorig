@@ -91,3 +91,25 @@ func TestDefaultProductionEndpoints(t *testing.T) {
 		t.Fatalf("flag override failed: %q", got)
 	}
 }
+
+func TestResolveAuthProvider(t *testing.T) {
+	t.Setenv("EXORIG_AUTH_PROVIDER", "")
+
+	if got := ResolveAuthProvider("", "https://example.authkit.app"); got != AuthProviderWorkOS {
+		t.Fatalf("expected workos auto-detect for authkit.app, got %q", got)
+	}
+	if got := ResolveAuthProvider("", "https://api.workos.com"); got != AuthProviderWorkOS {
+		t.Fatalf("expected workos auto-detect for workos.com, got %q", got)
+	}
+	if got := ResolveAuthProvider("", "https://auth.exorig.dev"); got != AuthProviderCognito {
+		t.Fatalf("expected cognito default for auth.exorig.dev, got %q", got)
+	}
+	if got := ResolveAuthProvider("workos", "https://auth.exorig.dev"); got != AuthProviderWorkOS {
+		t.Fatalf("expected explicit flag override to workos, got %q", got)
+	}
+
+	t.Setenv("EXORIG_AUTH_PROVIDER", "workos")
+	if got := ResolveAuthProvider("", "https://auth.exorig.dev"); got != AuthProviderWorkOS {
+		t.Fatalf("expected EXORIG_AUTH_PROVIDER env override to workos, got %q", got)
+	}
+}

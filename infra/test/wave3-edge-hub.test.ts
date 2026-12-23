@@ -413,3 +413,82 @@ describe('Wave 3: Imported us-east-1 edgeCertificateArn mode (SCP-compatible us-
     });
   });
 });
+
+describe('Wave 5: Hub Runtime WorkOS AuthKit parameterization vs Cognito default', () => {
+  function extractHubUserDataText(template: Template): string {
+    const lts = template.findResources('AWS::EC2::LaunchTemplate');
+    const hubLt = Object.values(lts).find(
+      (lt) => lt.Properties.LaunchTemplateName === 'exorig-hub-runtime-x86-64',
+    );
+    expect(hubLt).toBeDefined();
+    return JSON.stringify(hubLt!.Properties.LaunchTemplateData.UserData);
+  }
+
+  it('defaults to authProvider=cognito and tenantMode=invite without altering existing Cognito wiring', () => {
+    const { hubTemplate } = synthWave3Stacks(true);
+    const userDataText = extractHubUserDataText(hubTemplate);
+    expect(userDataText).toContain('EXORIG_AUTH_PROVIDER=cognito');
+    expect(userDataText).toContain('EXORIG_TENANT_MODE=invite');
+    expect(userDataText).toContain('/.well-known/jwks.json');
+  });
+
+  it('synthesizes cleanly with authProvider=workos, custom WorkOS issuer/JWKS/client IDs, and workos-org tenantMode', () => {
+    const app = new cdk.App({ context: MOCK_CONTEXT });
+    const l0 = new ExorigL0SubstrateStack(app, 'TestWorkosL0', {
+      env: PRIMARY_ENV,
+      auth: { baseDomain: 'exorig.dev', enablePrefixDomain: false },
+    });
+    const l1 = new ExorigL1MachineRuntimeStack(app, 'TestWorkosL1', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      stateBucket: l0.storage.stateBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      machinesTable: l0.storage.machinesTable,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      tenantPermissionsBoundary: l0.tenantIsolation.tenantPermissionsBoundary,
+    });
+    const hub = new ExorigHubRuntimeStack(app, 'TestWorkosHub', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      userPool: l0.auth.userPool,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      webSpaClientId: l0.auth.webSpaClient.userPoolClientId,
+      cliClientId: l0.auth.cliClient.userPoolClientId,
+      stateBucket: l0.storage.stateBucket,
+      loreBlobsBucket: l0.storage.loreBlobsBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      tenantsTable: l0.storage.tenantsTable,
+      machinesTable: l0.storage.machinesTable,
+      leasesTable: l0.storage.leasesTable,
+      checkpointsTable: l0.storage.checkpointsTable,
+      workersTable: l0.storage.workersTable,
+      hubSecurityGroup: l1.securityGroups.hubSecurityGroup,
+      workerSecurityGroup: l1.securityGroups.workerSecurityGroup,
+      workerRole: l1.workerIdentity.role,
+      workerInstanceProfileArn: l1.workerIdentity.instanceProfile.instanceProfileArn,
+      linuxLaunchTemplateId: l1.launchTemplates.linuxHeadlessTemplate.launchTemplateId ?? '',
+      windowsLaunchTemplateId: l1.launchTemplates.windowsVirtualGuiTemplate.launchTemplateId ?? '',
+      dcvConfigParameterName: l1.dcvGateway.configParameter.parameterName,
+      domainName: 'exorig.dev',
+      authProvider: 'workos',
+      oidcIssuerUrlOverride: 'https://example.authkit.app',
+      oidcClientIds: 'client_test_123',
+      tenantMode: 'workos-org',
+    });
+
+    const hubTemplate = Template.fromStack(hub);
+    const userDataText = extractHubUserDataText(hubTemplate);
+    expect(userDataText).toContain('EXORIG_AUTH_PROVIDER=workos');
+    expect(userDataText).toContain('EXORIG_OIDC_ISSUER_URL=https://example.authkit.app');
+    expect(userDataText).toContain('EXORIG_OIDC_JWKS_URL=https://example.authkit.app/oauth2/jwks');
+    expect(userDataText).toContain('EXORIG_OIDC_CLIENT_IDS=client_test_123');
+    expect(userDataText).toContain('EXORIG_TENANT_MODE=workos-org');
+    expect(userDataText).toContain('OIDC_ISSUER_URL=https://example.authkit.app');
+    expect(userDataText).toContain('OIDC_JWKS_URL=https://example.authkit.app/oauth2/jwks');
+    expect(userDataText).toContain('OIDC_ALLOWED_CLIENT_IDS=client_test_123');
+  });
+});

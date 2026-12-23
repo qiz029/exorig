@@ -15,6 +15,7 @@ import {
   ToggleRight,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
+import { getApiBearerToken } from './auth/oidc';
 import { CliAuthPage } from './auth/CliAuthPage';
 import { ExoRigApiClient } from './api/client';
 import { createInitialDemoDataset } from './api/demoData';
@@ -99,7 +100,7 @@ const ConsoleShell: React.FC = () => {
     if (!session || session.mode !== 'oidc' || !config.apiBaseUrl) return null;
     return new ExoRigApiClient({
       baseUrl: config.apiBaseUrl,
-      accessToken: session.id_token ?? session.access_token,
+      accessToken: getApiBearerToken(session),
       tenantId: session.user.tenant_id,
     });
   }, [config.apiBaseUrl, session]);
@@ -774,7 +775,9 @@ const ConsoleShell: React.FC = () => {
                 <>
                   <ToggleRight className="w-4 h-4 text-emerald-400" />
                   <KeyRound className="w-3.5 h-3.5" />
-                  Live Cognito OIDC
+                  {(session.auth_provider ?? config.authProvider) === 'workos'
+                    ? 'Live WorkOS SSO'
+                    : 'Live Cognito OIDC'}
                 </>
               )}
             </button>

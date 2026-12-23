@@ -12,20 +12,23 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 )
 
-// CognitoJWKSConfig configures RS256 OIDC/JWKS JWT verification compatible with Amazon Cognito.
+// CognitoJWKSConfig configures RS256 OIDC/JWKS JWT verification for Amazon Cognito
+// and standard OIDC / WorkOS AuthKit issuers.
 type CognitoJWKSConfig struct {
-	Issuer           string        // e.g. "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TT1MBJ3Bs"
-	JWKSURL          string        // Optional; defaults to "<Issuer>/.well-known/jwks.json"
-	AllowedClientIDs []string      // Optional allowlist of Cognito App Client IDs (checked against aud / client_id)
-	CacheTTL         time.Duration // JWKS cache duration (default 15m)
-	RefreshCooldown  time.Duration // Minimum wait between forced refreshes on unknown kid (default 30s)
-	HTTPClient       *http.Client  // Optional HTTP client (default 5s timeout)
-	Now              func() time.Time
+	Issuer                 string        // e.g. "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TT1MBJ3Bs" or "https://demo.authkit.app"
+	JWKSURL                string        // Optional; defaults to "<Issuer>/oauth2/jwks" for *.authkit.app or "<Issuer>/.well-known/jwks.json" otherwise
+	AllowedClientIDs       []string      // Optional allowlist of OIDC App Client IDs (checked against aud / client_id / azp)
+	RequireCognitoTokenUse bool          // If true (or auto-detected for cognito-idp. issuers), require token_use in {"id","access"}
+	CacheTTL               time.Duration // JWKS cache duration (default 15m)
+	RefreshCooldown        time.Duration // Minimum wait between forced refreshes on unknown kid (default 30s)
+	HTTPClient             *http.Client  // Optional HTTP client (default 5s timeout)
+	Now                    func() time.Time
 }
 
 type jwksDocument struct {
@@ -41,16 +44,17 @@ type jwkKey struct {
 	E   string `json:"e"`
 }
 
-// CognitoJWKSVerifier verifies Cognito RS256 JWTs against a remote JWKS endpoint
-// with in-memory key caching and automatic key-rotation refresh.
+// CognitoJWKSVerifier verifies RS256 OIDC JWTs (Amazon Cognito and standard OIDC / WorkOS AuthKit)
+// against a remote JWKS endpoint with in-memory key caching and automatic key-rotation refresh.
 type CognitoJWKSVerifier struct {
-	issuer          string
-	jwksURL         string
-	allowedClients  map[string]struct{}
-	cacheTTL        time.Duration
-	refreshCooldown time.Duration
-	httpClient      *http.Client
-	now             func() time.Time
+	issuer                 string
+	jwksURL                string
+	allowedClients         map[string]struct{}
+	requireCognitoTokenUse bool
+	cacheTTL               time.Duration
+	refreshCooldown        time.Duration
+	httpClient             *http.Client
+	now                    func() time.Time
 
 	mu              sync.RWMutex
 	keys            map[string]*rsa.PublicKey
@@ -58,15 +62,39 @@ type CognitoJWKSVerifier struct {
 	lastForceReload time.Time
 }
 
-// NewCognitoJWKSVerifier constructs a CognitoJWKSVerifier.
+// DefaultJWKSURL derives the default JWKS endpoint URL from an OIDC issuer:
+// `<issuer>/oauth2/jwks` for `*.authkit.app` (WorkOS AuthKit), and
+// `<issuer>/.well-known/jwks.json` for Cognito and other standard OIDC issuers.
+func DefaultJWKSURL(issuer string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(issuer), "/")
+	if isAuthKitIssuer(trimmed) {
+		return trimmed + "/oauth2/jwks"
+	}
+	return trimmed + "/.well-known/jwks.json"
+}
+
+func isAuthKitIssuer(issuer string) bool {
+	u, err := url.Parse(issuer)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "authkit.app" || strings.HasSuffix(host, ".authkit.app")
+}
+
+func isCognitoIssuer(issuer string) bool {
+	return strings.Contains(strings.ToLower(issuer), "cognito-idp.")
+}
+
+// NewCognitoJWKSVerifier constructs an OIDC/JWKS RS256 verifier.
 func NewCognitoJWKSVerifier(cfg CognitoJWKSConfig) (*CognitoJWKSVerifier, error) {
 	issuer := strings.TrimRight(strings.TrimSpace(cfg.Issuer), "/")
 	if issuer == "" {
-		return nil, errors.New("cognito jwks verifier requires non-empty issuer")
+		return nil, errors.New("oidc jwks verifier requires non-empty issuer")
 	}
 	jwksURL := strings.TrimSpace(cfg.JWKSURL)
 	if jwksURL == "" {
-		jwksURL = issuer + "/.well-known/jwks.json"
+		jwksURL = DefaultJWKSURL(issuer)
 	}
 	cacheTTL := cfg.CacheTTL
 	if cacheTTL <= 0 {
@@ -92,15 +120,21 @@ func NewCognitoJWKSVerifier(cfg CognitoJWKSConfig) (*CognitoJWKSVerifier, error)
 	}
 
 	return &CognitoJWKSVerifier{
-		issuer:          issuer,
-		jwksURL:         jwksURL,
-		allowedClients:  allowed,
-		cacheTTL:        cacheTTL,
-		refreshCooldown: cooldown,
-		httpClient:      client,
-		now:             nowFn,
-		keys:            make(map[string]*rsa.PublicKey),
+		issuer:                 issuer,
+		jwksURL:                jwksURL,
+		allowedClients:         allowed,
+		requireCognitoTokenUse: cfg.RequireCognitoTokenUse || isCognitoIssuer(issuer),
+		cacheTTL:               cacheTTL,
+		refreshCooldown:        cooldown,
+		httpClient:             client,
+		now:                    nowFn,
+		keys:                   make(map[string]*rsa.PublicKey),
 	}, nil
+}
+
+// JWKSURL returns the resolved JWKS endpoint URL used by this verifier.
+func (v *CognitoJWKSVerifier) JWKSURL() string {
+	return v.jwksURL
 }
 
 // Verify validates RS256 signature, issuer, expiration, token_use, client audience,
@@ -177,25 +211,34 @@ func (v *CognitoJWKSVerifier) Verify(ctx context.Context, rawToken string) (Iden
 		}
 	}
 
-	// Validate Cognito token_use if present.
+	// Validate Cognito token_use: required only for Cognito issuers or when RequireCognitoTokenUse=true.
+	// Standard OIDC / WorkOS AuthKit tokens omit token_use and are accepted cleanly.
 	tokenUse, _ := claims["token_use"].(string)
-	if tokenUse != "" && tokenUse != "id" && tokenUse != "access" {
-		return Identity{}, fmt.Errorf("unsupported cognito token_use %q", tokenUse)
+	if v.requireCognitoTokenUse {
+		if tokenUse != "id" && tokenUse != "access" {
+			return Identity{}, fmt.Errorf("missing or unsupported cognito token_use %q", tokenUse)
+		}
+	} else if tokenUse != "" && tokenUse != "id" && tokenUse != "access" {
+		return Identity{}, fmt.Errorf("unsupported token_use %q", tokenUse)
 	}
 
-	// Validate allowed client IDs if configured.
+	// Validate allowed client IDs if configured (aud, client_id, or azp).
 	if len(v.allowedClients) > 0 {
 		if !v.matchesAllowedClient(claims, tokenUse) {
-			return Identity{}, errors.New("jwt audience/client_id not allowed")
+			return Identity{}, errors.New("jwt audience/client_id/azp not allowed")
 		}
 	}
 
+	// Extract tenant identifier in precedence order: custom:tenant_id -> tenant_id -> org_id (WorkOS).
 	tenantID, _ := claims["custom:tenant_id"].(string)
-	if tenantID == "" {
+	if strings.TrimSpace(tenantID) == "" {
 		tenantID, _ = claims["tenant_id"].(string)
 	}
 	if strings.TrimSpace(tenantID) == "" {
-		return Identity{}, errors.New("jwt missing custom:tenant_id claim")
+		tenantID, _ = claims["org_id"].(string)
+	}
+	if strings.TrimSpace(tenantID) == "" {
+		return Identity{}, errors.New("jwt missing tenant claim (custom:tenant_id, tenant_id, or org_id)")
 	}
 
 	sub, _ := claims["sub"].(string)
@@ -213,11 +256,19 @@ func (v *CognitoJWKSVerifier) Verify(ctx context.Context, rawToken string) (Iden
 
 func (v *CognitoJWKSVerifier) matchesAllowedClient(claims map[string]any, tokenUse string) bool {
 	if tokenUse == "access" {
-		cid, _ := claims["client_id"].(string)
-		_, ok := v.allowedClients[cid]
-		return ok
+		if cid, _ := claims["client_id"].(string); cid != "" {
+			if _, ok := v.allowedClients[cid]; ok {
+				return true
+			}
+		}
+		if azp, _ := claims["azp"].(string); azp != "" {
+			if _, ok := v.allowedClients[azp]; ok {
+				return true
+			}
+		}
+		return false
 	}
-	// ID token (or generic OIDC token): inspect aud (string or array), plus fallback to client_id when tokenUse is empty.
+	// ID token or standard OIDC / WorkOS AuthKit token: inspect aud (string or array), client_id, and azp.
 	switch aud := claims["aud"].(type) {
 	case string:
 		if _, ok := v.allowedClients[aud]; ok {
@@ -232,10 +283,14 @@ func (v *CognitoJWKSVerifier) matchesAllowedClient(claims map[string]any, tokenU
 			}
 		}
 	}
-	if tokenUse == "" {
-		if cid, _ := claims["client_id"].(string); cid != "" {
-			_, ok := v.allowedClients[cid]
-			return ok
+	if cid, _ := claims["client_id"].(string); cid != "" {
+		if _, ok := v.allowedClients[cid]; ok {
+			return true
+		}
+	}
+	if azp, _ := claims["azp"].(string); azp != "" {
+		if _, ok := v.allowedClients[azp]; ok {
+			return true
 		}
 	}
 	return false

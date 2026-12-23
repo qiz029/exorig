@@ -2,9 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import type { AuthSession, OidcConfig } from '../types/exorig';
 import {
   beginOidcLogin,
+  type BeginOidcLoginOptions,
   clearStoredSession,
   completeOidcCallback,
   createDemoSession,
+  getApiBearerToken,
   getOidcConfig,
   isOidcConfigured,
   loadStoredSession,
@@ -18,7 +20,8 @@ interface AuthContextValue {
   oidcConfigured: boolean;
   loading: boolean;
   authError: string | null;
-  loginWithOidc: (returnTo?: string) => Promise<void>;
+  loginWithOidc: (returnTo?: string, options?: BeginOidcLoginOptions) => Promise<void>;
+  loginWithGoogleSso: (returnTo?: string) => Promise<void>;
   refreshSessionToken: () => Promise<void>;
   completeDemoOnboarding: (tenantId: string, role?: string) => void;
   enterDemoMode: (tenantId?: string, needsOnboarding?: boolean) => void;
@@ -66,11 +69,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  // Hydrate /api/v1/me when authenticated in live OIDC mode so needs_onboarding and role stay authoritative
+  // Hydrate /api/v1/me when authenticated in live OIDC mode so needs_onboarding, tenant_id, and role stay authoritative
   useEffect(() => {
     if (!session || session.mode !== 'oidc' || !config.apiBaseUrl) return;
     let cancelled = false;
-    const token = session.id_token ?? session.access_token;
+    const token = getApiBearerToken(session);
     fetch(`${config.apiBaseUrl.replace(/\/+$/, '')}/api/v1/me`, {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -119,14 +122,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [config.apiBaseUrl, session?.access_token, session?.id_token, session?.mode]);
 
-  const loginWithOidc = useCallback(async (returnTo?: string) => {
+  const loginWithOidc = useCallback(async (returnTo?: string, options?: BeginOidcLoginOptions) => {
     setAuthError(null);
     try {
-      await beginOidcLogin(returnTo ?? window.location.pathname + window.location.search);
+      await beginOidcLogin(returnTo ?? window.location.pathname + window.location.search, options);
     } catch (err: unknown) {
       setAuthError(err instanceof Error ? err.message : 'Failed to initiate OIDC login');
     }
   }, []);
+
+  const loginWithGoogleSso = useCallback(
+    async (returnTo?: string) => {
+      await loginWithOidc(returnTo, { providerHint: 'GoogleOAuth' });
+    },
+    [loginWithOidc],
+  );
 
   const refreshSessionToken = useCallback(async () => {
     setAuthError(null);
@@ -143,7 +153,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSession(refreshed);
         return;
       } catch {
-        // Fall through to fresh OIDC login so Cognito stamps updated custom:tenant_id into a new JWT
+        // Fall through to fresh OIDC login
       }
     }
     await beginOidcLogin('/');
@@ -176,7 +186,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (session?.mode === 'demo') {
       if (!oidcConfigured) {
         setAuthError(
-          'Live Cognito OIDC requires VITE_OIDC_AUTHORITY (or VITE_OIDC_AUTH_DOMAIN) and VITE_OIDC_CLIENT_ID.',
+          'Live OIDC requires VITE_OIDC_AUTHORITY (or VITE_OIDC_AUTH_DOMAIN) and VITE_OIDC_CLIENT_ID.',
         );
         return;
       }
@@ -202,6 +212,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loading,
       authError,
       loginWithOidc,
+      loginWithGoogleSso,
       refreshSessionToken,
       completeDemoOnboarding,
       enterDemoMode,
@@ -217,6 +228,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loading,
       authError,
       loginWithOidc,
+      loginWithGoogleSso,
       refreshSessionToken,
       completeDemoOnboarding,
       enterDemoMode,

@@ -1,5 +1,16 @@
 export type TenantRole = 'admin' | 'member';
 
+export type TenantMode = 'invite' | 'workos-org';
+
+export interface UserMembershipRecord {
+  sub: string;
+  tenant_id: string;
+  role: TenantRole;
+  email?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export type ByokProvider = 'anthropic' | 'openai' | 'google';
 
 export const BYOK_PROVIDERS: readonly ByokProvider[] = [

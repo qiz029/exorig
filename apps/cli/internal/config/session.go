@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -18,7 +19,29 @@ const (
 	DefaultOIDCClientID = "8n5uni9emuim0ahnstue264bv"
 	// DefaultWebConsoleURL is the production ExoRig Multi-Tenant Web Console URL.
 	DefaultWebConsoleURL = "https://app.exorig.dev"
+	// DefaultWorkOSAPIBaseURL is the WorkOS User Management API base URL for native RFC 8628 Device Flow.
+	DefaultWorkOSAPIBaseURL = "https://api.workos.com"
+
+	AuthProviderCognito = "cognito"
+	AuthProviderWorkOS  = "workos"
 )
+
+// ResolveAuthProvider determines the OIDC auth provider ("workos" or "cognito")
+// from explicit flag, EXORIG_AUTH_PROVIDER env var, or authority URL auto-detection.
+func ResolveAuthProvider(flagOverride, authority string) string {
+	v := strings.ToLower(strings.TrimSpace(flagOverride))
+	if v == "" {
+		v = strings.ToLower(strings.TrimSpace(os.Getenv("EXORIG_AUTH_PROVIDER")))
+	}
+	if v == AuthProviderWorkOS || v == AuthProviderCognito {
+		return v
+	}
+	lowerAuth := strings.ToLower(authority)
+	if strings.Contains(lowerAuth, "authkit.app") || strings.Contains(lowerAuth, "workos.com") {
+		return AuthProviderWorkOS
+	}
+	return AuthProviderCognito
+}
 
 // ResolveAPIBaseURL returns flagOverride, EXORIG_API_URL, or DefaultAPIBaseURL.
 func ResolveAPIBaseURL(flagOverride string) string {
@@ -72,12 +95,14 @@ type Session struct {
 	TokenType    string    `json:"token_type"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	TenantID     string    `json:"tenant_id"`
+	OrgID        string    `json:"org_id,omitempty"`
 	Subject      string    `json:"sub"`
 	Email        string    `json:"email"`
 	Name         string    `json:"name,omitempty"`
 	Authority    string    `json:"oidc_authority"`
 	ClientID     string    `json:"oidc_client_id"`
 	APIBaseURL   string    `json:"api_base_url"`
+	AuthProvider string    `json:"auth_provider,omitempty"`
 	AuthFlow     string    `json:"auth_flow"`
 }
 

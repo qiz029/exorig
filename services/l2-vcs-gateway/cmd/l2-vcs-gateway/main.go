@@ -84,23 +84,25 @@ func main() {
 	}
 
 	var rs256Verifier server.TokenVerifier
-	issuerURL := strings.TrimSpace(firstEnv("OIDC_ISSUER_URL", "COGNITO_ISSUER_URL"))
+	issuerURL := strings.TrimSpace(firstEnv("OIDC_ISSUER_URL", "COGNITO_ISSUER_URL", "EXORIG_OIDC_ISSUER_URL"))
 	if issuerURL != "" {
 		var allowedClients []string
-		if rawClients := strings.TrimSpace(firstEnv("OIDC_ALLOWED_CLIENT_IDS", "COGNITO_CLIENT_IDS")); rawClients != "" {
+		if rawClients := strings.TrimSpace(firstEnv("OIDC_ALLOWED_CLIENT_IDS", "COGNITO_CLIENT_IDS", "EXORIG_OIDC_CLIENT_IDS")); rawClients != "" {
 			for _, c := range strings.Split(rawClients, ",") {
 				if trimmed := strings.TrimSpace(c); trimmed != "" {
 					allowedClients = append(allowedClients, trimmed)
 				}
 			}
 		}
+		requireCognitoTokenUse := strings.ToLower(strings.TrimSpace(os.Getenv("OIDC_REQUIRE_COGNITO_TOKEN_USE"))) == "true"
 		v, err := server.NewCognitoJWKSVerifier(server.CognitoJWKSConfig{
-			Issuer:           issuerURL,
-			JWKSURL:          strings.TrimSpace(firstEnv("OIDC_JWKS_URL", "COGNITO_JWKS_URL")),
-			AllowedClientIDs: allowedClients,
+			Issuer:                 issuerURL,
+			JWKSURL:                strings.TrimSpace(firstEnv("OIDC_JWKS_URL", "COGNITO_JWKS_URL", "EXORIG_OIDC_JWKS_URL")),
+			AllowedClientIDs:       allowedClients,
+			RequireCognitoTokenUse: requireCognitoTokenUse,
 		})
 		if err != nil {
-			log.Fatalf("init cognito jwks verifier: %v", err)
+			log.Fatalf("init oidc jwks verifier: %v", err)
 		}
 		rs256Verifier = v
 	}

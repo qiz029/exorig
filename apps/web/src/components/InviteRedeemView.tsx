@@ -10,6 +10,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { getApiBearerToken } from '../auth/oidc';
 import { ExoRigApiClient } from '../api/client';
 import type { RedeemInviteResult } from '../types/exorig';
 
@@ -36,7 +37,7 @@ export const InviteRedeemView: React.FC = () => {
       if (session.mode === 'oidc' && config.apiBaseUrl) {
         const client = new ExoRigApiClient({
           baseUrl: config.apiBaseUrl,
-          accessToken: session.id_token ?? session.access_token,
+          accessToken: getApiBearerToken(session),
           tenantId: '',
         });
         const result = await client.redeemInvite(trimmed, tenantName);
