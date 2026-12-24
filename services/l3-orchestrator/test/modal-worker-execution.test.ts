@@ -281,17 +281,23 @@ describe('Wave 13 Track B: Modal Private ECR Auth, Sidecar Readiness Wait & Real
       false,
     );
 
-    // 2. Sidecar command & ephemeral 32-byte hex token secret verified
-    assert.deepEqual(capturedCommand, [
-      'exorig-sidecar',
-      'serve',
-      '--port',
-      '9443',
-      '--workspace',
-      '/workspace',
-      '--scratch',
-      '/scratch',
-    ]);
+    // 2. Sidecar command drops privileges to UID 1000 via setpriv when Modal boots as root
+    assert.ok(capturedCommand);
+    assert.equal(capturedCommand[0], 'sh');
+    assert.equal(capturedCommand[1], '-lc');
+    assert.ok(
+      capturedCommand[2].includes(
+        'setpriv --reuid=1000 --regid=1000 --init-groups -- exorig-sidecar serve --port 9443 --workspace /workspace --scratch /scratch',
+      ),
+    );
+    assert.ok(
+      capturedCommand[2].includes(
+        'export HOME=/home/exorig USER=exorig LOGNAME=exorig',
+      ),
+    );
+    assert.ok(
+      capturedCommand[2].includes('command -v setpriv >/dev/null 2>&1'),
+    );
     assert.ok(handle.sidecarAuthToken && /^[a-f0-9]{64}$/.test(handle.sidecarAuthToken));
     assert.equal(handle.sidecarHttpUrl, sidecarHttpUrl);
     assert.equal(handle.sidecarWsUrl, sidecarWsUrl);

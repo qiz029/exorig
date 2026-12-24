@@ -202,10 +202,20 @@ describe('Wave 9: ModalMachineProvider & HybridMachineRouter', () => {
       MODAL_COMPUTE_PROFILES['gpu-l4'].memoryMiB,
     );
 
-    // Exec inside Modal Sandbox
-    const execRes = await provider.exec(handle.machineId, 'uname -a');
+    // Exec inside Modal Sandbox (wraps with non-root setpriv drop and passes cmd safely via positional $1)
+    const execRes = await provider.exec(handle.machineId, "uname -a && echo 'quoted \"arg\"'");
     assert.equal(execRes.exitCode, 0);
     assert.ok(execRes.stdout.includes('Linux modal-sandbox'));
+    assert.equal(fakeModal.execCalls.length, 1);
+    assert.equal(fakeModal.execCalls[0][0], 'sh');
+    assert.equal(fakeModal.execCalls[0][1], '-lc');
+    assert.ok(
+      fakeModal.execCalls[0][2].includes(
+        'setpriv --reuid=1000 --regid=1000 --init-groups -- sh -lc "$1"',
+      ),
+    );
+    assert.equal(fakeModal.execCalls[0][3], '--');
+    assert.equal(fakeModal.execCalls[0][4], "uname -a && echo 'quoted \"arg\"'");
 
     // Stop terminates sandbox immediately to stop per-second billing
     await provider.stop(handle.machineId);

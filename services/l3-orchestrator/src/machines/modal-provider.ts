@@ -216,6 +216,34 @@ interface CachedEcrAuth {
   expiresAtMs: number;
 }
 
+const MODAL_NON_ROOT_EXEC_WRAPPER =
+  'if [ "$(id -u)" = "0" ] && id -u exorig >/dev/null 2>&1 && command -v setpriv >/dev/null 2>&1; then export HOME=/home/exorig USER=exorig LOGNAME=exorig; exec setpriv --reuid=1000 --regid=1000 --init-groups -- sh -lc "$1"; else exec sh -lc "$1"; fi';
+
+/**
+ * Builds the Modal Sandbox startup command for `exorig-sidecar`.
+ * Modal's Sandbox runtime ignores OCI Dockerfile `USER` directives and always
+ * executes container processes as UID 0; dropping privileges via `setpriv`
+ * ensures `exorig-sidecar` and all child agent CLIs / tools run as non-root
+ * UID 1000 (`exorig`) while preserving injected env vars like `EXORIG_SIDECAR_TOKEN`.
+ */
+export function buildModalSidecarCommand(sidecarPort: number): string[] {
+  const port = String(sidecarPort);
+  return [
+    'sh',
+    '-lc',
+    `if [ "$(id -u)" = "0" ] && id -u exorig >/dev/null 2>&1 && command -v setpriv >/dev/null 2>&1; then chown exorig:exorig /workspace /scratch /home/exorig 2>/dev/null || true; export HOME=/home/exorig USER=exorig LOGNAME=exorig; exec setpriv --reuid=1000 --regid=1000 --init-groups -- exorig-sidecar serve --port ${port} --workspace /workspace --scratch /scratch; else exec exorig-sidecar serve --port ${port} --workspace /workspace --scratch /scratch; fi`,
+  ];
+}
+
+/**
+ * Builds a shell-safe `sandbox.exec` argv that drops from UID 0 to UID 1000
+ * (`exorig`) via `setpriv` when available, passing `command` as positional `$1`
+ * so arbitrary quotes inside `command` are never mangled.
+ */
+export function buildModalExecCommand(command: string): string[] {
+  return ['sh', '-lc', MODAL_NON_ROOT_EXEC_WRAPPER, '--', command];
+}
+
 function resolveContainerImageTag(
   imageId: string | undefined,
   defaultImage: string,
@@ -479,16 +507,7 @@ export class ModalMachineProvider implements MachineProvider {
               ...(candidateGpu ? { gpu: candidateGpu } : {}),
               ...(this.bootSidecar
                 ? {
-                    command: [
-                      'exorig-sidecar',
-                      'serve',
-                      '--port',
-                      String(this.sidecarPort),
-                      '--workspace',
-                      '/workspace',
-                      '--scratch',
-                      '/scratch',
-                    ],
+                    command: buildModalSidecarCommand(this.sidecarPort),
                     secrets: sandboxSecrets,
                   }
                 : {}),
@@ -660,7 +679,7 @@ export class ModalMachineProvider implements MachineProvider {
     const sb = await this.resolveSandbox(machineId);
     const wrapped = options.session === 'gui' ? `DISPLAY=:0 ${cmd}` : cmd;
 
-    const proc = await sb.exec(['sh', '-lc', wrapped], {
+    const proc = await sb.exec(buildModalExecCommand(wrapped), {
       workdir: options.workingDirectory,
       timeoutMs: (options.timeoutSeconds ?? 300) * 1000,
     });
