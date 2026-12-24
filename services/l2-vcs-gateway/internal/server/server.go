@@ -92,6 +92,8 @@ func (s *Server) registerRoutes() {
 
 	authed.HandleFunc("POST /v1/bridge/import", s.handleBridgeImport)
 	authed.HandleFunc("POST /v1/bridge/export", s.handleBridgeExport)
+	authed.HandleFunc("POST /v1/projects/{project_id}/bridge/import", s.handleProjectBridgeImport)
+	authed.HandleFunc("POST /v1/projects/{project_id}/bridge/export", s.handleProjectBridgeExport)
 
 	authed.HandleFunc("GET /v1/cache/endpoints", s.handleCacheEndpoints)
 
@@ -408,6 +410,52 @@ func (s *Server) handleBridgeExport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleProjectBridgeImport(w http.ResponseWriter, r *http.Request) {
+	var req gitbridge.ImportProjectReposRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	tenantID, err := resolveTenant(r, req.TenantID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "tenant_forbidden", err.Error())
+		return
+	}
+	req.TenantID = tenantID
+	if projectID := r.PathValue("project_id"); projectID != "" {
+		req.ProjectID = projectID
+	}
+	res, err := s.cfg.Bridge.ImportProjectRepos(r.Context(), req)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleProjectBridgeExport(w http.ResponseWriter, r *http.Request) {
+	var req gitbridge.ExportProjectCheckpointRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	tenantID, err := resolveTenant(r, req.TenantID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "tenant_forbidden", err.Error())
+		return
+	}
+	req.TenantID = tenantID
+	if projectID := r.PathValue("project_id"); projectID != "" {
+		req.ProjectID = projectID
+	}
+	res, err := s.cfg.Bridge.ExportProjectCheckpoint(r.Context(), req)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleCacheEndpoints(w http.ResponseWriter, r *http.Request) {
 	tenantID := TenantFromContext(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -605,6 +653,22 @@ func (s *Server) dispatchMCPTool(ctx context.Context, tenantID, name string, raw
 		req.TenantID = tenantID
 		return s.cfg.Bridge.ExportCheckpoint(ctx, req)
 
+	case "project_bridge_import":
+		var req gitbridge.ImportProjectReposRequest
+		if err := json.Unmarshal(rawArgs, &req); err != nil {
+			return nil, err
+		}
+		req.TenantID = tenantID
+		return s.cfg.Bridge.ImportProjectRepos(ctx, req)
+
+	case "project_bridge_export":
+		var req gitbridge.ExportProjectCheckpointRequest
+		if err := json.Unmarshal(rawArgs, &req); err != nil {
+			return nil, err
+		}
+		req.TenantID = tenantID
+		return s.cfg.Bridge.ExportProjectCheckpoint(ctx, req)
+
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
@@ -620,6 +684,8 @@ func mcpToolDefinitions() []map[string]any {
 		{"name": "checkpoint_list", "description": "List semantic checkpoints for the current tenant"},
 		{"name": "bridge_import", "description": "Import an external Git repository ref into an internal workspace branch"},
 		{"name": "bridge_export", "description": "Export a semantic checkpoint to an external Git repository on branch exorig/cp-<id>"},
+		{"name": "project_bridge_import", "description": "Import 1..N external Git repositories into mounted subtrees of a unified project workspace"},
+		{"name": "project_bridge_export", "description": "Export a project checkpoint by splitting only modified subtrees into non-force exorig/cp-<id> branches with cross-linked PR metadata"},
 	}
 }
 
@@ -671,7 +737,8 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, lease.ErrInvalidArgument), errors.Is(err, checkpoint.ErrInvalidArgument),
 		errors.Is(err, driver.ErrInvalidArgument), errors.Is(err, gitbridge.ErrInvalidArgument),
-		errors.Is(err, gitbridge.ErrInvalidPolicy), errors.Is(err, gitbridge.ErrForbiddenBranch):
+		errors.Is(err, gitbridge.ErrInvalidPolicy), errors.Is(err, gitbridge.ErrForbiddenBranch),
+		errors.Is(err, gitbridge.ErrInvalidMountPath), errors.Is(err, gitbridge.ErrOverlappingMounts):
 		writeError(w, http.StatusBadRequest, "invalid_argument", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())

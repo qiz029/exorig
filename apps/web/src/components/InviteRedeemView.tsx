@@ -3,36 +3,49 @@ import {
   ArrowRight,
   Boxes,
   CheckCircle2,
-  KeyRound,
   LogOut,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   Ticket,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { getApiBearerToken } from '../auth/oidc';
 import { ExoRigApiClient } from '../api/client';
-import type { RedeemInviteResult } from '../types/exorig';
 
 export const InviteRedeemView: React.FC = () => {
-  const { session, config, refreshSessionToken, completeDemoOnboarding, logout } = useAuth();
+  const {
+    session,
+    config,
+    refreshMe,
+    refreshSessionToken,
+    completeDemoOnboarding,
+    logout,
+  } = useAuth();
+
+  // Bootstrap admin form state
+  const [workspaceName, setWorkspaceName] = useState('My ExoRig Workspace');
+  const [monthlyBudget, setMonthlyBudget] = useState(150);
+  const [maxMachines, setMaxMachines] = useState(4);
+
+  // Invite redemption form state
   const [inviteCode, setInviteCode] = useState('');
-  const [tenantName, setTenantName] = useState('');
+  const [joinWorkspaceName, setJoinWorkspaceName] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [redeemed, setRedeemed] = useState<RedeemInviteResult | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
+  const [doneMessage, setDoneMessage] = useState<string | null>(null);
 
   if (!session) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = inviteCode.trim();
-    if (!trimmed) return;
+  const isBootstrapAdmin = Boolean(
+    session.user.is_admin || session.user.roles.includes('admin'),
+  );
 
+  const handleBootstrapWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
     setSubmitting(true);
     setError(null);
-
     try {
       if (session.mode === 'oidc' && config.apiBaseUrl) {
         const client = new ExoRigApiClient({
@@ -40,40 +53,57 @@ export const InviteRedeemView: React.FC = () => {
           accessToken: getApiBearerToken(session),
           tenantId: '',
         });
-        const result = await client.redeemInvite(trimmed, tenantName);
-        setRedeemed(result);
-      } else {
-        // Demo mode simulation of POST /api/v1/invites/redeem
-        if (trimmed.length < 6) {
-          throw new Error('Invite code must be at least 6 characters (e.g. EXOR-INV-8K4M-29PQ).');
-        }
-        const suffix = trimmed.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(-4) || 'demo';
-        setRedeemed({
-          tenant_id: `tenant-${suffix}`,
-          role: 'admin',
-          requires_token_refresh: true,
-          message: 'Invite accepted in Local Demo Mode.',
+        await client.bootstrapWorkspace({
+          workspace_name: workspaceName.trim() || 'My Workspace',
+          budget_usd_monthly: monthlyBudget,
+          max_concurrent_machines: maxMachines,
         });
+        const refreshed = await refreshMe();
+        if (refreshed && !refreshed.needs_onboarding) {
+          return;
+        }
+        setDoneMessage('Workspace created. Click below to finish entering your console.');
+      } else {
+        completeDemoOnboarding('tenant-owner', 'admin');
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to redeem invite code');
+      setError(err instanceof Error ? err.message : 'Failed to create workspace');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleRefreshToken = async () => {
-    setRefreshing(true);
+  const handleRedeemInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = inviteCode.trim();
+    if (!trimmed) return;
+
+    setSubmitting(true);
     setError(null);
     try {
-      if (session.mode === 'demo' && redeemed) {
-        completeDemoOnboarding(redeemed.tenant_id, redeemed.role);
-        return;
+      if (session.mode === 'oidc' && config.apiBaseUrl) {
+        const client = new ExoRigApiClient({
+          baseUrl: config.apiBaseUrl,
+          accessToken: getApiBearerToken(session),
+          tenantId: '',
+        });
+        await client.redeemInvite(trimmed, joinWorkspaceName);
+        const refreshed = await refreshMe();
+        if (refreshed && !refreshed.needs_onboarding) {
+          return;
+        }
+        setDoneMessage('Invite accepted! Refreshing your workspace session...');
+      } else {
+        if (trimmed.length < 6) {
+          throw new Error('Invite code must be at least 6 characters.');
+        }
+        const suffix = trimmed.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(-4) || 'team';
+        completeDemoOnboarding(`tenant-${suffix}`, 'admin');
       }
-      await refreshSessionToken();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to refresh OIDC session token');
-      setRefreshing(false);
+      setError(err instanceof Error ? err.message : 'Failed to redeem invite code');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -83,11 +113,17 @@ export const InviteRedeemView: React.FC = () => {
         <div className="px-6 py-5 border-b border-slate-800/80 bg-[#111622] flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="h-9 w-9 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
-              <Boxes className="w-5 h-5" />
+              {isBootstrapAdmin ? <Sparkles className="w-5 h-5" /> : <Boxes className="w-5 h-5" />}
             </div>
             <div>
-              <h1 className="text-base font-semibold text-white tracking-tight">Tenant Onboarding</h1>
-              <p className="text-xs text-slate-400">Invite-only multi-tenant workspace provisioning</p>
+              <h1 className="text-base font-semibold text-white tracking-tight">
+                {isBootstrapAdmin ? 'Create Your Workspace' : 'Join a Workspace'}
+              </h1>
+              <p className="text-xs text-slate-400">
+                {isBootstrapAdmin
+                  ? 'Set your monthly spend cap and launch your private cloud workspace'
+                  : 'Enter your invite code to join or provision a cloud workspace'}
+              </p>
             </div>
           </div>
           <button
@@ -101,17 +137,9 @@ export const InviteRedeemView: React.FC = () => {
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="rounded-lg border border-slate-800 bg-[#0a0d14] p-3.5 space-y-1.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Signed in as</span>
-              <span className="font-mono text-cyan-300">{session.user.email}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Tenant Claim Status</span>
-              <span className="font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                needs_onboarding: true
-              </span>
-            </div>
+          <div className="rounded-lg border border-slate-800 bg-[#0a0d14] px-3.5 py-2.5 flex items-center justify-between text-xs">
+            <span className="text-slate-400">Signed in as</span>
+            <span className="font-mono text-cyan-300">{session.user.email}</span>
           </div>
 
           {error && (
@@ -121,8 +149,83 @@ export const InviteRedeemView: React.FC = () => {
             </div>
           )}
 
-          {!redeemed ? (
-            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+          {doneMessage ? (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 flex items-start gap-2.5 text-xs text-emerald-200">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span>{doneMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshSessionToken()}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                Enter Workspace
+              </button>
+            </div>
+          ) : isBootstrapAdmin ? (
+            <form onSubmit={(e) => void handleBootstrapWorkspace(e)} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="ws-name" className="block text-xs font-medium text-slate-300">
+                  Workspace Name
+                </label>
+                <input
+                  id="ws-name"
+                  type="text"
+                  required
+                  value={workspaceName}
+                  onChange={(e) => setWorkspaceName(e.target.value)}
+                  placeholder="Core Studio"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090b10] border border-slate-700 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1.5 text-xs">
+                  <span className="text-slate-300 font-medium">Monthly Spend Cap (USD)</span>
+                  <input
+                    type="number"
+                    min={25}
+                    max={5000}
+                    step={5}
+                    required
+                    value={monthlyBudget}
+                    onChange={(e) => setMonthlyBudget(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </label>
+
+                <label className="space-y-1.5 text-xs">
+                  <span className="text-slate-300 font-medium">Max Concurrent Machines</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={32}
+                    required
+                    value={maxMachines}
+                    onChange={(e) => setMaxMachines(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white focus:outline-none focus:border-cyan-500"
+                  />
+                </label>
+              </div>
+
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Spending alerts fire at 80%. At 100%, ExoRig snapshots active work and automatically stops running
+                cloud machines to prevent surprise bills.
+              </p>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
+              >
+                {submitting ? 'Creating Workspace...' : 'Create Workspace & Continue'}
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={(e) => void handleRedeemInvite(e)} className="space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor="invite-code" className="block text-xs font-medium text-slate-300">
                   Invite Code
@@ -135,27 +238,26 @@ export const InviteRedeemView: React.FC = () => {
                     required
                     value={inviteCode}
                     onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                    placeholder="EXOR-INV-XXXX-XXXX"
+                    placeholder="EXOR-XXXX-XXXX"
                     autoComplete="off"
                     className="w-full pl-9 pr-3.5 py-2.5 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm tracking-wider text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
                   />
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Ask your ExoRig administrator for a single-use invite code generated via Console or{' '}
-                  <code className="font-mono text-slate-300">exorig tenant invite create</code>.
+                  Ask your workspace owner for a single-use invite code.
                 </p>
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="tenant-name" className="block text-xs font-medium text-slate-300">
+                <label htmlFor="join-ws-name" className="block text-xs font-medium text-slate-300">
                   Workspace Display Name <span className="text-slate-500">(optional)</span>
                 </label>
                 <input
-                  id="tenant-name"
+                  id="join-ws-name"
                   type="text"
-                  value={tenantName}
-                  onChange={(e) => setTenantName(e.target.value)}
-                  placeholder="Engineering Lab"
+                  value={joinWorkspaceName}
+                  onChange={(e) => setJoinWorkspaceName(e.target.value)}
+                  placeholder="My Lab"
                   className="w-full px-3.5 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
                 />
               </div>
@@ -163,49 +265,12 @@ export const InviteRedeemView: React.FC = () => {
               <button
                 type="submit"
                 disabled={submitting || !inviteCode.trim()}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
               >
-                {submitting ? 'Redeeming Invite...' : 'Redeem Invite & Provision Tenant'}
+                {submitting ? 'Joining Workspace...' : 'Join Workspace'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-200">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  Tenant Provisioned Successfully
-                </div>
-                <p className="text-xs text-emerald-100/80 leading-relaxed">
-                  Your Cognito profile has been stamped with{' '}
-                  <code className="font-mono text-emerald-200">custom:tenant_id={redeemed.tenant_id}</code> (role:{' '}
-                  <code className="font-mono text-emerald-200">{redeemed.role}</code>).
-                </p>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Refresh your OIDC session token so your new <code className="font-mono">tenant_id</code> claim takes
-                  effect across the Web Console, CLI, Lore VCS, and NICE DCV.
-                </p>
-              </div>
-
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => void handleRefreshToken()}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-semibold text-sm transition cursor-pointer"
-              >
-                {refreshing ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    Refreshing OIDC Token...
-                  </>
-                ) : (
-                  <>
-                    <KeyRound className="w-4 h-4" />
-                    Refresh Token &amp; Enter Console
-                  </>
-                )}
-              </button>
-            </div>
           )}
         </div>
       </div>

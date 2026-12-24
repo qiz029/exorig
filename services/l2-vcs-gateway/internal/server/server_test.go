@@ -222,3 +222,118 @@ func TestHTTPServerAuthLeasesHardGuardCheckpointsAndMCP(t *testing.T) {
 		t.Fatalf("unexpected export branch: %q", expRes.PushBranch)
 	}
 }
+
+func seedBareRepoForHTTP(t *testing.T, name, filename, content string) string {
+	t.Helper()
+	root := t.TempDir()
+	bareDir := filepath.Join(root, name+".git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", "--initial-branch=main", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v %s", err, string(out))
+	}
+	seedDir := filepath.Join(root, "seed")
+	if out, err := exec.Command("git", "clone", bareDir, seedDir).CombinedOutput(); err != nil {
+		t.Fatalf("git clone: %v %s", err, string(out))
+	}
+	if err := os.WriteFile(filepath.Join(seedDir, filename), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-C", seedDir, "add", "--all"},
+		{"-C", seedDir, "-c", "user.name=Test", "-c", "user.email=test@exorig.internal", "commit", "-m", "init"},
+		{"-C", seedDir, "push", "origin", "HEAD:refs/heads/main"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, string(out))
+		}
+	}
+	return bareDir
+}
+
+func TestHTTPProjectMultiRepoBridgeEndpoints(t *testing.T) {
+	vcs := driver.NewMemoryDriver()
+	cpMgr := checkpoint.NewManager(checkpoint.NewMemoryStore())
+	srv := New(Config{
+		Driver:      vcs,
+		Checkpoints: cpMgr,
+		Bridge:      gitbridge.NewBridge(vcs, cpMgr, "s3://exorig-artifacts"),
+		Auth:        AuthConfig{AllowTenantHeader: true},
+	})
+
+	repoA := seedBareRepoForHTTP(t, "web", "app.txt", "web-v1\n")
+	repoB := seedBareRepoForHTTP(t, "api", "srv.txt", "api-v1\n")
+	headers := map[string]string{"X-Tenant-Id": "tenant-proj"}
+
+	mounts := []gitbridge.ProjectRepoMount{
+		{RepoID: "r-web", Alias: "web", GitURL: repoA, DefaultBranch: "main", MountPath: "web", LargeFilePolicy: gitbridge.PolicyInline},
+		{RepoID: "r-api", Alias: "api", GitURL: repoB, DefaultBranch: "main", MountPath: "api", LargeFilePolicy: gitbridge.PolicyManifestPointer},
+	}
+
+	// Reject overlapping mounts with 400 Bad Request.
+	badRec := doReq(t, srv, http.MethodPost, "/v1/projects/proj-1/bridge/import", headers, map[string]any{
+		"branch": "main",
+		"repos": []gitbridge.ProjectRepoMount{
+			{RepoID: "r1", Alias: "a", GitURL: repoA, MountPath: "app"},
+			{RepoID: "r2", Alias: "b", GitURL: repoB, MountPath: "app/sub"},
+		},
+	})
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for overlapping mounts, got %d: %s", badRec.Code, badRec.Body.String())
+	}
+
+	// 1. Unified project import via HTTP.
+	impRec := doReq(t, srv, http.MethodPost, "/v1/projects/proj-1/bridge/import", headers, map[string]any{
+		"branch": "main",
+		"repos":  mounts,
+	})
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("project bridge import failed: %d %s", impRec.Code, impRec.Body.String())
+	}
+
+	// 2. Commit change ONLY to `web/app.txt` and create checkpoint.
+	comRec := doReq(t, srv, http.MethodPost, "/v1/repos/proj-1/commits", headers, map[string]any{
+		"branch":    "main",
+		"worker_id": "w1",
+		"task_id":   "t1",
+		"message":   "update web only",
+		"files":     map[string]string{"web/app.txt": "web-v2\n"},
+	})
+	if comRec.Code != http.StatusCreated {
+		t.Fatalf("commit failed: %d %s", comRec.Code, comRec.Body.String())
+	}
+	var comRes driver.CommitResult
+	_ = json.Unmarshal(comRec.Body.Bytes(), &comRes)
+
+	cpRec := doReq(t, srv, http.MethodPost, "/v1/checkpoints", headers, map[string]any{
+		"id":          "http-cp-1",
+		"repo_id":     "proj-1",
+		"branch":      "main",
+		"revision":    comRes.Revision,
+		"task_id":     "t1",
+		"agent_id":    "w1",
+		"intent":      "Update web module",
+		"summary":     "Updated web/app.txt",
+		"test_status": "passed",
+	})
+	if cpRec.Code != http.StatusCreated {
+		t.Fatalf("checkpoint create failed: %d %s", cpRec.Code, cpRec.Body.String())
+	}
+
+	// 3. Export project checkpoint via HTTP -> `web` exported, `api` skipped!
+	expRec := doReq(t, srv, http.MethodPost, "/v1/projects/proj-1/bridge/export", headers, map[string]any{
+		"checkpoint_id": "http-cp-1",
+		"repos":         mounts,
+	})
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("project bridge export failed: %d %s", expRec.Code, expRec.Body.String())
+	}
+	var expRes gitbridge.ExportProjectCheckpointResult
+	if err := json.Unmarshal(expRec.Body.Bytes(), &expRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(expRes.Exports) != 2 || expRes.Exports[0].Skipped || expRes.Exports[0].Branch != "exorig/cp-http-cp-1" || !expRes.Exports[1].Skipped {
+		t.Fatalf("unexpected project export response: %+v", expRes)
+	}
+}

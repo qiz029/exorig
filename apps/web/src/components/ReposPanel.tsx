@@ -1,0 +1,296 @@
+import React, { useState } from 'react';
+import { FolderGit2, GitBranch, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import type { AddRepoInput, LargeFilePolicy, Project } from '../types/exorig';
+
+interface ReposPanelProps {
+  project: Project | null;
+  onCreateProjectClick: () => void;
+  onAddRepo: (projectId: string, input: AddRepoInput) => Promise<void>;
+  onDeleteRepo: (projectId: string, repoId: string) => Promise<void>;
+  onSyncRepos: (projectId: string) => Promise<void>;
+}
+
+export const ReposPanel: React.FC<ReposPanelProps> = ({
+  project,
+  onCreateProjectClick,
+  onAddRepo,
+  onDeleteRepo,
+  onSyncRepos,
+}) => {
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [alias, setAlias] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
+  const [branch, setBranch] = useState('main');
+  const [mountPath, setMountPath] = useState('');
+  const [policy, setPolicy] = useState<LargeFilePolicy>('inline');
+  const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!project) {
+    return (
+      <section className="rounded-xl border border-dashed border-slate-800 bg-[#0e121b] p-10 text-center space-y-3">
+        <FolderGit2 className="w-8 h-8 text-slate-500 mx-auto" />
+        <h2 className="text-sm font-semibold text-white">No project selected</h2>
+        <p className="text-xs text-slate-400 max-w-md mx-auto">
+          Create a project first to attach one or more Git repositories into a unified cloud workspace tree.
+        </p>
+        <button
+          type="button"
+          onClick={onCreateProjectClick}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          New Project
+        </button>
+      </section>
+    );
+  }
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!alias.trim() || !gitUrl.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onAddRepo(project.project_id, {
+        alias: alias.trim(),
+        git_url: gitUrl.trim(),
+        default_branch: branch.trim() || 'main',
+        mount_path: (mountPath.trim() || alias.trim()).replace(/^\/+/, ''),
+        large_file_policy: policy,
+      });
+      setAlias('');
+      setGitUrl('');
+      setBranch('main');
+      setMountPath('');
+      setPolicy('inline');
+      setShowAddForm(false);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to attach repository');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setError(null);
+    try {
+      await onSyncRepos(project.project_id);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to sync repositories');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const policyBadge = (p: LargeFilePolicy) => {
+    switch (p) {
+      case 'inline':
+        return 'bg-slate-800 text-slate-300 border-slate-700';
+      case 'git-lfs':
+        return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+      case 'manifest-pointer':
+        return 'bg-violet-500/15 text-violet-300 border-violet-500/30';
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
+        <div className="flex items-center gap-2.5">
+          <div className="h-8 w-8 rounded-lg bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400">
+            <FolderGit2 className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                Mounted Repositories · {project.name}
+              </h2>
+              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                {project.repos.length} mounted
+              </span>
+            </div>
+            <p className="text-xs text-slate-400">
+              All attached repositories mount into one unified <code className="font-mono text-slate-300">/workspace/</code>{' '}
+              tree and export cleanly to per-repo GitHub PRs
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={syncing || project.repos.length === 0}
+            onClick={() => void handleSync()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200 text-xs font-medium transition cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'Syncing...' : 'Sync Repos'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Attach Repo
+          </button>
+        </div>
+      </div>
+
+      <div className="p-5 space-y-4">
+        {error && (
+          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200">
+            {error}
+          </div>
+        )}
+
+        {showAddForm && (
+          <form
+            onSubmit={(e) => void handleAdd(e)}
+            className="rounded-xl border border-cyan-500/30 bg-[#0a0d14] p-4 space-y-3 text-xs"
+          >
+            <div className="font-semibold text-white">Attach External Git Repository</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <label className="space-y-1">
+                <span className="text-slate-300">Alias</span>
+                <input
+                  required
+                  value={alias}
+                  onChange={(e) => {
+                    setAlias(e.target.value);
+                    if (!mountPath) setMountPath(e.target.value);
+                  }}
+                  placeholder="app"
+                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-300">Git Repository URL</span>
+                <input
+                  required
+                  value={gitUrl}
+                  onChange={(e) => setGitUrl(e.target.value)}
+                  placeholder="https://github.com/org/repo.git"
+                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <label className="space-y-1">
+                <span className="text-slate-300">Default Branch</span>
+                <input
+                  value={branch}
+                  onChange={(e) => setBranch(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-300">Mount Path</span>
+                <div className="flex items-center px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono">
+                  <span className="text-slate-500">/workspace/</span>
+                  <input
+                    required
+                    value={mountPath}
+                    onChange={(e) => setMountPath(e.target.value)}
+                    placeholder="app"
+                    className="bg-transparent text-slate-100 w-full focus:outline-none"
+                  />
+                </div>
+              </label>
+              <label className="space-y-1">
+                <span className="text-slate-300">Large-File Export Policy</span>
+                <select
+                  value={policy}
+                  onChange={(e) => setPolicy(e.target.value as LargeFilePolicy)}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                >
+                  <option value="inline">inline</option>
+                  <option value="git-lfs">git-lfs</option>
+                  <option value="manifest-pointer">manifest-pointer</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
+              >
+                {busy ? 'Attaching...' : 'Attach Repository'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {project.repos.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center space-y-2">
+            <GitBranch className="w-6 h-6 text-slate-500 mx-auto" />
+            <div className="text-xs font-medium text-slate-300">No repositories attached yet</div>
+            <p className="text-xs text-slate-500">
+              Attach one or more Git repositories so your agents can edit across code and assets in one workspace.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {project.repos.map((repo) => (
+              <div
+                key={repo.repo_id}
+                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-white">{repo.alias}</span>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                      /workspace/{repo.mount_path.replace(/^\/+/, '')}
+                    </span>
+                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${policyBadge(repo.large_file_policy)}`}>
+                      {repo.large_file_policy}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
+                    <span className="truncate">{repo.git_url}</span>
+                    <span>·</span>
+                    <span>branch:{repo.default_branch}</span>
+                    {repo.last_synced_sha && (
+                      <>
+                        <span>·</span>
+                        <span className="text-emerald-300">@{repo.last_synced_sha}</span>
+                      </>
+                    )}
+                    {repo.last_synced_at && (
+                      <>
+                        <span>·</span>
+                        <span>synced {repo.last_synced_at}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void onDeleteRepo(project.project_id, repo.repo_id)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-800 hover:border-rose-500/40 bg-slate-900 hover:bg-rose-500/10 text-slate-400 hover:text-rose-300 text-xs transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Detach
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

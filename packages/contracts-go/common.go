@@ -18,6 +18,9 @@ var (
 	billingPeriodRegexp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}$`)
 	exportBranchRegexp  = regexp.MustCompile(`^exorig/cp-[A-Za-z0-9._-]+$`)
 	sha256HexRegexp     = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	repoAliasRegexp     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+	projectSlugRegexp   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+	pathTraversalRegexp = regexp.MustCompile(`(^|[/\\])\.\.([/\\]|$)`)
 )
 
 // ErrorPayload represents a structured domain-agnostic API error.
@@ -65,6 +68,19 @@ func validateTimestamp(field string, t time.Time) error {
 func validateNonEmpty(field, val string) error {
 	if strings.TrimSpace(val) == "" {
 		return fmt.Errorf("%s is required", field)
+	}
+	return nil
+}
+
+func validateMountPath(field, p string) error {
+	if strings.TrimSpace(p) == "" {
+		return fmt.Errorf("%s is required", field)
+	}
+	if len(p) > 256 {
+		return fmt.Errorf("%s exceeds max length 256", field)
+	}
+	if pathTraversalRegexp.MatchString(p) {
+		return fmt.Errorf("invalid %s %q: path traversal (..) is not allowed", field, p)
 	}
 	return nil
 }

@@ -158,3 +158,76 @@ export const GitBridgeExportResultSchema = z
   })
   .strict();
 export type GitBridgeExportResult = z.infer<typeof GitBridgeExportResultSchema>;
+
+export const MountPathSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine(
+    (p) => !/(^|[\\/])\.\.([\\/]|$)/.test(p),
+    "mount_path must not contain path traversal (..)"
+  );
+export type MountPath = z.infer<typeof MountPathSchema>;
+
+export const ProjectRepoMountSchema = z
+  .object({
+    repo_id: IdentifierSchema,
+    alias: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/, "Invalid repo alias"),
+    git_url: z.string().min(1),
+    default_branch: z.string().min(1).default("main"),
+    mount_path: MountPathSchema,
+    large_file_policy: LargeFilePolicySchema,
+    last_synced_at: IsoTimestampSchema.optional(),
+    last_synced_sha: z.string().min(7).max(64).optional(),
+  })
+  .strict();
+export type ProjectRepoMount = z.infer<typeof ProjectRepoMountSchema>;
+
+export const MultiRepoExportItemSchema = z
+  .object({
+    repo_id: IdentifierSchema,
+    alias: z.string().min(1).max(64),
+    git_url: z.string().min(1),
+    mount_path: MountPathSchema,
+    skipped: z.boolean(),
+    reason: z.string().optional(),
+    branch: ExportBranchSchema.optional(),
+    commit_sha: z.string().min(7).optional(),
+    large_file_policy: LargeFilePolicySchema.optional(),
+    changed_files: z.array(z.string().min(1)).optional(),
+    pr_title: z.string().min(1).optional(),
+    pr_body: z.string().optional(),
+    pull_request_url: z.string().url().optional(),
+  })
+  .strict();
+export type MultiRepoExportItem = z.infer<typeof MultiRepoExportItemSchema>;
+
+export const MultiRepoExportRequestSchema = z
+  .object({
+    schema_version: SchemaVersionSchema.optional(),
+    tenant_id: TenantIdSchema,
+    project_id: IdentifierSchema,
+    checkpoint_id: IdentifierSchema,
+    repos: z.array(ProjectRepoMountSchema).min(1),
+    create_pull_request: z.boolean().default(true).optional(),
+  })
+  .strict();
+export type MultiRepoExportRequest = z.infer<
+  typeof MultiRepoExportRequestSchema
+>;
+
+export const MultiRepoExportResultSchema = z
+  .object({
+    schema_version: SchemaVersionSchema.optional(),
+    export_id: IdentifierSchema,
+    project_id: IdentifierSchema,
+    checkpoint_id: IdentifierSchema,
+    exports: z.array(MultiRepoExportItemSchema),
+    completed_at: IsoTimestampSchema,
+  })
+  .strict();
+export type MultiRepoExportResult = z.infer<typeof MultiRepoExportResultSchema>;

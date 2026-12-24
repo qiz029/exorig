@@ -39,16 +39,22 @@ exorig byok set anthropic --from-env ANTHROPIC_API_KEY
 exorig byok set openai           # prompts securely via non-echo stdin
 exorig byok delete google
 
-# Manage L1/L3 cloud workers
-exorig worker spawn --agent claude-code --os windows --compute gpu-l4 --display virtual-gui
-exorig worker list
+# Projects & multi-repository mounts
+exorig project list
+exorig project create "Renderer Pipeline" --preset desktop-gpu
+exorig project repo add prj-123 --alias app --url https://github.com/org/app.git --mount app --branch main --policy inline
+exorig project repo add prj-123 --alias assets --url https://github.com/org/assets.git --mount assets --policy manifest-pointer
+
+# Manage cloud workers (optionally scoped to a project)
+exorig worker spawn --project prj-123 --agent claude-code --os windows --compute gpu-l4 --display virtual-gui
+exorig worker list --project prj-123
 exorig worker stop wrk-win-01
 exorig worker resume wrk-win-01 --agent codex
 
-# Open on-demand 60fps AWS NICE DCV stream
+# Open on-demand 60fps remote desktop stream
 exorig dcv wrk-win-01
 
-# Inspect & export L2 semantic checkpoints safely to external Git PR branch
-exorig checkpoint list
+# Inspect & export checkpoints safely to external Git PR branch
+exorig checkpoint list --project prj-123
 exorig checkpoint export cp-20261223-04 --policy manifest-pointer
 ```

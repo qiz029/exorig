@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, KeyRound, ShieldAlert, Terminal, XCircle, ArrowLeft } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, KeyRound, ShieldAlert, Terminal, XCircle } from 'lucide-react';
 import { useAuth } from './AuthContext';
+import { getApiBearerToken } from './oidc';
 
 interface CliAuthPageProps {
   onReturnToConsole: () => void;
 }
 
 export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) => {
-  const { session, config, loginWithOidc, enterDemoMode, oidcConfigured } = useAuth();
+  const { session, config, isLocalHost, loginWithOidc, loginWithGoogleSso, enterDemoMode, oidcConfigured } =
+    useAuth();
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
 
   const initialUserCode = params.get('user_code') ?? '';
@@ -15,7 +17,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
   const state = params.get('state') ?? '';
   const codeChallenge = params.get('code_challenge') ?? '';
   const clientName = params.get('client_name') ?? 'exorig CLI';
-  const scopes = (params.get('scope') ?? 'openid profile email exorig:workers exorig:checkpoints').split(/\s+/);
+  const scopes = (params.get('scope') ?? 'openid profile email').split(/\s+/);
 
   const [userCode, setUserCode] = useState(initialUserCode);
   const [status, setStatus] = useState<'pending' | 'submitting' | 'approved' | 'denied' | 'error'>('pending');
@@ -37,14 +39,13 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
     setMessage('');
 
     try {
-      // Live API path when API base URL is configured and not in demo mode
       if (session.mode === 'oidc' && config.apiBaseUrl && userCode) {
         const resp = await fetch(`${config.apiBaseUrl.replace(/\/+$/, '')}/v1/auth/cli/approve`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${session.access_token}`,
-            'X-Tenant-Id': session.user.tenant_id,
+            Authorization: `Bearer ${getApiBearerToken(session)}`,
+            ...(session.user.tenant_id ? { 'X-Tenant-Id': session.user.tenant_id } : {}),
           },
           body: JSON.stringify({
             user_code: userCode.trim().toUpperCase(),
@@ -61,7 +62,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
         const target = new URL(callbackUrl);
         target.searchParams.set('code', `exorig_cli_${crypto.randomUUID().slice(0, 12)}`);
         if (state) target.searchParams.set('state', state);
-        target.searchParams.set('tenant_id', session.user.tenant_id);
+        if (session.user.tenant_id) target.searchParams.set('tenant_id', session.user.tenant_id);
         setStatus('approved');
         setMessage(`Authorized! Redirecting CLI callback to ${target.origin}...`);
         window.setTimeout(() => {
@@ -73,8 +74,8 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
       setStatus('approved');
       setMessage(
         userCode
-          ? `Device code ${userCode.toUpperCase()} approved for tenant ${session.user.tenant_id}. You can return to your terminal.`
-          : `CLI session approved for tenant ${session.user.tenant_id}. You can return to your terminal.`,
+          ? `Device code ${userCode.toUpperCase()} approved. You can return to your terminal.`
+          : 'CLI session approved. You can return to your terminal.',
       );
     } catch (err: unknown) {
       setStatus('error');
@@ -91,7 +92,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
       window.location.assign(target.toString());
       return;
     }
-    setMessage('CLI login request was denied. No token was issued.');
+    setMessage('CLI login request was denied.');
   };
 
   return (
@@ -104,7 +105,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
             </div>
             <div>
               <h1 className="text-base font-semibold text-white tracking-tight">CLI Device Authorization</h1>
-              <p className="text-xs text-slate-400">Unified OIDC · Web + CLI + Lore + NICE DCV</p>
+              <p className="text-xs text-slate-400">Approve terminal access to your ExoRig workspace</p>
             </div>
           </div>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
@@ -116,25 +117,31 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
           {!session ? (
             <div className="space-y-4">
               <p className="text-sm text-slate-300">
-                Sign in to your ExoRig tenant before approving <span className="font-mono text-cyan-300">{clientName}</span>.
+                Sign in to ExoRig before approving <span className="font-mono text-cyan-300">{clientName}</span>.
               </p>
               <div className="flex flex-col sm:flex-row gap-3">
                 <button
                   type="button"
-                  onClick={() => void loginWithOidc(window.location.pathname + window.location.search)}
+                  onClick={() =>
+                    void (config.authProvider === 'workos'
+                      ? loginWithGoogleSso(window.location.pathname + window.location.search)
+                      : loginWithOidc(window.location.pathname + window.location.search))
+                  }
                   disabled={!oidcConfigured}
                   className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
                 >
                   <KeyRound className="w-4 h-4" />
-                  Sign in with Cognito OIDC
+                  {config.authProvider === 'workos' ? 'Continue with Google' : 'Sign in with SSO'}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => enterDemoMode('tenant-alpha')}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-200 font-medium text-sm transition cursor-pointer"
-                >
-                  Continue in Demo Mode
-                </button>
+                {isLocalHost && (
+                  <button
+                    type="button"
+                    onClick={() => enterDemoMode('tenant-alpha')}
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-200 font-medium text-sm transition cursor-pointer"
+                  >
+                    Local Demo Mode
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -145,21 +152,17 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
                   <span className="font-mono text-slate-200">{clientName}</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Authenticated Identity</span>
+                  <span className="text-slate-400">Account</span>
                   <span className="font-mono text-cyan-300">{session.user.email}</span>
                 </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Scoped Tenant Claim</span>
-                  <span className="font-mono text-emerald-300 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">
-                    {session.user.tenant_id}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Flow Mode</span>
-                  <span className="font-mono text-slate-300">
-                    {isLocalPkceCallback ? 'OAuth2 PKCE (localhost callback)' : 'OAuth2 Device Authorization'}
-                  </span>
-                </div>
+                {session.user.tenant_id && (
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-400">Workspace</span>
+                    <span className="font-mono text-emerald-300 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">
+                      {session.user.tenant_id}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {!isLocalPkceCallback && (
@@ -179,7 +182,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
               )}
 
               <div>
-                <div className="text-xs font-medium text-slate-400 mb-2">Granted OIDC / API Scopes</div>
+                <div className="text-xs font-medium text-slate-400 mb-2">Requested Scopes</div>
                 <div className="flex flex-wrap gap-1.5">
                   {scopes.map((s) => (
                     <span
@@ -229,7 +232,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
                     disabled={status === 'submitting' || (!isLocalPkceCallback && userCode.trim().length < 4)}
                     className="flex-1 px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 text-sm font-semibold transition cursor-pointer"
                   >
-                    {status === 'submitting' ? 'Issuing JWT...' : 'Approve CLI Access'}
+                    {status === 'submitting' ? 'Authorizing...' : 'Approve CLI Access'}
                   </button>
                 </div>
               ) : null}
@@ -243,11 +246,8 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
               className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-300 transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              Back to ExoRig Console
+              Back to ExoRig
             </button>
-            <span className="text-[11px] font-mono text-slate-500">
-              {session?.mode === 'demo' ? 'Local Demo Mode' : 'Cognito OIDC'}
-            </span>
           </div>
         </div>
       </div>

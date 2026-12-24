@@ -132,6 +132,8 @@ export interface PendingApproval {
 export interface WorkerRecord {
   workerId: string;
   tenantId: string;
+  projectId?: string;
+  project_id?: string;
   agentProfile: AgentProfileId;
   machineSpec: MachineSpec;
   machineId?: string;

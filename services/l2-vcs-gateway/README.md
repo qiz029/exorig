@@ -15,9 +15,9 @@ Domain-agnostic L2 service providing binary-friendly shared workspace primitives
   - Backed by pluggable `Store` (`MemoryStore` and AWS SDK v2 `DynamoDBStore` targeting `exorig-leases` with PK `lease_key` and native TTL `expires_at`).
 - `internal/checkpoint/`: `SemanticCheckpoint` manager binding `revision`, `task_id`, `agent_id`, `intent`, `summary`, `test_status`, and `preview_urls`.
 - `internal/gitbridge/`: External Git <-> Internal VCS bridge:
-  - `Import(git_url, ref)` into an internal branch.
-  - `ExportCheckpoint(checkpoint_id, target_git_url, large_file_policy)` supporting `inline`, `git-lfs`, and `manifest-pointer`, always pushing non-force to a dedicated branch `exorig/cp-<id>` (never mutating `main`) and producing PR metadata.
-- `internal/server/` & `cmd/l2-vcs-gateway/`: HTTP REST + MCP JSON-RPC 2.0 (`/mcp`) server with tenant auth middleware (OIDC RS256 JWKS verifier supporting both Amazon Cognito and WorkOS AuthKit in `jwks.go` + HS256 verifier + `X-Tenant-Id` header mode), `/healthz`, lease APIs, checkpoint APIs, bridge APIs, and internal cache/artifact endpoint metadata.
+  - Single-repo `Import(git_url, ref)` and `ExportCheckpoint(checkpoint_id, target_git_url, large_file_policy)` (`inline`, `git-lfs`, `manifest-pointer`), always pushing non-force to dedicated branch `exorig/cp-<id>` (never mutating `main`) with PR metadata.
+  - Multi-repo `ImportProjectRepos` and `ExportProjectCheckpoint` (`multirepo.go`), mounting 1..N external Git repos into validated non-overlapping subtrees and splitting only modified subtrees into cross-linked non-force `exorig/cp-<id>` PRs while skipping untouched repos.
+- `internal/server/` & `cmd/l2-vcs-gateway/`: HTTP REST + MCP JSON-RPC 2.0 (`/mcp`) server with tenant auth middleware (OIDC RS256 JWKS verifier supporting both Amazon Cognito and WorkOS AuthKit in `jwks.go` + HS256 verifier + `X-Tenant-Id` header mode), `/healthz`, lease APIs, checkpoint APIs, single/multi-repo bridge APIs (`/v1/bridge/*`, `/v1/projects/{project_id}/bridge/*`), and internal cache/artifact endpoint metadata.
 - `Dockerfile`: Multi-stage production container (Go 1.26 builder -> minimal Alpine runtime with `git` + CA certs, non-root user, port `8081`, `/healthz` healthcheck).
 
 ## Verification

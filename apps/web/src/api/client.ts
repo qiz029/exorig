@@ -1,20 +1,26 @@
 import type {
-  AcpStreamEvent,
+  ActivityEvent,
+  AddRepoInput,
   AgentType,
   ApprovalRequest,
+  BootstrapWorkspaceInput,
   ByokProvider,
   ByokProviderStatus,
+  CheckpointExportEntry,
+  CreateProjectInput,
   DisplayStreamTicket,
+  FileLock,
   LargeFilePolicy,
-  LeaseLock,
   MeResponse,
+  Project,
+  ProjectRepoMount,
   RedeemInviteResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
-  TenantBudgetUsage,
   TenantInvite,
   TenantProfile,
   WorkerRecord,
+  WorkspaceBudgetUsage,
 } from '../types/exorig';
 
 export interface ControlPlaneClientConfig {
@@ -61,6 +67,14 @@ export class ExoRigApiClient {
     return this.request<MeResponse>('/api/v1/me');
   }
 
+  async bootstrapWorkspace(input: BootstrapWorkspaceInput): Promise<TenantProfile> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/tenant/bootstrap', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return this.normalizeTenantProfile(raw);
+  }
+
   async redeemInvite(code: string, tenantName?: string): Promise<RedeemInviteResult> {
     const raw = await this.request<Record<string, unknown>>('/api/v1/invites/redeem', {
       method: 'POST',
@@ -72,7 +86,7 @@ export class ExoRigApiClient {
     const nestedTenant =
       raw.tenant && typeof raw.tenant === 'object' ? (raw.tenant as Record<string, unknown>) : undefined;
     const tenantId = String(raw.tenant_id ?? nestedTenant?.tenant_id ?? '');
-    const refreshReq = Boolean(raw.token_refresh_required ?? raw.requires_token_refresh ?? true);
+    const refreshReq = Boolean(raw.token_refresh_required ?? raw.requires_token_refresh ?? false);
     return {
       tenant_id: tenantId,
       role: String(raw.role ?? nestedTenant?.role ?? 'operator'),
@@ -87,12 +101,12 @@ export class ExoRigApiClient {
       raw.tenant && typeof raw.tenant === 'object' ? (raw.tenant as Record<string, unknown>) : raw;
     return {
       tenant_id: String(t.tenant_id ?? ''),
-      name: t.name ? String(t.name) : undefined,
-      budget_usd_monthly: Number(t.budget_usd_monthly ?? 0),
-      max_concurrent_machines: Number(t.max_concurrent_machines ?? 0),
+      name: t.name ? String(t.name) : t.workspace_name ? String(t.workspace_name) : undefined,
+      budget_usd_monthly: Number(t.budget_usd_monthly ?? 150),
+      max_concurrent_machines: Number(t.max_concurrent_machines ?? 4),
       spent_usd: Number(t.spent_usd ?? t.spent_usd_current_month ?? 0),
       running_machines:
-        t.running_machines !== undefined ? Number(t.running_machines) : undefined,
+        t.running_machines !== undefined ? Number(t.running_machines) : 0,
       role: t.role ? String(t.role) : undefined,
       created_at: t.created_at ? String(t.created_at) : undefined,
     };
@@ -139,9 +153,9 @@ export class ExoRigApiClient {
   }
 
   async listByok(): Promise<ByokProviderStatus[]> {
-    const raw = await this.request<ByokProviderStatus[] | { providers?: ByokProviderStatus[]; items?: ByokProviderStatus[] }>(
-      '/api/v1/tenant/byok',
-    );
+    const raw = await this.request<
+      ByokProviderStatus[] | { providers?: ByokProviderStatus[]; items?: ByokProviderStatus[] }
+    >('/api/v1/tenant/byok');
     if (Array.isArray(raw)) return raw;
     return raw.providers ?? raw.items ?? [];
   }
@@ -167,97 +181,291 @@ export class ExoRigApiClient {
   }
 
   deleteByok(provider: ByokProvider): Promise<ByokProviderStatus | void> {
-    return this.request<ByokProviderStatus | void>(`/api/v1/tenant/byok/${encodeURIComponent(provider)}`, {
-      method: 'DELETE',
-    });
+    return this.request<ByokProviderStatus | void>(
+      `/api/v1/tenant/byok/${encodeURIComponent(provider)}`,
+      { method: 'DELETE' },
+    );
   }
 
-  getBudgetUsage(): Promise<TenantBudgetUsage> {
-    return this.request<TenantBudgetUsage>('/v1/budget/realtime');
+  // --- Projects & Multi-Repo Mounts ---
+  async listProjects(): Promise<Project[]> {
+    const raw = await this.request<Project[] | { projects?: Project[] }>('/api/v1/projects');
+    if (Array.isArray(raw)) return raw;
+    return raw.projects ?? [];
   }
 
-  listWorkers(): Promise<WorkerRecord[]> {
-    return this.request<WorkerRecord[]>('/v1/workers');
-  }
-
-  spawnWorker(input: SpawnWorkerInput): Promise<WorkerRecord> {
-    return this.request<WorkerRecord>('/v1/workers', {
+  async createProject(input: CreateProjectInput): Promise<Project> {
+    const raw = await this.request<Project | { project: Project }>('/api/v1/projects', {
       method: 'POST',
       body: JSON.stringify(input),
     });
+    return 'project' in raw ? raw.project : raw;
   }
 
-  stopWorker(workerId: string): Promise<WorkerRecord> {
-    return this.request<WorkerRecord>(`/v1/workers/${encodeURIComponent(workerId)}/stop`, {
-      method: 'POST',
-    });
+  async deleteProject(projectId: string): Promise<void> {
+    await this.request(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
   }
 
-  snapshotAndSwitchAgent(workerId: string, targetAgent: AgentType): Promise<WorkerRecord> {
-    return this.request<WorkerRecord>(`/v1/workers/${encodeURIComponent(workerId)}/resume`, {
-      method: 'POST',
-      body: JSON.stringify({ agent: targetAgent, force_snapshot: true }),
-    });
+  async addProjectRepo(projectId: string, input: AddRepoInput): Promise<ProjectRepoMount> {
+    const raw = await this.request<ProjectRepoMount | { repo?: ProjectRepoMount; project?: Project }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repos`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    if ('repo' in raw && raw.repo) return raw.repo;
+    if ('project' in raw && raw.project) {
+      const found = raw.project.repos.find((r) => r.alias === input.alias);
+      if (found) return found;
+    }
+    return raw as ProjectRepoMount;
   }
 
-  emergencyStopAll(): Promise<{ stopped_worker_ids: string[] }> {
-    return this.request<{ stopped_worker_ids: string[] }>('/v1/workers/emergency-stop-all', {
-      method: 'POST',
-    });
+  async updateProjectRepo(
+    projectId: string,
+    repoId: string,
+    patch: Partial<AddRepoInput>,
+  ): Promise<ProjectRepoMount> {
+    const raw = await this.request<ProjectRepoMount | { repo?: ProjectRepoMount }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repos/${encodeURIComponent(repoId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return 'repo' in raw && raw.repo ? raw.repo : (raw as ProjectRepoMount);
   }
 
-  getDcvStreamTicket(workerId: string, ttlMinutes = 30): Promise<DisplayStreamTicket> {
-    return this.request<DisplayStreamTicket>(
-      `/v1/workers/${encodeURIComponent(workerId)}/dcv?ttl_minutes=${ttlMinutes}`,
+  async deleteProjectRepo(projectId: string, repoId: string): Promise<void> {
+    await this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repos/${encodeURIComponent(repoId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async syncProjectRepos(projectId: string): Promise<{ status: string; synced_repos?: number }> {
+    return this.request<{ status: string; synced_repos?: number }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/repos/sync`,
       { method: 'POST' },
     );
   }
 
-  sendPrompt(workerId: string, agent: AgentType, prompt: string): Promise<AcpStreamEvent> {
-    return this.request<AcpStreamEvent>('/v1/acp/prompt', {
+  // --- Budget, Workers, Approvals, Checkpoints, Locks ---
+  async getBudgetUsage(): Promise<WorkspaceBudgetUsage> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/budget');
+    const b =
+      raw.budget && typeof raw.budget === 'object' ? (raw.budget as Record<string, unknown>) : raw;
+    const spent = Number(b.spent_usd ?? b.spent_usd_current_month ?? 0);
+    const limit = Number(b.budget_usd_monthly ?? 150);
+    const breakdown = (b.breakdown as Record<string, number> | undefined) ?? {};
+    return {
+      tenant_id: String(b.tenant_id ?? this.tenantId),
+      tenant_name: String(b.tenant_name ?? b.name ?? 'Workspace'),
+      billing_period: String(b.billing_period ?? new Date().toISOString().slice(0, 7)),
+      budget_usd_monthly: limit,
+      spent_usd: spent,
+      projected_usd: Number(b.projected_usd ?? spent),
+      running_machines: Number(b.running_machines ?? 0),
+      max_concurrent_machines: Number(b.max_concurrent_machines ?? 4),
+      warning_threshold_pct: Number(b.warning_threshold_pct ?? 80),
+      hard_stop_threshold_pct: Number(b.hard_stop_threshold_pct ?? 100),
+      hard_stop_triggered: Boolean(b.hard_stop_triggered ?? false),
+      last_metered_at: String(b.last_metered_at ?? 'just now'),
+      breakdown: {
+        workspace_storage_usd: Number(breakdown.workspace_storage_usd ?? breakdown.hub_and_storage_usd ?? 0),
+        cpu_machines_usd: Number(breakdown.cpu_machines_usd ?? breakdown.cpu_workers_usd ?? 0),
+        gpu_spot_usd: Number(breakdown.gpu_spot_usd ?? 0),
+        gpu_ondemand_usd: Number(breakdown.gpu_ondemand_usd ?? 0),
+      },
+    };
+  }
+
+  private normalizeWorker(raw: Record<string, unknown>): WorkerRecord {
+    const specRaw = (raw.machineSpec ?? raw.spec ?? {}) as Record<string, unknown>;
+    const compute = String(specRaw.compute ?? 'cpu-small') as WorkerRecord['spec']['compute'];
+    const display = String(specRaw.display ?? 'headless') as WorkerRecord['spec']['display'];
+    const state = String(raw.state ?? 'stopped') as WorkerRecord['state'];
+    const rateMap: Record<string, number> = {
+      'cpu-small': 0.18,
+      'cpu-large': 0.71,
+      'gpu-l4': display === 'virtual-gui' ? 1.35 : 0.98,
+      'gpu-a10g': 1.55,
+    };
+    return {
+      worker_id: String(raw.workerId ?? raw.worker_id ?? ''),
+      project_id: raw.project_id ? String(raw.project_id) : raw.projectId ? String(raw.projectId) : undefined,
+      name: String(raw.name ?? raw.workerId ?? raw.worker_id ?? 'agent'),
+      tenant_id: String(raw.tenantId ?? raw.tenant_id ?? this.tenantId),
+      agent: String(raw.agentProfile ?? raw.agent ?? 'claude-code') as AgentType,
+      state,
+      machine_id: raw.machineId ? String(raw.machineId) : raw.machine_id ? String(raw.machine_id) : undefined,
+      instance_type: String(raw.instance_type ?? (compute.startsWith('gpu') ? 'g6.2xlarge' : 'c7i.xlarge')),
+      hourly_rate_usd:
+        state === 'running' || state === 'snapshotting'
+          ? Number(raw.hourly_rate_usd ?? rateMap[compute] ?? 0.18)
+          : 0,
+      spec: {
+        os: String(specRaw.os ?? 'linux') as WorkerRecord['spec']['os'],
+        compute,
+        display,
+        scratch_nvme: Boolean(specRaw.scratch_nvme ?? specRaw.scratchNvme ?? false),
+        pricing: String(specRaw.pricing ?? 'spot') as WorkerRecord['spec']['pricing'],
+        image_id: String(specRaw.image_id ?? specRaw.imageId ?? ''),
+        ttl_idle_minutes: Number(specRaw.ttl_idle_minutes ?? specRaw.ttlIdleMinutes ?? 20),
+        ttl_max_minutes: Number(specRaw.ttl_max_minutes ?? specRaw.ttlMaxMinutes ?? 240),
+      },
+      session_id: String(raw.sessionId ?? raw.session_id ?? raw.acp_session_id ?? ''),
+      load_session_supported: Boolean(raw.load_session_supported ?? true),
+      snapshot_seq: Number(raw.snapshotSeq ?? raw.snapshot_seq ?? 0),
+      current_task: String(raw.objective ?? raw.current_task ?? 'Ready for instructions'),
+      uptime_minutes: Number(raw.uptime_minutes ?? 0),
+      gpu_paused: state === 'awaiting_approval' || state === 'stopped',
+      desktop_available: display === 'virtual-gui' && state === 'running',
+      region: String(raw.region ?? 'us-east-2'),
+    };
+  }
+
+  async listWorkers(projectId?: string): Promise<WorkerRecord[]> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+    const raw = await this.request<Record<string, unknown>[] | { workers?: Record<string, unknown>[] }>(
+      `/api/v1/workers${query}`,
+    );
+    const items = Array.isArray(raw) ? raw : raw.workers ?? [];
+    return items.map((w) => this.normalizeWorker(w));
+  }
+
+  async spawnWorker(input: SpawnWorkerInput): Promise<WorkerRecord> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/workers', {
       method: 'POST',
       body: JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'session/prompt',
-        params: { worker_id: workerId, agent, prompt },
+        project_id: input.project_id,
+        name: input.name,
+        agentProfile: input.agent,
+        agent: input.agent,
+        objective: 'Workspace agent ready',
+        machineSpec: {
+          os: input.os,
+          compute: input.compute,
+          display: input.display,
+          scratch_nvme: input.scratch_nvme,
+          pricing: input.pricing,
+          image_id: input.os === 'windows' ? 'ami-windows-desktop-default' : 'ami-linux-default',
+          ttl_idle_minutes: input.ttl_idle_minutes,
+          ttl_max_minutes: input.ttl_max_minutes,
+        },
       }),
     });
+    const w = (raw.worker as Record<string, unknown> | undefined) ?? raw;
+    return this.normalizeWorker(w);
   }
 
-  listApprovals(): Promise<ApprovalRequest[]> {
-    return this.request<ApprovalRequest[]>('/v1/approvals');
+  async stopWorker(workerId: string): Promise<WorkerRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/stop`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    return this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
   }
 
-  resolveApproval(
-    requestId: string,
-    decision: 'approved' | 'rejected',
-    note?: string,
-  ): Promise<ApprovalRequest> {
-    return this.request<ApprovalRequest>(`/v1/approvals/${encodeURIComponent(requestId)}`, {
+  async snapshotAndSwitchAgent(workerId: string, targetAgent: AgentType): Promise<WorkerRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/resume`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ agentProfile: targetAgent, agent: targetAgent }),
+      },
+    );
+    return this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
+  }
+
+  emergencyStopAll(): Promise<{ stopped_worker_ids?: string[]; stopped?: string[] }> {
+    return this.request<{ stopped_worker_ids?: string[]; stopped?: string[] }>('/api/v1/emergency-stop', {
       method: 'POST',
-      body: JSON.stringify({ decision, note }),
     });
   }
 
-  listCheckpoints(): Promise<SemanticCheckpoint[]> {
-    return this.request<SemanticCheckpoint[]>('/v1/checkpoints');
-  }
-
-  listLeaseLocks(): Promise<LeaseLock[]> {
-    return this.request<LeaseLock[]>('/v1/leases');
-  }
-
-  exportCheckpoint(
-    checkpointId: string,
-    policy: LargeFilePolicy,
-    targetGitUrl: string,
-  ): Promise<{ branch: string; pr_url: string; policy: LargeFilePolicy }> {
-    return this.request<{ branch: string; pr_url: string; policy: LargeFilePolicy }>(
-      `/v1/checkpoints/${encodeURIComponent(checkpointId)}/export`,
+  async getDisplayStreamTicket(workerId: string, ttlMinutes = 30): Promise<DisplayStreamTicket> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/display-stream`,
       {
         method: 'POST',
-        body: JSON.stringify({ large_file_policy: policy, target_git_url: targetGitUrl }),
+        body: JSON.stringify({ ttlMinutes }),
       },
     );
+    const t = (raw.ticket as Record<string, unknown> | undefined) ?? raw;
+    return {
+      worker_id: workerId,
+      machine_id: String(t.machineId ?? t.machine_id ?? ''),
+      stream_url: String(t.url ?? t.dcv_url ?? t.stream_url ?? ''),
+      expires_at: String(t.expiresAt ?? t.expires_at ?? `${ttlMinutes}m`),
+      max_bitrate_kbps: Number(t.maxBitrateKbps ?? t.max_bitrate_kbps ?? 12000),
+      session_mode: 'virtual-gui',
+    };
+  }
+
+  async sendPrompt(workerId: string, agent: AgentType, prompt: string): Promise<ActivityEvent | null> {
+    await this.request(`/api/v1/workers/${encodeURIComponent(workerId)}/prompt`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt, agent }),
+    });
+    return null;
+  }
+
+  async listApprovals(): Promise<ApprovalRequest[]> {
+    const raw = await this.request<ApprovalRequest[] | { approvals?: ApprovalRequest[] }>('/api/v1/approvals');
+    return Array.isArray(raw) ? raw : raw.approvals ?? [];
+  }
+
+  async resolveApproval(
+    workerId: string,
+    requestId: string,
+    decision: 'approved' | 'rejected',
+  ): Promise<void> {
+    await this.request(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/approvals/${encodeURIComponent(requestId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          outcome: decision === 'approved' ? 'approved' : 'denied',
+          decision,
+        }),
+      },
+    );
+  }
+
+  async listCheckpoints(projectId?: string): Promise<SemanticCheckpoint[]> {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+    const raw = await this.request<SemanticCheckpoint[] | { checkpoints?: SemanticCheckpoint[] }>(
+      `/api/v1/checkpoints${query}`,
+    );
+    return Array.isArray(raw) ? raw : raw.checkpoints ?? [];
+  }
+
+  async listFileLocks(): Promise<FileLock[]> {
+    const raw = await this.request<FileLock[] | { leases?: FileLock[] }>('/api/v1/leases');
+    return Array.isArray(raw) ? raw : raw.leases ?? [];
+  }
+
+  async exportCheckpoint(
+    checkpointId: string,
+    projectId: string,
+    repos: ProjectRepoMount[],
+    overridePolicy?: LargeFilePolicy,
+  ): Promise<CheckpointExportEntry[]> {
+    const raw = await this.request<{ exports?: CheckpointExportEntry[] }>(
+      `/api/v1/checkpoints/${encodeURIComponent(checkpointId)}/export`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          project_id: projectId,
+          repos: repos.map((r) => ({
+            ...r,
+            large_file_policy: overridePolicy ?? r.large_file_policy,
+          })),
+        }),
+      },
+    );
+    return raw.exports ?? [];
   }
 }

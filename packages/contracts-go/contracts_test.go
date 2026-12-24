@@ -412,3 +412,122 @@ func TestL3AndACPContracts(t *testing.T) {
 		t.Fatalf("unexpected permission request: %+v", permReq)
 	}
 }
+
+func TestWave7ProjectMultiRepoAndBootstrapContracts(t *testing.T) {
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+
+	bootstrap := BootstrapWorkspaceRequest{
+		WorkspaceName:         "Core Engineering",
+		BudgetUSDMonthly:      250,
+		MaxConcurrentMachines: 4,
+	}
+	if err := roundTrip(t, bootstrap).Validate(); err != nil {
+		t.Fatalf("valid BootstrapWorkspaceRequest failed: %v", err)
+	}
+
+	mountApp := ProjectRepoMount{
+		RepoID:          "repo-app",
+		Alias:           "app",
+		GitURL:          "https://github.com/org/app.git",
+		DefaultBranch:   "main",
+		MountPath:       "/workspace/app",
+		LargeFilePolicy: LargeFilePolicyInline,
+		LastSyncedAt:    &now,
+		LastSyncedSHA:   "abc1234",
+	}
+	if err := roundTrip(t, mountApp).Validate(); err != nil {
+		t.Fatalf("valid ProjectRepoMount failed: %v", err)
+	}
+
+	badMount := mountApp
+	badMount.MountPath = "../escape"
+	if err := badMount.Validate(); err == nil {
+		t.Fatalf("expected error for path traversal mount_path")
+	}
+
+	mountAssets := ProjectRepoMount{
+		RepoID:          "repo-assets",
+		Alias:           "assets",
+		GitURL:          "https://github.com/org/assets.git",
+		DefaultBranch:   "main",
+		MountPath:       "assets",
+		LargeFilePolicy: LargeFilePolicyManifestPointer,
+	}
+
+	project := Project{
+		ProjectID:            "proj-001",
+		TenantID:             "tenant-alpha",
+		Name:                 "Core Platform",
+		Slug:                 "core-platform",
+		Description:          "Multi-repo cloud project",
+		DefaultMachinePreset: MachinePresetDesktopGPU,
+		DefaultAgent:         DefaultAgentClaudeCode,
+		Repos:                []ProjectRepoMount{mountApp, mountAssets},
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}
+	if err := roundTrip(t, project).Validate(); err != nil {
+		t.Fatalf("valid Project failed: %v", err)
+	}
+
+	multiReq := MultiRepoExportRequest{
+		SchemaVersion:     SchemaVersion,
+		TenantID:          "tenant-alpha",
+		ProjectID:         "proj-001",
+		CheckpointID:      "cp-20261223-02",
+		Repos:             []ProjectRepoMount{mountApp, mountAssets},
+		CreatePullRequest: true,
+	}
+	if err := roundTrip(t, multiReq).Validate(); err != nil {
+		t.Fatalf("valid MultiRepoExportRequest failed: %v", err)
+	}
+
+	multiRes := MultiRepoExportResult{
+		SchemaVersion: SchemaVersion,
+		ExportID:      "exp-multi-001",
+		ProjectID:     "proj-001",
+		CheckpointID:  "cp-20261223-02",
+		Exports: []MultiRepoExportItem{
+			{
+				RepoID:          "repo-app",
+				Alias:           "app",
+				GitURL:          "https://github.com/org/app.git",
+				MountPath:       "/workspace/app",
+				Skipped:         false,
+				Branch:          "exorig/cp-20261223-02",
+				CommitSHA:       "deadbeef",
+				LargeFilePolicy: LargeFilePolicyInline,
+				ChangedFiles:    []string{"src/index.ts"},
+				PRTitle:         "Checkpoint cp-20261223-02 (app)",
+				PRBody:          "Companion export for proj-001",
+			},
+			{
+				RepoID:    "repo-assets",
+				Alias:     "assets",
+				GitURL:    "https://github.com/org/assets.git",
+				MountPath: "assets",
+				Skipped:   true,
+				Reason:    "No changes in mounted subtree",
+			},
+		},
+		CompletedAt: now,
+	}
+	if err := roundTrip(t, multiRes).Validate(); err != nil {
+		t.Fatalf("valid MultiRepoExportResult failed: %v", err)
+	}
+
+	badRes := multiRes
+	badRes.Exports = []MultiRepoExportItem{
+		{
+			RepoID:    "repo-app",
+			Alias:     "app",
+			GitURL:    "https://github.com/org/app.git",
+			MountPath: "/workspace/app",
+			Skipped:   false,
+			Branch:    "main",
+		},
+	}
+	if err := badRes.Validate(); err == nil {
+		t.Fatalf("expected error when multi-repo export targets main directly")
+	}
+}

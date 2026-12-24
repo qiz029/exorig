@@ -243,6 +243,30 @@
           "$ref": "common.schema.json#/$defs/IsoTimestamp"
         }
       }
+    },
+    "BootstrapWorkspaceRequest": {
+      "type": "object",
+      "required": [
+        "workspace_name",
+        "budget_usd_monthly",
+        "max_concurrent_machines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workspace_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "budget_usd_monthly": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "max_concurrent_machines": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
     }
   }
 }

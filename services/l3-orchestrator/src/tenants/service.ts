@@ -46,6 +46,13 @@ export interface RedeemInviteInput {
   tenant_name?: string;
 }
 
+export interface BootstrapWorkspaceInput {
+  workspace_name?: string;
+  name?: string;
+  budget_usd_monthly?: number;
+  max_concurrent_machines?: number;
+}
+
 export interface RedeemInviteResult {
   tenant_id: string;
   tenant: TenantRecord;
@@ -214,6 +221,92 @@ export class TenantService {
 
     await this.store.createInvite(invite);
     return invite;
+  }
+
+  async bootstrapWorkspace(
+    rawClaims: AuthClaims,
+    input: BootstrapWorkspaceInput = {},
+  ): Promise<RedeemInviteResult> {
+    const claims = await this.resolveClaims(rawClaims);
+    if (!this.isBootstrapAdmin(claims)) {
+      throw new AuthError(
+        'Bootstrap admin privileges are required to bootstrap a workspace',
+        403,
+      );
+    }
+    if (claims.tenantId) {
+      throw new InviteError(
+        'Bootstrap admin already belongs to a workspace',
+        409,
+      );
+    }
+
+    const budget = input.budget_usd_monthly ?? this.defaultBudgetUsdMonthly;
+    const maxMachines =
+      input.max_concurrent_machines ?? this.defaultMaxConcurrentMachines;
+    if (!Number.isFinite(budget) || budget <= 0 || budget > 100_000) {
+      throw new InviteError(
+        'budget_usd_monthly must be between 1 and 100000',
+        400,
+      );
+    }
+    if (
+      !Number.isInteger(maxMachines) ||
+      maxMachines < 1 ||
+      maxMachines > 100
+    ) {
+      throw new InviteError(
+        'max_concurrent_machines must be an integer between 1 and 100',
+        400,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const tenantId = generateTenantId();
+    const workspaceName =
+      (input.workspace_name ?? input.name)?.trim() ||
+      (claims.email ? `${claims.email.split('@')[0]}-workspace` : tenantId);
+
+    const tenant: TenantRecord = {
+      tenant_id: tenantId,
+      name: workspaceName,
+      budget_usd_monthly: budget,
+      spent_usd_current_month: 0,
+      max_concurrent_machines: maxMachines,
+      status: 'active',
+      owner_sub: claims.sub,
+      owner_email: claims.email,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    await this.store.putTenant(tenant);
+    await this.store.putUserMembership({
+      sub: claims.sub,
+      tenant_id: tenantId,
+      role: 'admin',
+      email: claims.email,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+
+    const usesIdpAttributeSync =
+      Boolean(this.identityAdmin) &&
+      !(this.identityAdmin instanceof NoopIdentityAdmin);
+    if (usesIdpAttributeSync && this.identityAdmin) {
+      await this.identityAdmin.assignTenantAttributes({
+        username: claims.username ?? claims.sub,
+        tenantId,
+        role: 'admin',
+      });
+    }
+
+    return {
+      tenant_id: tenantId,
+      tenant,
+      role: 'admin',
+      token_refresh_required: usesIdpAttributeSync,
+    };
   }
 
   async redeemInvite(

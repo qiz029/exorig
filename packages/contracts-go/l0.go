@@ -177,3 +177,25 @@ func (e BudgetHardStopEvent) Validate() error {
 	}
 	return validateTimestamp("triggered_at", e.TriggeredAt)
 }
+
+type BootstrapWorkspaceRequest struct {
+	WorkspaceName         string  `json:"workspace_name"`
+	BudgetUSDMonthly      float64 `json:"budget_usd_monthly"`
+	MaxConcurrentMachines int     `json:"max_concurrent_machines"`
+}
+
+func (r BootstrapWorkspaceRequest) Validate() error {
+	if err := validateNonEmpty("workspace_name", r.WorkspaceName); err != nil {
+		return err
+	}
+	if len(r.WorkspaceName) > 128 {
+		return fmt.Errorf("workspace_name exceeds max length 128")
+	}
+	if r.BudgetUSDMonthly <= 0 {
+		return fmt.Errorf("budget_usd_monthly must be > 0")
+	}
+	if r.MaxConcurrentMachines < 1 {
+		return fmt.Errorf("max_concurrent_machines must be >= 1")
+	}
+	return nil
+}

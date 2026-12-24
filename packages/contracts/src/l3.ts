@@ -6,6 +6,7 @@ import {
   SchemaVersionSchema,
   TenantIdSchema,
 } from "./common.js";
+import { ProjectRepoMountSchema } from "./l2.js";
 
 export const AgentAdapterKindSchema = z.enum([
   "claude-code",
@@ -41,6 +42,7 @@ export const WorkerRecordSchema = z
     latest_snapshot_seq: z.number().int().min(0),
     latest_snapshot_uri: S3UriSchema.optional(),
     repo_id: IdentifierSchema.optional(),
+    project_id: IdentifierSchema.optional(),
     branch: z.string().min(1).optional(),
     created_at: IsoTimestampSchema,
     updated_at: IsoTimestampSchema,
@@ -391,3 +393,38 @@ export const AcpCoreMessageSchema = z.discriminatedUnion("method", [
   AcpSessionRequestPermissionRequestSchema,
 ]);
 export type AcpCoreMessage = z.infer<typeof AcpCoreMessageSchema>;
+
+export const MachinePresetSchema = z.enum([
+  "code-cpu",
+  "gpu-render",
+  "desktop-gpu",
+]);
+export type MachinePreset = z.infer<typeof MachinePresetSchema>;
+
+export const DefaultAgentKindSchema = z.enum([
+  "claude-code",
+  "codex",
+  "antigravity",
+]);
+export type DefaultAgentKind = z.infer<typeof DefaultAgentKindSchema>;
+
+export const ProjectSchema = z
+  .object({
+    schema_version: SchemaVersionSchema.optional(),
+    project_id: IdentifierSchema,
+    tenant_id: TenantIdSchema,
+    name: z.string().min(1).max(128),
+    slug: z
+      .string()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "Invalid project slug"),
+    description: z.string().max(1024).optional(),
+    default_machine_preset: MachinePresetSchema,
+    default_agent: DefaultAgentKindSchema,
+    repos: z.array(ProjectRepoMountSchema),
+    created_at: IsoTimestampSchema,
+    updated_at: IsoTimestampSchema,
+  })
+  .strict();
+export type Project = z.infer<typeof ProjectSchema>;

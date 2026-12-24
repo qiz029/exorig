@@ -25,6 +25,12 @@ export interface BeginOidcLoginOptions {
   providerHint?: string;
 }
 
+export function isLocalDevHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
 export function detectAuthProvider(explicit: string | undefined, authority: string, authDomain: string): AuthProvider {
   const normalized = explicit?.trim().toLowerCase();
   if (normalized === 'workos') return 'workos';
@@ -278,6 +284,7 @@ function buildOidcSessionFromTokens(tokens: RawTokenPayload, config: OidcConfig)
       ),
       tenant_id: rawTenantId,
       org_id: orgId,
+      is_admin: roles.includes('admin') || roles.includes('tenant-admin'),
       roles,
     },
   };
@@ -443,6 +450,7 @@ export function createDemoSession(tenantId = 'tenant-alpha', needsOnboarding = f
       email: 'alex.chen@exorig.dev',
       name: 'Alex Chen',
       tenant_id: effectiveTenant,
+      is_admin: true,
       roles: ['admin', 'tenant-admin', 'operator'],
     },
   };

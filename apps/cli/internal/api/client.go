@@ -71,6 +71,7 @@ type StatusResponse struct {
 }
 
 type SpawnWorkerRequest struct {
+	ProjectID      string `json:"project_id,omitempty"`
 	Name           string `json:"name,omitempty"`
 	Agent          string `json:"agent"`
 	OS             string `json:"os"`
@@ -187,6 +188,45 @@ type SetBYOKRequest struct {
 	APIKey string `json:"api_key"`
 }
 
+type ProjectRepoMount struct {
+	RepoID          string `json:"repo_id"`
+	Alias           string `json:"alias"`
+	GitURL          string `json:"git_url"`
+	DefaultBranch   string `json:"default_branch"`
+	MountPath       string `json:"mount_path"`
+	LargeFilePolicy string `json:"large_file_policy"`
+	LastSyncedAt    string `json:"last_synced_at,omitempty"`
+	LastSyncedSHA   string `json:"last_synced_sha,omitempty"`
+}
+
+type Project struct {
+	ProjectID            string             `json:"project_id"`
+	TenantID             string             `json:"tenant_id"`
+	Name                 string             `json:"name"`
+	Slug                 string             `json:"slug"`
+	Description          string             `json:"description,omitempty"`
+	DefaultMachinePreset string             `json:"default_machine_preset"`
+	DefaultAgent         string             `json:"default_agent"`
+	Repos                []ProjectRepoMount `json:"repos"`
+	CreatedAt            string             `json:"created_at,omitempty"`
+	UpdatedAt            string             `json:"updated_at,omitempty"`
+}
+
+type CreateProjectRequest struct {
+	Name                 string `json:"name"`
+	Description          string `json:"description,omitempty"`
+	DefaultMachinePreset string `json:"default_machine_preset"`
+	DefaultAgent         string `json:"default_agent"`
+}
+
+type AddProjectRepoRequest struct {
+	Alias           string `json:"alias"`
+	GitURL          string `json:"git_url"`
+	DefaultBranch   string `json:"default_branch"`
+	MountPath       string `json:"mount_path"`
+	LargeFilePolicy string `json:"large_file_policy"`
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	if c.BaseURL == "" {
 		return fmt.Errorf("API base URL is empty; pass --api-url or set EXORIG_API_URL")
@@ -255,11 +295,29 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 }
 
 func (c *Client) ListWorkers(ctx context.Context) ([]Worker, error) {
-	var workers []Worker
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/workers", nil, &workers); err != nil {
+	return c.ListWorkersByProject(ctx, "")
+}
+
+func (c *Client) ListWorkersByProject(ctx context.Context, projectID string) ([]Worker, error) {
+	path := "/v1/workers"
+	if projectID != "" {
+		path += "?project_id=" + url.QueryEscape(projectID)
+	}
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return nil, err
 	}
-	return workers, nil
+	var workers []Worker
+	if err := json.Unmarshal(raw, &workers); err == nil {
+		return workers, nil
+	}
+	var wrapper struct {
+		Workers []Worker `json:"workers"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return nil, fmt.Errorf("decode workers response: %w", err)
+	}
+	return wrapper.Workers, nil
 }
 
 func (c *Client) StopWorker(ctx context.Context, workerID string) (*Worker, error) {
@@ -290,11 +348,29 @@ func (c *Client) GetDCVTicket(ctx context.Context, workerID string, ttlMinutes i
 }
 
 func (c *Client) ListCheckpoints(ctx context.Context) ([]Checkpoint, error) {
-	var checkpoints []Checkpoint
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/checkpoints", nil, &checkpoints); err != nil {
+	return c.ListCheckpointsByProject(ctx, "")
+}
+
+func (c *Client) ListCheckpointsByProject(ctx context.Context, projectID string) ([]Checkpoint, error) {
+	path := "/v1/checkpoints"
+	if projectID != "" {
+		path += "?project_id=" + url.QueryEscape(projectID)
+	}
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
 		return nil, err
 	}
-	return checkpoints, nil
+	var checkpoints []Checkpoint
+	if err := json.Unmarshal(raw, &checkpoints); err == nil {
+		return checkpoints, nil
+	}
+	var wrapper struct {
+		Checkpoints []Checkpoint `json:"checkpoints"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return nil, fmt.Errorf("decode checkpoints response: %w", err)
+	}
+	return wrapper.Checkpoints, nil
 }
 
 func (c *Client) ExportCheckpoint(ctx context.Context, checkpointID string, req ExportCheckpointRequest) (*ExportCheckpointResult, error) {
@@ -419,4 +495,69 @@ func (c *Client) SetBYOK(ctx context.Context, provider, apiKey string) (*BYOKPro
 func (c *Client) DeleteBYOK(ctx context.Context, provider string) error {
 	path := fmt.Sprintf("/api/v1/tenant/byok/%s", url.PathEscape(provider))
 	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, &raw); err != nil {
+		return nil, err
+	}
+	var projects []Project
+	if err := json.Unmarshal(raw, &projects); err == nil {
+		return projects, nil
+	}
+	var wrapper struct {
+		Projects []Project `json:"projects"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return nil, fmt.Errorf("decode projects list: %w", err)
+	}
+	return wrapper.Projects, nil
+}
+
+func (c *Client) CreateProject(ctx context.Context, req CreateProjectRequest) (*Project, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/projects", req, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Project *Project `json:"project"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Project != nil {
+		return wrapper.Project, nil
+	}
+	var project Project
+	if err := json.Unmarshal(raw, &project); err != nil {
+		return nil, fmt.Errorf("decode created project: %w", err)
+	}
+	return &project, nil
+}
+
+func (c *Client) AddProjectRepo(ctx context.Context, projectID string, req AddProjectRepoRequest) (*ProjectRepoMount, error) {
+	var raw json.RawMessage
+	path := fmt.Sprintf("/api/v1/projects/%s/repos", url.PathEscape(projectID))
+	if err := c.doJSON(ctx, http.MethodPost, path, req, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Repo    *ProjectRepoMount `json:"repo"`
+		Project *Project          `json:"project"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil {
+		if wrapper.Repo != nil {
+			return wrapper.Repo, nil
+		}
+		if wrapper.Project != nil {
+			for i := range wrapper.Project.Repos {
+				if wrapper.Project.Repos[i].Alias == req.Alias {
+					return &wrapper.Project.Repos[i], nil
+				}
+			}
+		}
+	}
+	var repo ProjectRepoMount
+	if err := json.Unmarshal(raw, &repo); err != nil {
+		return nil, fmt.Errorf("decode attached repo: %w", err)
+	}
+	return &repo, nil
 }

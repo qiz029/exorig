@@ -18,6 +18,7 @@ import {
   AcpSessionRequestPermissionRequestSchema,
   AcpSessionRequestPermissionResultSchema,
   AcpSessionUpdateNotificationSchema,
+  BootstrapWorkspaceRequestSchema,
   BudgetHardStopEventSchema,
   BudgetPolicySchema,
   CONTRACT_SCHEMA_VERSION,
@@ -32,6 +33,10 @@ import {
   LeaseLockSchema,
   MachineRecordSchema,
   MachineSpecSchema,
+  MultiRepoExportRequestSchema,
+  MultiRepoExportResultSchema,
+  ProjectRepoMountSchema,
+  ProjectSchema,
   RealtimeUsageSchema,
   SemanticCheckpointSchema,
   TenantContextSchema,
@@ -467,5 +472,131 @@ describe("L3 Agent Runtime & ACP JSON-RPC 2.0 contracts", () => {
       result: initRes,
     });
     assertMatchesJsonSchema("https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/JsonRpcResponse", rpcResp);
+  });
+});
+
+describe("Wave 7 Projects, Multi-Repo Mounts & Bootstrap Workspace contracts", () => {
+  it("validates BootstrapWorkspaceRequest, ProjectRepoMount, Project, and MultiRepoExportRequest/Result", () => {
+    const bootstrapReq = BootstrapWorkspaceRequestSchema.parse({
+      workspace_name: "Core Engineering",
+      budget_usd_monthly: 250,
+      max_concurrent_machines: 4,
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l0-substrate.schema.json#/$defs/BootstrapWorkspaceRequest",
+      bootstrapReq
+    );
+
+    const mountApp = ProjectRepoMountSchema.parse({
+      repo_id: "repo-app",
+      alias: "app",
+      git_url: "https://github.com/org/app.git",
+      default_branch: "main",
+      mount_path: "/workspace/app",
+      large_file_policy: "inline",
+      last_synced_at: "2026-12-23T18:00:00Z",
+      last_synced_sha: "abc1234",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/ProjectRepoMount",
+      mountApp
+    );
+
+    const mountAssets = ProjectRepoMountSchema.parse({
+      repo_id: "repo-assets",
+      alias: "assets",
+      git_url: "https://github.com/org/assets.git",
+      default_branch: "main",
+      mount_path: "assets",
+      large_file_policy: "manifest-pointer",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/ProjectRepoMount",
+      mountAssets
+    );
+
+    assert.throws(() => {
+      ProjectRepoMountSchema.parse({
+        ...mountApp,
+        mount_path: "../escape",
+      });
+    }, /path traversal/);
+
+    const project = ProjectSchema.parse({
+      project_id: "proj-001",
+      tenant_id: "tenant-alpha",
+      name: "Core Platform",
+      slug: "core-platform",
+      description: "Multi-repository workstation project",
+      default_machine_preset: "desktop-gpu",
+      default_agent: "claude-code",
+      repos: [mountApp, mountAssets],
+      created_at: "2026-12-23T18:00:00Z",
+      updated_at: "2026-12-23T18:05:00Z",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/Project",
+      project
+    );
+
+    const multiExportReq = MultiRepoExportRequestSchema.parse({
+      schema_version: CONTRACT_SCHEMA_VERSION,
+      tenant_id: "tenant-alpha",
+      project_id: "proj-001",
+      checkpoint_id: "cp-20261223-02",
+      repos: [mountApp, mountAssets],
+      create_pull_request: true,
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/MultiRepoExportRequest",
+      multiExportReq
+    );
+
+    const multiExportRes = MultiRepoExportResultSchema.parse({
+      schema_version: CONTRACT_SCHEMA_VERSION,
+      export_id: "exp-multi-001",
+      project_id: "proj-001",
+      checkpoint_id: "cp-20261223-02",
+      exports: [
+        {
+          repo_id: "repo-app",
+          alias: "app",
+          git_url: "https://github.com/org/app.git",
+          mount_path: "/workspace/app",
+          skipped: false,
+          branch: "exorig/cp-20261223-02",
+          commit_sha: "deadbeef",
+          large_file_policy: "inline",
+          changed_files: ["src/index.ts"],
+          pr_title: "Checkpoint cp-20261223-02 (app)",
+          pr_body: "Companion export for project proj-001",
+        },
+        {
+          repo_id: "repo-assets",
+          alias: "assets",
+          git_url: "https://github.com/org/assets.git",
+          mount_path: "assets",
+          skipped: true,
+          reason: "No changes detected in mounted subtree",
+        },
+      ],
+      completed_at: "2026-12-23T18:10:00Z",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/MultiRepoExportResult",
+      multiExportRes
+    );
+
+    assert.throws(() => {
+      MultiRepoExportResultSchema.parse({
+        ...multiExportRes,
+        exports: [
+          {
+            ...multiExportRes.exports[0],
+            branch: "main",
+          },
+        ],
+      });
+    }, /exorig\/cp-/);
   });
 });

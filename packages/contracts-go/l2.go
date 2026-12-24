@@ -307,3 +307,150 @@ type GitBridgeExportResult struct {
 	PullRequestURL  string          `json:"pull_request_url,omitempty"`
 	CompletedAt     time.Time       `json:"completed_at"`
 }
+
+type ProjectRepoMount struct {
+	RepoID          string          `json:"repo_id"`
+	Alias           string          `json:"alias"`
+	GitURL          string          `json:"git_url"`
+	DefaultBranch   string          `json:"default_branch"`
+	MountPath       string          `json:"mount_path"`
+	LargeFilePolicy LargeFilePolicy `json:"large_file_policy"`
+	LastSyncedAt    *time.Time      `json:"last_synced_at,omitempty"`
+	LastSyncedSHA   string          `json:"last_synced_sha,omitempty"`
+}
+
+func (m ProjectRepoMount) Validate() error {
+	if err := validateIdentifier("repo_id", m.RepoID); err != nil {
+		return err
+	}
+	if !repoAliasRegexp.MatchString(m.Alias) {
+		return fmt.Errorf("invalid alias %q", m.Alias)
+	}
+	if err := validateNonEmpty("git_url", m.GitURL); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("default_branch", m.DefaultBranch); err != nil {
+		return err
+	}
+	if err := validateMountPath("mount_path", m.MountPath); err != nil {
+		return err
+	}
+	switch m.LargeFilePolicy {
+	case LargeFilePolicyInline, LargeFilePolicyGitLFS, LargeFilePolicyManifestPointer:
+	default:
+		return fmt.Errorf("invalid large_file_policy %q", m.LargeFilePolicy)
+	}
+	if m.LastSyncedSHA != "" && (len(m.LastSyncedSHA) < 7 || len(m.LastSyncedSHA) > 64) {
+		return fmt.Errorf("invalid last_synced_sha %q", m.LastSyncedSHA)
+	}
+	return nil
+}
+
+type MultiRepoExportItem struct {
+	RepoID          string          `json:"repo_id"`
+	Alias           string          `json:"alias"`
+	GitURL          string          `json:"git_url"`
+	MountPath       string          `json:"mount_path"`
+	Skipped         bool            `json:"skipped"`
+	Reason          string          `json:"reason,omitempty"`
+	Branch          string          `json:"branch,omitempty"`
+	CommitSHA       string          `json:"commit_sha,omitempty"`
+	LargeFilePolicy LargeFilePolicy `json:"large_file_policy,omitempty"`
+	ChangedFiles    []string        `json:"changed_files,omitempty"`
+	PRTitle         string          `json:"pr_title,omitempty"`
+	PRBody          string          `json:"pr_body,omitempty"`
+	PullRequestURL  string          `json:"pull_request_url,omitempty"`
+}
+
+func (item MultiRepoExportItem) Validate() error {
+	if err := validateIdentifier("repo_id", item.RepoID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("alias", item.Alias); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("git_url", item.GitURL); err != nil {
+		return err
+	}
+	if err := validateMountPath("mount_path", item.MountPath); err != nil {
+		return err
+	}
+	if item.Branch != "" && !exportBranchRegexp.MatchString(item.Branch) {
+		return fmt.Errorf("invalid branch %q: must use dedicated exorig/cp-* prefix", item.Branch)
+	}
+	if item.LargeFilePolicy != "" {
+		switch item.LargeFilePolicy {
+		case LargeFilePolicyInline, LargeFilePolicyGitLFS, LargeFilePolicyManifestPointer:
+		default:
+			return fmt.Errorf("invalid large_file_policy %q", item.LargeFilePolicy)
+		}
+	}
+	return nil
+}
+
+type MultiRepoExportRequest struct {
+	SchemaVersion     string             `json:"schema_version,omitempty"`
+	TenantID          string             `json:"tenant_id"`
+	ProjectID         string             `json:"project_id"`
+	CheckpointID      string             `json:"checkpoint_id"`
+	Repos             []ProjectRepoMount `json:"repos"`
+	CreatePullRequest bool               `json:"create_pull_request,omitempty"`
+}
+
+func (r MultiRepoExportRequest) Validate() error {
+	if r.SchemaVersion != "" {
+		if err := validateSchemaVersion(r.SchemaVersion); err != nil {
+			return err
+		}
+	}
+	if err := validateTenantID(r.TenantID); err != nil {
+		return err
+	}
+	if err := validateIdentifier("project_id", r.ProjectID); err != nil {
+		return err
+	}
+	if err := validateIdentifier("checkpoint_id", r.CheckpointID); err != nil {
+		return err
+	}
+	if len(r.Repos) == 0 {
+		return fmt.Errorf("repos must not be empty")
+	}
+	for i, m := range r.Repos {
+		if err := m.Validate(); err != nil {
+			return fmt.Errorf("repos[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+type MultiRepoExportResult struct {
+	SchemaVersion string                `json:"schema_version,omitempty"`
+	ExportID      string                `json:"export_id"`
+	ProjectID     string                `json:"project_id"`
+	CheckpointID  string                `json:"checkpoint_id"`
+	Exports       []MultiRepoExportItem `json:"exports"`
+	CompletedAt   time.Time             `json:"completed_at"`
+}
+
+func (r MultiRepoExportResult) Validate() error {
+	if r.SchemaVersion != "" {
+		if err := validateSchemaVersion(r.SchemaVersion); err != nil {
+			return err
+		}
+	}
+	if err := validateIdentifier("export_id", r.ExportID); err != nil {
+		return err
+	}
+	if err := validateIdentifier("project_id", r.ProjectID); err != nil {
+		return err
+	}
+	if err := validateIdentifier("checkpoint_id", r.CheckpointID); err != nil {
+		return err
+	}
+	for i, item := range r.Exports {
+		if err := item.Validate(); err != nil {
+			return fmt.Errorf("exports[%d]: %w", i, err)
+		}
+	}
+	return validateTimestamp("completed_at", r.CompletedAt)
+}

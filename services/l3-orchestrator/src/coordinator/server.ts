@@ -4,7 +4,16 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { AcpPermissionOutcome } from '../acp/index.js';
 import { BudgetExceededError } from '../machines/index.js';
 import {
+  ProjectError,
+  type AddProjectRepoInput,
+  type CreateProjectInput,
+  type ProjectService,
+  type UpdateProjectInput,
+  type UpdateProjectRepoInput,
+} from '../projects/index.js';
+import {
   InviteError,
+  type BootstrapWorkspaceInput,
   type CreateInviteInput,
   type RedeemInviteInput,
   type TenantService,
@@ -12,6 +21,7 @@ import {
 } from '../tenants/index.js';
 import type {
   AgentProfileId,
+  ComputeClass,
   DisplayStreamOptions,
   MachineSpec,
 } from '../types.js';
@@ -33,6 +43,8 @@ export interface ControlPlaneServerConfig {
   coordinator: CoordinatorEngine;
   jwtVerifier: JwtVerifier;
   tenantService?: TenantService;
+  projectService?: ProjectService;
+  l2GatewayUrl?: string;
   corsAllowedOrigins?: string[];
 }
 
@@ -40,6 +52,20 @@ interface WsClientRecord {
   ws: WebSocket;
   tenantId: string;
   sub: string;
+}
+
+const ESTIMATED_HOURLY_USD: Record<ComputeClass, number> = {
+  'cpu-small': 0.09,
+  'cpu-large': 0.36,
+  'gpu-l4': 0.81,
+  'gpu-a10g': 1.01,
+};
+
+function estimateWorkerHourlyUsd(spec: MachineSpec): number {
+  const base = ESTIMATED_HOURLY_USD[spec.compute] ?? 0.18;
+  const compute = spec.pricing === 'spot' ? base * 0.4 : base;
+  const osSurcharge = spec.os === 'windows' ? 0.184 : 0;
+  return Number((compute + osSurcharge).toFixed(4));
 }
 
 async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
@@ -71,6 +97,8 @@ export class ControlPlaneServer {
   private readonly coordinator: CoordinatorEngine;
   private readonly jwtVerifier: JwtVerifier;
   private readonly tenantService?: TenantService;
+  private readonly projectService?: ProjectService;
+  private readonly l2GatewayUrl?: string;
   private readonly corsAllowedOrigins: ReadonlySet<string>;
   private readonly httpServer: http.Server;
   private readonly wss: WebSocketServer;
@@ -80,6 +108,8 @@ export class ControlPlaneServer {
     this.coordinator = config.coordinator;
     this.jwtVerifier = config.jwtVerifier;
     this.tenantService = config.tenantService;
+    this.projectService = config.projectService;
+    this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.corsAllowedOrigins = new Set(
       config.corsAllowedOrigins ?? [
         'https://app.exorig.dev',
@@ -266,6 +296,14 @@ export class ControlPlaneServer {
         return;
       }
 
+      if (method === 'POST' && path === '/api/v1/tenant/bootstrap') {
+        const svc = this.requireTenantService();
+        const body = await readJsonBody<BootstrapWorkspaceInput>(req);
+        const result = await svc.bootstrapWorkspace(claims, body);
+        sendJson(res, 201, result, cors);
+        return;
+      }
+
       if (method === 'POST' && path === '/api/v1/invites/redeem') {
         const svc = this.requireTenantService();
         const body = await readJsonBody<RedeemInviteInput>(req);
@@ -282,7 +320,7 @@ export class ControlPlaneServer {
         return;
       }
 
-      // --- All routes below strictly require tenant_id from verified JWT ---
+      // --- All routes below strictly require tenant_id from verified JWT / membership ---
       const tenantId = requireTenantId(claims);
 
       // Tenant Settings & BYOK Vault routes
@@ -328,14 +366,140 @@ export class ControlPlaneServer {
         }
       }
 
+      // --- Clean Real Workspace State Endpoints (never 404 on fresh workspaces) ---
+      if (method === 'GET' && path === '/api/v1/budget') {
+        const budget = await this.computeTenantBudget(claims, tenantId);
+        sendJson(res, 200, budget, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/approvals') {
+        const projectFilter =
+          url.searchParams.get('project_id') ??
+          url.searchParams.get('projectId') ??
+          undefined;
+        const approvals = this.coordinator.listPendingApprovals(
+          tenantId,
+          projectFilter,
+        );
+        sendJson(res, 200, { tenant_id: tenantId, approvals }, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/checkpoints') {
+        const checkpoints = await this.fetchL2Collection(
+          '/v1/checkpoints',
+          tenantId,
+          req.headers.authorization,
+          'checkpoints',
+        );
+        sendJson(res, 200, { tenant_id: tenantId, checkpoints }, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/leases') {
+        const leases = await this.fetchL2Collection(
+          '/v1/leases',
+          tenantId,
+          req.headers.authorization,
+          'leases',
+        );
+        sendJson(res, 200, { tenant_id: tenantId, leases }, cors);
+        return;
+      }
+
+      // --- Projects & Multi-Repo Mounts routes (strictly tenant-scoped) ---
+      if (method === 'GET' && path === '/api/v1/projects') {
+        const svc = this.requireProjectService();
+        const projects = await svc.listProjects(tenantId);
+        sendJson(res, 200, { tenant_id: tenantId, projects }, cors);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/v1/projects') {
+        const svc = this.requireProjectService();
+        const body = await readJsonBody<CreateProjectInput>(req);
+        const project = await svc.createProject(tenantId, body);
+        sendJson(res, 201, { project }, cors);
+        return;
+      }
+
+      const projectMatch = path.match(/^\/api\/v1\/projects\/([^/]+)(\/.*)?$/);
+      if (projectMatch) {
+        const svc = this.requireProjectService();
+        const projectId = decodeURIComponent(projectMatch[1]);
+        const subPath = projectMatch[2] ?? '';
+
+        if (method === 'GET' && subPath === '') {
+          const project = await svc.getProject(tenantId, projectId);
+          sendJson(res, 200, { project }, cors);
+          return;
+        }
+        if (method === 'PATCH' && subPath === '') {
+          const body = await readJsonBody<UpdateProjectInput>(req);
+          const project = await svc.updateProject(tenantId, projectId, body);
+          sendJson(res, 200, { project }, cors);
+          return;
+        }
+        if (method === 'DELETE' && subPath === '') {
+          await svc.deleteProject(tenantId, projectId);
+          sendJson(res, 200, { deleted: true, project_id: projectId }, cors);
+          return;
+        }
+        if (method === 'POST' && subPath === '/repos') {
+          const body = await readJsonBody<AddProjectRepoInput>(req);
+          const resData = await svc.addRepo(tenantId, projectId, body);
+          sendJson(res, 201, resData, cors);
+          return;
+        }
+        if (method === 'POST' && subPath === '/repos/sync') {
+          const authHeader =
+            typeof req.headers.authorization === 'string'
+              ? req.headers.authorization
+              : undefined;
+          const syncRes = await svc.syncRepos(tenantId, projectId, authHeader);
+          sendJson(res, 200, syncRes, cors);
+          return;
+        }
+        const repoMatch = subPath.match(/^\/repos\/([^/]+)$/);
+        if (repoMatch) {
+          const repoId = decodeURIComponent(repoMatch[1]);
+          if (method === 'PATCH') {
+            const body = await readJsonBody<UpdateProjectRepoInput>(req);
+            const resData = await svc.updateRepo(
+              tenantId,
+              projectId,
+              repoId,
+              body,
+            );
+            sendJson(res, 200, resData, cors);
+            return;
+          }
+          if (method === 'DELETE') {
+            const project = await svc.removeRepo(tenantId, projectId, repoId);
+            sendJson(
+              res,
+              200,
+              { deleted: true, repo_id: repoId, project },
+              cors,
+            );
+            return;
+          }
+        }
+      }
+
       // --- Worker & Coordinator routes (strictly tenant-scoped) ---
       if (method === 'GET' && path === '/api/v1/workers') {
+        const projectFilter =
+          url.searchParams.get('project_id') ??
+          url.searchParams.get('projectId') ??
+          undefined;
         sendJson(
           res,
           200,
           {
             tenantId,
-            workers: this.coordinator.listWorkers(tenantId),
+            workers: this.coordinator.listWorkers(tenantId, projectFilter),
           },
           cors,
         );
@@ -345,6 +509,8 @@ export class ControlPlaneServer {
       if (method === 'POST' && path === '/api/v1/workers') {
         const body = await readJsonBody<{
           workerId?: string;
+          projectId?: string;
+          project_id?: string;
           agentProfile: AgentProfileId;
           machineSpec: MachineSpec;
           objective: string;
@@ -353,6 +519,7 @@ export class ControlPlaneServer {
         const worker = await this.coordinator.createWorker({
           workerId: body.workerId,
           tenantId,
+          projectId: body.project_id ?? body.projectId,
           agentProfile: body.agentProfile,
           machineSpec: body.machineSpec,
           objective: body.objective ?? '',
@@ -459,7 +626,7 @@ export class ControlPlaneServer {
         sendJson(res, err.statusCode, { error: err.message }, cors);
         return;
       }
-      if (err instanceof InviteError) {
+      if (err instanceof InviteError || err instanceof ProjectError) {
         sendJson(res, err.statusCode, { error: err.message }, cors);
         return;
       }
@@ -473,10 +640,124 @@ export class ControlPlaneServer {
     }
   }
 
+  private async computeTenantBudget(
+    claims: AuthClaims,
+    tenantId: string,
+  ): Promise<Record<string, unknown>> {
+    let budgetUsdMonthly = 150;
+    let spentUsd = 0;
+    let maxConcurrentMachines = 4;
+
+    if (this.tenantService) {
+      try {
+        const tenant = await this.tenantService.getTenant(claims);
+        budgetUsdMonthly = tenant.budget_usd_monthly;
+        spentUsd = tenant.spent_usd_current_month ?? 0;
+        maxConcurrentMachines = tenant.max_concurrent_machines;
+      } catch {
+        // Fresh/unseeded tenant fallback
+      }
+    }
+
+    const activeWorkers = this.coordinator
+      .listWorkers(tenantId)
+      .filter(
+        (w) =>
+          w.state === 'provisioning' ||
+          w.state === 'restoring' ||
+          w.state === 'running' ||
+          w.state === 'snapshotting',
+      );
+
+    let hourlyBurnRateUsd = 0;
+    const byCompute: Record<string, { count: number; hourly_usd: number }> = {};
+    for (const w of activeWorkers) {
+      const rate = estimateWorkerHourlyUsd(w.machineSpec);
+      hourlyBurnRateUsd += rate;
+      const tier = w.machineSpec.compute;
+      const existing = byCompute[tier] ?? { count: 0, hourly_usd: 0 };
+      existing.count += 1;
+      existing.hourly_usd = Number((existing.hourly_usd + rate).toFixed(4));
+      byCompute[tier] = existing;
+    }
+
+    hourlyBurnRateUsd = Number(hourlyBurnRateUsd.toFixed(4));
+    const quotaRemainingUsd = Math.max(
+      0,
+      Number((budgetUsdMonthly - spentUsd).toFixed(4)),
+    );
+    const ratio = budgetUsdMonthly > 0 ? spentUsd / budgetUsdMonthly : 0;
+
+    return {
+      tenant_id: tenantId,
+      budget_usd_monthly: budgetUsdMonthly,
+      spent_usd: spentUsd,
+      spent_usd_current_month: spentUsd,
+      quota_remaining_usd: quotaRemainingUsd,
+      running_machines: activeWorkers.length,
+      max_concurrent_machines: maxConcurrentMachines,
+      hourly_burn_rate_usd: hourlyBurnRateUsd,
+      utilization_ratio: Number(ratio.toFixed(4)),
+      warning_80_triggered: ratio >= 0.8 && ratio < 1.0,
+      hard_stop_triggered: ratio >= 1.0,
+      compute_breakdown: byCompute,
+    };
+  }
+
+  private async fetchL2Collection(
+    l2Path: string,
+    tenantId: string,
+    authHeader: string | string[] | undefined,
+    fieldName: string,
+  ): Promise<unknown[]> {
+    if (!this.l2GatewayUrl) {
+      return [];
+    }
+    try {
+      const res = await fetch(`${this.l2GatewayUrl}${l2Path}`, {
+        method: 'GET',
+        headers: {
+          'X-Tenant-Id': tenantId,
+          ...(typeof authHeader === 'string'
+            ? { Authorization: authHeader }
+            : {}),
+        },
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as unknown;
+      if (Array.isArray(data)) return data;
+      if (data && typeof data === 'object') {
+        const record = data as Record<string, unknown>;
+        if (Array.isArray(record[fieldName])) {
+          return record[fieldName] as unknown[];
+        }
+        if (Array.isArray(record.items)) {
+          return record.items as unknown[];
+        }
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+
   private requireTenantService(): TenantService {
     if (!this.tenantService) {
-      throw new InviteError('Tenant service is not configured on this server', 503);
+      throw new InviteError(
+        'Tenant service is not configured on this server',
+        503,
+      );
     }
     return this.tenantService;
+  }
+
+  private requireProjectService(): ProjectService {
+    if (!this.projectService) {
+      throw new ProjectError(
+        'Project service is not configured on this server',
+        503,
+      );
+    }
+    return this.projectService;
   }
 }

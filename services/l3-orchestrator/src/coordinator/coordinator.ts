@@ -33,6 +33,7 @@ import { assertTransition, type StateTransitionEvent } from './state-machine.js'
 export interface CreateWorkerInput {
   workerId?: string;
   tenantId: string;
+  projectId?: string;
   agentProfile: AgentProfileId;
   machineSpec: MachineSpec;
   objective: string;
@@ -143,11 +144,23 @@ export class CoordinatorEngine extends EventEmitter {
       ((url, authToken) => new AcpClient({ url, authToken }));
   }
 
-  listWorkers(tenantId: string): WorkerRecord[] {
+  listWorkers(tenantId: string, projectId?: string): WorkerRecord[] {
     const result: WorkerRecord[] = [];
     for (const rt of this.workers.values()) {
-      if (rt.record.tenantId === tenantId) {
-        result.push(structuredClone(rt.record));
+      if (rt.record.tenantId !== tenantId) continue;
+      if (projectId && rt.record.projectId !== projectId) continue;
+      result.push(structuredClone(rt.record));
+    }
+    return result;
+  }
+
+  listPendingApprovals(tenantId: string, projectId?: string): PendingApproval[] {
+    const result: PendingApproval[] = [];
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== tenantId) continue;
+      if (projectId && rt.record.projectId !== projectId) continue;
+      for (const approval of rt.record.pendingApprovals) {
+        result.push(structuredClone(approval));
       }
     }
     return result;
@@ -181,6 +194,9 @@ export class CoordinatorEngine extends EventEmitter {
     const record: WorkerRecord = {
       workerId,
       tenantId: input.tenantId,
+      ...(input.projectId
+        ? { projectId: input.projectId, project_id: input.projectId }
+        : {}),
       agentProfile: input.agentProfile,
       machineSpec: { ...input.machineSpec },
       state: 'idle',

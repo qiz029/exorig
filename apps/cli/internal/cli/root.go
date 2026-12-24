@@ -30,6 +30,7 @@ var (
 	validPolicies      = []string{"inline", "git-lfs", "manifest-pointer"}
 	validBYOKProviders = []string{"anthropic", "openai", "google"}
 	validAuthProviders = []string{config.AuthProviderWorkOS, config.AuthProviderCognito}
+	validPresets       = []string{"code-cpu", "gpu-render", "desktop-gpu"}
 )
 
 // Dependencies allows injecting IO, env lookup, HTTP client, session path, and browser launcher in tests.
@@ -88,6 +89,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		return runStatus(ctx, args[1:], deps)
 	case "tenant":
 		return runTenant(ctx, args[1:], deps)
+	case "project":
+		return runProject(ctx, args[1:], deps)
 	case "byok":
 		return runBYOK(ctx, args[1:], deps)
 	case "worker":
@@ -115,6 +118,9 @@ Commands:
   tenant status                        Show tenant profile, monthly budget limit, and concurrency cap
   tenant invite create [flags]         Generate a single-use invite code for a new tenant (admin)
   tenant redeem <code>                 Redeem an invite code to provision/join a tenant
+  project list                         List projects and mounted repositories in your workspace
+  project create <name> [flags]        Create a new project (--preset code-cpu|gpu-render|desktop-gpu)
+  project repo add <project-id> [...]  Attach an external Git repository to a project
   byok list                            List configured BYOK LLM providers (masked last4 only)
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
@@ -559,6 +565,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	fs := flag.NewFlagSet("worker spawn", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 
+	projectID := fs.String("project", "", "Optional project ID to associate this worker with")
 	agent := fs.String("agent", "claude-code", "Agent adapter: claude-code|codex|antigravity")
 	osName := fs.String("os", "linux", "Machine OS: windows|linux")
 	compute := fs.String("compute", "cpu-small", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
@@ -597,6 +604,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	}
 
 	worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
+		ProjectID:      strings.TrimSpace(*projectID),
 		Name:           *name,
 		Agent:          *agent,
 		OS:             *osName,
@@ -624,6 +632,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 func runWorkerList(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("worker list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
+	projectID := fs.String("project", "", "Optional project ID filter")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -633,7 +642,7 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 	if err != nil {
 		return err
 	}
-	workers, err := client.ListWorkers(ctx)
+	workers, err := client.ListWorkersByProject(ctx, strings.TrimSpace(*projectID))
 	if err != nil {
 		return err
 	}
@@ -763,6 +772,7 @@ func runCheckpoint(ctx context.Context, args []string, deps Dependencies) error 
 func runCheckpointList(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("checkpoint list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
+	projectID := fs.String("project", "", "Optional project ID filter")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -772,7 +782,7 @@ func runCheckpointList(ctx context.Context, args []string, deps Dependencies) er
 	if err != nil {
 		return err
 	}
-	cps, err := client.ListCheckpoints(ctx)
+	cps, err := client.ListCheckpointsByProject(ctx, strings.TrimSpace(*projectID))
 	if err != nil {
 		return err
 	}
@@ -786,6 +796,145 @@ func runCheckpointList(ctx context.Context, args []string, deps Dependencies) er
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", cp.CheckpointID, cp.LoreRevision, cp.TestStatus, cp.Agent, cp.Intent)
 	}
 	return tw.Flush()
+}
+
+func runProject(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("project requires a subcommand: list | create | repo")
+	}
+	switch args[0] {
+	case "list":
+		return runProjectList(ctx, args[1:], deps)
+	case "create":
+		return runProjectCreate(ctx, args[1:], deps)
+	case "repo":
+		if len(args) < 2 || args[1] != "add" {
+			return errors.New("usage: exorig project repo add <project-id> --alias <alias> --url <git-url> --mount <path> [--branch main] [--policy inline|git-lfs|manifest-pointer]")
+		}
+		return runProjectRepoAdd(ctx, args[2:], deps)
+	default:
+		return fmt.Errorf("unknown project subcommand %q (expected list, create, or repo)", args[0])
+	}
+}
+
+func runProjectList(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("project list", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	projects, err := client.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, projects)
+	}
+
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tNAME\tPRESET\tAGENT\tREPOS")
+	for _, p := range projects {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", p.ProjectID, p.Name, p.DefaultMachinePreset, p.DefaultAgent, len(p.Repos))
+	}
+	return tw.Flush()
+}
+
+func runProjectCreate(ctx context.Context, args []string, deps Dependencies) error {
+	name, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("project create", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	preset := fs.String("preset", "code-cpu", "Default machine preset: code-cpu|gpu-render|desktop-gpu")
+	agent := fs.String("agent", "claude-code", "Default coding agent: claude-code|codex|antigravity")
+	desc := fs.String("description", "", "Optional project description")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if name == "" && fs.NArg() > 0 {
+		name = fs.Arg(0)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("usage: exorig project create <name> [--preset code-cpu|gpu-render|desktop-gpu]")
+	}
+	if err := validateEnum("--preset", *preset, validPresets); err != nil {
+		return err
+	}
+	if err := validateEnum("--agent", *agent, validAgents); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	project, err := client.CreateProject(ctx, api.CreateProjectRequest{
+		Name:                 name,
+		Description:          strings.TrimSpace(*desc),
+		DefaultMachinePreset: *preset,
+		DefaultAgent:         *agent,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, project)
+	}
+	fmt.Fprintf(deps.Out, "Created project %s (%s) preset=%s agent=%s\n",
+		project.ProjectID, project.Name, project.DefaultMachinePreset, project.DefaultAgent)
+	return nil
+}
+
+func runProjectRepoAdd(ctx context.Context, args []string, deps Dependencies) error {
+	projectID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("project repo add", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	alias := fs.String("alias", "", "Short alias for the repository (required)")
+	gitURL := fs.String("url", "", "External Git repository URL (required)")
+	mountPath := fs.String("mount", "", "Workspace relative mount path (required)")
+	branch := fs.String("branch", "main", "Default Git branch")
+	policy := fs.String("policy", "inline", "Large file policy: inline|git-lfs|manifest-pointer")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if projectID == "" && fs.NArg() > 0 {
+		projectID = fs.Arg(0)
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" || strings.TrimSpace(*alias) == "" || strings.TrimSpace(*gitURL) == "" || strings.TrimSpace(*mountPath) == "" {
+		return errors.New("usage: exorig project repo add <project-id> --alias <alias> --url <git-url> --mount <path> [--branch main] [--policy inline|git-lfs|manifest-pointer]")
+	}
+	if err := validateEnum("--policy", *policy, validPolicies); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	repo, err := client.AddProjectRepo(ctx, projectID, api.AddProjectRepoRequest{
+		Alias:           strings.TrimSpace(*alias),
+		GitURL:          strings.TrimSpace(*gitURL),
+		DefaultBranch:   strings.TrimSpace(*branch),
+		MountPath:       strings.TrimLeft(strings.TrimSpace(*mountPath), "/"),
+		LargeFilePolicy: *policy,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, repo)
+	}
+	fmt.Fprintf(deps.Out, "Attached repo %s (%s) to project %s at /workspace/%s (branch=%s, policy=%s)\n",
+		repo.Alias, repo.GitURL, projectID, repo.MountPath, repo.DefaultBranch, repo.LargeFilePolicy)
+	return nil
 }
 
 func runCheckpointExport(ctx context.Context, args []string, deps Dependencies) error {

@@ -78,6 +78,9 @@
         "repo_id": {
           "$ref": "common.schema.json#/$defs/Identifier"
         },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
         "branch": {
           "type": "string",
           "minLength": 1
@@ -586,6 +589,73 @@
         "id": { "$ref": "#/$defs/JsonRpcId" },
         "result": {},
         "error": { "$ref": "#/$defs/JsonRpcError" }
+      }
+    },
+    "MachinePreset": {
+      "type": "string",
+      "enum": ["code-cpu", "gpu-render", "desktop-gpu"]
+    },
+    "DefaultAgentKind": {
+      "type": "string",
+      "enum": ["claude-code", "codex", "antigravity"]
+    },
+    "Project": {
+      "type": "object",
+      "required": [
+        "project_id",
+        "tenant_id",
+        "name",
+        "slug",
+        "default_machine_preset",
+        "default_agent",
+        "repos",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/SchemaVersion"
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "default_machine_preset": {
+          "$ref": "#/$defs/MachinePreset"
+        },
+        "default_agent": {
+          "$ref": "#/$defs/DefaultAgentKind"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "l2-vcs.schema.json#/$defs/ProjectRepoMount"
+          }
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
       }
     }
   }

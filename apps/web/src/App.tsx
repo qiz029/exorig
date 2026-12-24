@@ -1,51 +1,57 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
+  ArrowRight,
   Boxes,
+  CheckCircle2,
+  Circle,
   DollarSign,
-  KeyRound,
+  FolderGit2,
   Layers,
   LogOut,
   OctagonAlert,
-  Server,
-  ShieldQuestion,
+  Plus,
   Sliders,
-  Terminal,
+  Sparkles,
   ToggleLeft,
   ToggleRight,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
-import { getApiBearerToken } from './auth/oidc';
 import { CliAuthPage } from './auth/CliAuthPage';
+import { getApiBearerToken } from './auth/oidc';
 import { ExoRigApiClient } from './api/client';
-import { createInitialDemoDataset } from './api/demoData';
+import { createEmptyLiveDataset, createInitialDemoDataset } from './api/demoData';
 import { AcpStreamPanel } from './components/AcpStreamPanel';
-import { ApprovalQueuePanel } from './components/ApprovalQueuePanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
+import { NewProjectModal } from './components/NewProjectModal';
+import { ReposPanel } from './components/ReposPanel';
 import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
 import type {
-  AcpStreamEvent,
+  ActivityEvent,
+  AddRepoInput,
   AgentType,
   ApprovalRequest,
   ByokProvider,
   ByokProviderStatus,
+  CreateProjectInput,
   DisplayStreamTicket,
+  FileLock,
   LargeFilePolicy,
-  LeaseLock,
+  Project,
+  ProjectRepoMount,
   SemanticCheckpoint,
   SpawnWorkerInput,
-  TenantBudgetUsage,
   TenantInvite,
   TenantProfile,
   WorkerRecord,
+  WorkspaceBudgetUsage,
 } from './types/exorig';
 
-type ConsoleTab = 'overview' | 'acp' | 'workers' | 'approvals' | 'checkpoints' | 'budget' | 'settings';
+type ConsoleTab = 'studio' | 'checkpoints' | 'repos' | 'settings';
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
@@ -55,6 +61,7 @@ const ConsoleShell: React.FC = () => {
   const {
     session,
     config,
+    isLocalHost,
     loading,
     authError,
     toggleAuthMode,
@@ -64,36 +71,48 @@ const ConsoleShell: React.FC = () => {
   } = useAuth();
 
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
-  const [activeTab, setActiveTab] = useState<ConsoleTab>('overview');
+  const [activeTab, setActiveTab] = useState<ConsoleTab>('studio');
   const [selectedAgent, setSelectedAgent] = useState<AgentType>('claude-code');
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [requestSpawnOpen, setRequestSpawnOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const tenantId = session?.user.tenant_id || 'tenant-alpha';
-  const initialData = useMemo(() => createInitialDemoDataset(tenantId), [tenantId]);
+  const isDemo = session?.mode === 'demo' && isLocalHost;
+  const tenantId = session?.user.tenant_id || '';
 
-  const [budget, setBudget] = useState<TenantBudgetUsage>(initialData.budget);
+  // CRITICAL: Live OIDC workspaces ALWAYS initialize empty — never leak demo fixtures!
+  const initialData = useMemo(
+    () => (isDemo ? createInitialDemoDataset(tenantId || 'tenant-alpha') : createEmptyLiveDataset(tenantId)),
+    [isDemo, tenantId],
+  );
+
+  const [budget, setBudget] = useState<WorkspaceBudgetUsage>(initialData.budget);
   const [tenantProfile, setTenantProfile] = useState<TenantProfile>(initialData.tenantProfile);
+  const [projects, setProjects] = useState<Project[]>(initialData.projects);
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialData.projects[0]?.project_id ?? '');
   const [invites, setInvites] = useState<TenantInvite[]>(initialData.invites);
   const [byokProviders, setByokProviders] = useState<ByokProviderStatus[]>(initialData.byokProviders);
   const [workers, setWorkers] = useState<WorkerRecord[]>(initialData.workers);
-  const [acpEvents, setAcpEvents] = useState<AcpStreamEvent[]>(initialData.acpEvents);
+  const [events, setEvents] = useState<ActivityEvent[]>(initialData.events);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(initialData.approvals);
   const [checkpoints, setCheckpoints] = useState<SemanticCheckpoint[]>(initialData.checkpoints);
-  const [leases, setLeases] = useState<LeaseLock[]>(initialData.leases);
+  const [locks, setLocks] = useState<FileLock[]>(initialData.locks);
 
   const [dcvState, setDcvState] = useState<{ worker: WorkerRecord; ticket: DisplayStreamTicket } | null>(null);
 
-  // Reset demo state when switching tenants
+  // Reset dataset cleanly whenever auth mode or tenant changes
   useEffect(() => {
     setBudget(initialData.budget);
     setTenantProfile(initialData.tenantProfile);
+    setProjects(initialData.projects);
+    setActiveProjectId(initialData.projects[0]?.project_id ?? '');
     setInvites(initialData.invites);
     setByokProviders(initialData.byokProviders);
     setWorkers(initialData.workers);
-    setAcpEvents(initialData.acpEvents);
+    setEvents(initialData.events);
     setApprovals(initialData.approvals);
     setCheckpoints(initialData.checkpoints);
-    setLeases(initialData.leases);
+    setLocks(initialData.locks);
   }, [initialData]);
 
   const apiClient = useMemo(() => {
@@ -105,35 +124,44 @@ const ConsoleShell: React.FC = () => {
     });
   }, [config.apiBaseUrl, session]);
 
-  // If connected to a live Control Plane API and onboarded, hydrate state from live endpoints
+  // Hydrate live workspace from real Control Plane APIs
   useEffect(() => {
     if (!apiClient || session?.needs_onboarding) return;
     let cancelled = false;
     Promise.allSettled([
-      apiClient.getBudgetUsage(),
       apiClient.getTenant(),
+      apiClient.getBudgetUsage(),
       apiClient.listByok(),
+      apiClient.listProjects(),
       apiClient.listWorkers(),
       apiClient.listApprovals(),
       apiClient.listCheckpoints(),
-      apiClient.listLeaseLocks(),
-    ]).then(([bRes, tRes, byokRes, wRes, aRes, cRes, lRes]) => {
+      apiClient.listFileLocks(),
+    ]).then(([tRes, bRes, byokRes, pRes, wRes, aRes, cRes, lRes]) => {
       if (cancelled) return;
       if (bRes.status === 'fulfilled') setBudget(bRes.value);
       if (tRes.status === 'fulfilled') {
         setTenantProfile(tRes.value);
         setBudget((prev) => ({
           ...prev,
-          tenant_id: tRes.value.tenant_id,
+          tenant_id: tRes.value.tenant_id || prev.tenant_id,
+          tenant_name: tRes.value.name || prev.tenant_name,
           budget_usd_monthly: tRes.value.budget_usd_monthly,
           max_concurrent_machines: tRes.value.max_concurrent_machines,
+          spent_usd: tRes.value.spent_usd ?? prev.spent_usd,
         }));
       }
       if (byokRes.status === 'fulfilled') setByokProviders(byokRes.value);
+      if (pRes.status === 'fulfilled') {
+        setProjects(pRes.value);
+        setActiveProjectId((curr) =>
+          pRes.value.some((p) => p.project_id === curr) ? curr : (pRes.value[0]?.project_id ?? ''),
+        );
+      }
       if (wRes.status === 'fulfilled') setWorkers(wRes.value);
       if (aRes.status === 'fulfilled') setApprovals(aRes.value);
       if (cRes.status === 'fulfilled') setCheckpoints(cRes.value);
-      if (lRes.status === 'fulfilled') setLeases(lRes.value);
+      if (lRes.status === 'fulfilled') setLocks(lRes.value);
     });
     return () => {
       cancelled = true;
@@ -165,7 +193,7 @@ const ConsoleShell: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#090b10] text-slate-300 flex items-center justify-center font-mono text-sm">
-        Completing OIDC PKCE handshake...
+        Signing you in...
       </div>
     );
   }
@@ -178,15 +206,140 @@ const ConsoleShell: React.FC = () => {
     return <InviteRedeemView />;
   }
 
-  const isAdmin =
-    session.user.roles.includes('admin') ||
-    session.user.roles.includes('tenant-admin') ||
-    tenantProfile.role === 'admin';
+  const activeProject = projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null;
+
+  const projectWorkers = useMemo(() => {
+    if (!activeProject) return workers;
+    return workers.filter((w) => !w.project_id || w.project_id === activeProject.project_id);
+  }, [activeProject, workers]);
+
+  const projectEvents = useMemo(() => {
+    if (!activeProject) return events;
+    return events.filter((e) => !e.project_id || e.project_id === activeProject.project_id);
+  }, [activeProject, events]);
+
+  const projectApprovals = useMemo(() => {
+    if (!activeProject) return approvals;
+    return approvals.filter((a) => !a.project_id || a.project_id === activeProject.project_id);
+  }, [activeProject, approvals]);
+
+  const projectCheckpoints = useMemo(() => {
+    if (!activeProject) return checkpoints;
+    return checkpoints.filter((c) => !c.project_id || c.project_id === activeProject.project_id);
+  }, [activeProject, checkpoints]);
+
+  const projectLocks = useMemo(() => {
+    if (!activeProject) return locks;
+    return locks.filter((l) => !l.project_id || l.project_id === activeProject.project_id);
+  }, [activeProject, locks]);
+
+  const runningWorkers = workers.filter((w) => w.state === 'running' || w.state === 'snapshotting');
+  const liveBurnRateUsdPerHour = runningWorkers.reduce((sum, w) => sum + (w.gpu_paused ? 0 : w.hourly_rate_usd), 0);
+
+  const isAdmin = Boolean(
+    session.user.is_admin ||
+      session.user.roles.includes('admin') ||
+      session.user.roles.includes('tenant-admin') ||
+      tenantProfile.role === 'admin',
+  );
 
   const hardStopActive =
     budget.hard_stop_triggered || budget.spent_usd >= budget.budget_usd_monthly;
 
-  const pendingApprovals = approvals.filter((a) => a.status === 'pending').length;
+  // 3-step Getting Started checklist status
+  const hasAnyByok = byokProviders.some((p) => p.configured);
+  const hasProjectWithRepo = projects.some((p) => p.repos.length > 0);
+  const hasAnyWorker = workers.length > 0;
+  const showGettingStarted = !hasAnyByok || !hasProjectWithRepo || !hasAnyWorker;
+
+  const cliLoginSnippet =
+    config.authProvider === 'workos'
+      ? `exorig login --auth-provider workos --authority ${config.authority || 'https://your-subdomain.authkit.app'} --client-id ${config.clientId || 'client_...'} --device`
+      : 'exorig login';
+
+  // --- Handlers ---
+  const handleCreateProject = async (input: CreateProjectInput) => {
+    if (apiClient) {
+      const created = await apiClient.createProject(input);
+      setProjects((prev) => [created, ...prev]);
+      setActiveProjectId(created.project_id);
+      setSelectedAgent(created.default_agent);
+      notify(`Created project "${created.name}".`);
+      return;
+    }
+
+    const id = `prj-${Math.random().toString(36).slice(2, 8)}`;
+    const nowIso = new Date().toISOString();
+    const created: Project = {
+      project_id: id,
+      tenant_id: tenantId || 'tenant-alpha',
+      name: input.name,
+      slug: input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      description: input.description,
+      default_machine_preset: input.default_machine_preset,
+      default_agent: input.default_agent,
+      repos: (input.repos ?? []).map((r, idx) => ({
+        ...r,
+        repo_id: `rep-${idx + 1}-${Math.random().toString(36).slice(2, 6)}`,
+      })),
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    setProjects((prev) => [created, ...prev]);
+    setActiveProjectId(created.project_id);
+    setSelectedAgent(created.default_agent);
+    notify(`Created project "${created.name}".`);
+  };
+
+  const handleAddRepo = async (projectId: string, input: AddRepoInput) => {
+    if (apiClient) {
+      const added = await apiClient.addProjectRepo(projectId, input);
+      setProjects((prev) =>
+        prev.map((p) => (p.project_id === projectId ? { ...p, repos: [...p.repos, added] } : p)),
+      );
+      notify(`Attached repository "${added.alias}" at /workspace/${added.mount_path}.`);
+      return;
+    }
+
+    const added: ProjectRepoMount = {
+      ...input,
+      repo_id: `rep-${Math.random().toString(36).slice(2, 7)}`,
+      last_synced_at: 'just now',
+    };
+    setProjects((prev) =>
+      prev.map((p) => (p.project_id === projectId ? { ...p, repos: [...p.repos, added] } : p)),
+    );
+    notify(`Attached repository "${added.alias}" at /workspace/${added.mount_path}.`);
+  };
+
+  const handleDeleteRepo = async (projectId: string, repoId: string) => {
+    if (apiClient) {
+      await apiClient.deleteProjectRepo(projectId, repoId);
+    }
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.project_id === projectId ? { ...p, repos: p.repos.filter((r) => r.repo_id !== repoId) } : p,
+      ),
+    );
+    notify('Detached repository from project.');
+  };
+
+  const handleSyncRepos = async (projectId: string) => {
+    if (apiClient) {
+      await apiClient.syncProjectRepos(projectId);
+    }
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.project_id === projectId
+          ? {
+              ...p,
+              repos: p.repos.map((r) => ({ ...r, last_synced_at: 'just now' })),
+            }
+          : p,
+      ),
+    );
+    notify('Synchronized mounted repositories into workspace.');
+  };
 
   const handleUpdateTenant = async (patch: {
     budget_usd_monthly: number;
@@ -237,101 +390,96 @@ const ConsoleShell: React.FC = () => {
   const handleSetByok = async (provider: ByokProvider, apiKey: string) => {
     if (apiClient) {
       const status = await apiClient.setByok(provider, apiKey);
-      setByokProviders((prev) => {
-        const rest = prev.filter((p) => p.provider !== provider);
-        return [...rest, status];
-      });
+      setByokProviders((prev) => [...prev.filter((p) => p.provider !== provider), status]);
       return;
     }
-    const last4 = apiKey.slice(-4);
     const updated: ByokProviderStatus = {
       provider,
       configured: true,
-      last4,
+      last4: apiKey.slice(-4),
       updated_at: new Date().toISOString(),
     };
-    setByokProviders((prev) => {
-      const rest = prev.filter((p) => p.provider !== provider);
-      return [...rest, updated];
-    });
+    setByokProviders((prev) => [...prev.filter((p) => p.provider !== provider), updated]);
   };
 
   const handleDeleteByok = async (provider: ByokProvider) => {
     if (apiClient) {
       await apiClient.deleteByok(provider);
     }
-    setByokProviders((prev) => {
-      const rest = prev.filter((p) => p.provider !== provider);
-      return [...rest, { provider, configured: false }];
-    });
+    setByokProviders((prev) => [
+      ...prev.filter((p) => p.provider !== provider),
+      { provider, configured: false },
+    ]);
   };
 
   const handleSendPrompt = (workerId: string, agent: AgentType, prompt: string) => {
     const worker = workers.find((w) => w.worker_id === workerId);
-    const workerName = worker?.name ?? workerId;
-    const sessionId = worker?.acp_session_id ?? 'ses_acp_coord';
+    const workerName = worker?.name ?? 'coordinator';
+    const sessionId = worker?.session_id ?? 'ses_coord';
 
-    const userEvent: AcpStreamEvent = {
+    const userEvent: ActivityEvent = {
       id: `evt-${Date.now()}-prompt`,
-      jsonrpc: '2.0',
-      method: 'session/prompt',
+      project_id: activeProject?.project_id,
       timestamp: nowTimeLabel(),
       worker_id: workerId,
       worker_name: workerName,
       agent,
       session_id: sessionId,
       kind: 'message',
-      title: 'Operator prompt dispatched',
+      title: 'Instruction sent',
       body: prompt,
     };
-    setAcpEvents((prev) => [userEvent, ...prev]);
+    setEvents((prev) => [userEvent, ...prev]);
 
-    if (apiClient) {
-      void apiClient.sendPrompt(workerId, agent, prompt).then((reply) => {
-        setAcpEvents((prev) => [reply, ...prev]);
+    if (apiClient && worker) {
+      void apiClient.sendPrompt(workerId, agent, prompt).catch((err: unknown) => {
+        notify(err instanceof Error ? err.message : 'Failed to send instruction');
       });
       return;
     }
 
-    window.setTimeout(() => {
-      const ackEvent: AcpStreamEvent = {
-        id: `evt-${Date.now()}-ack`,
-        jsonrpc: '2.0',
-        method: 'session/update',
-        timestamp: nowTimeLabel(),
-        worker_id: workerId,
-        worker_name: workerName,
-        agent,
-        session_id: sessionId,
-        kind: 'plan',
-        title: `${agent} acknowledged prompt via ACP stream`,
-        body: `Scheduled task on ${workerName}. Incremental S3 snapshot armed before workspace mutation.`,
-        plan_steps: [
-          { label: 'Validate active L2 lease locks on target paths', status: 'done' },
-          { label: `Execute requested instruction: "${prompt.slice(0, 64)}"`, status: 'active' },
-          { label: 'Capture verification artifacts & update checkpoint draft', status: 'pending' },
-        ],
-      };
-      setAcpEvents((prev) => [ackEvent, ...prev]);
-    }, 350);
+    if (isDemo) {
+      window.setTimeout(() => {
+        setEvents((prev) => [
+          {
+            id: `evt-${Date.now()}-ack`,
+            project_id: activeProject?.project_id,
+            timestamp: nowTimeLabel(),
+            worker_id: workerId,
+            worker_name: workerName,
+            agent,
+            session_id: sessionId,
+            kind: 'plan',
+            title: `${agent} updated task plan`,
+            body: `Working on "${prompt.slice(0, 80)}" in ${workerName}.`,
+            plan_steps: [
+              { label: 'Sync mounted project repositories', status: 'done' },
+              { label: `Execute task: "${prompt.slice(0, 60)}"`, status: 'active' },
+              { label: 'Verify checks & save checkpoint', status: 'pending' },
+            ],
+          },
+          ...prev,
+        ]);
+      }, 350);
+    }
   };
 
-  const handleOpenDcv = async (worker: WorkerRecord) => {
+  const handleOpenDesktop = async (worker: WorkerRecord) => {
     if (apiClient) {
       try {
-        const ticket = await apiClient.getDcvStreamTicket(worker.worker_id, 30);
+        const ticket = await apiClient.getDisplayStreamTicket(worker.worker_id, 30);
         setDcvState({ worker, ticket });
         return;
       } catch (err: unknown) {
-        notify(err instanceof Error ? err.message : 'Failed to fetch NICE DCV ticket');
+        notify(err instanceof Error ? err.message : 'Failed to open remote desktop');
         return;
       }
     }
 
     const demoTicket: DisplayStreamTicket = {
       worker_id: worker.worker_id,
-      machine_id: worker.machine_id ?? 'i-0demo9910',
-      dcv_url: `https://dcv.exorig.dev/session/${worker.worker_id}?authToken=oidc-scoped-30m`,
+      machine_id: worker.machine_id ?? worker.worker_id,
+      stream_url: `https://dcv.exorig.dev/session/${worker.worker_id}?ttl=30m`,
       expires_at: '30m TTL',
       max_bitrate_kbps: 12000,
       session_mode: worker.spec.display,
@@ -343,23 +491,28 @@ const ConsoleShell: React.FC = () => {
     const existing = workers.find((w) => w.worker_id === workerId);
     if (!existing) return;
 
-    const isSameAgent = existing.agent === nextAgent;
     setWorkers((prev) =>
       prev.map((w) =>
         w.worker_id === workerId
           ? {
               ...w,
               state: 'snapshotting',
-              current_task: `Uploading dual-track snapshot #${w.snapshot_seq + 1} to S3 & switching to ${nextAgent}...`,
+              current_task: `Saving snapshot & switching to ${nextAgent}...`,
             }
           : w,
       ),
     );
 
     if (apiClient) {
-      void apiClient.snapshotAndSwitchAgent(workerId, nextAgent).then((updated) => {
-        setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
-      });
+      void apiClient
+        .snapshotAndSwitchAgent(workerId, nextAgent)
+        .then((updated) => {
+          setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
+          notify(`Switched ${existing.name} to ${nextAgent}.`);
+        })
+        .catch((err: unknown) => {
+          notify(err instanceof Error ? err.message : 'Failed to switch agent');
+        });
       return;
     }
 
@@ -372,36 +525,15 @@ const ConsoleShell: React.FC = () => {
                 agent: nextAgent,
                 state: 'running',
                 gpu_paused: false,
-                dcv_available: w.spec.display === 'virtual-gui',
+                desktop_available: w.spec.display === 'virtual-gui',
                 snapshot_seq: w.snapshot_seq + 1,
-                current_task: isSameAgent
-                  ? `Resumed ${nextAgent} losslessly via ACP session/load (snapshot #${w.snapshot_seq + 1})`
-                  : `Switched to ${nextAgent} via ACP session/new + handoff.json (snapshot #${w.snapshot_seq + 1})`,
+                current_task: `Resumed on ${nextAgent} from snapshot #${w.snapshot_seq + 1}`,
               }
             : w,
         ),
       );
-
-      setAcpEvents((prev) => [
-        {
-          id: `evt-${Date.now()}-switch`,
-          jsonrpc: '2.0',
-          method: 'session/update',
-          timestamp: nowTimeLabel(),
-          worker_id: workerId,
-          worker_name: existing.name,
-          agent: nextAgent,
-          session_id: existing.acp_session_id,
-          kind: 'system',
-          title: `Snapshot #${existing.snapshot_seq + 1} complete -> switched to ${nextAgent}`,
-          body: isSameAgent
-            ? 'Same-agent lossless restore executed via ACP session/load.'
-            : 'Cross-agent handoff executed via ACP session/new with injected handoff.json summary.',
-        },
-        ...prev,
-      ]);
-      notify(`Worker ${existing.name} snapshotted and switched to ${nextAgent}.`);
-    }, 650);
+      notify(`Snapshotted ${existing.name} and switched to ${nextAgent}.`);
+    }, 600);
   };
 
   const handleStopWorker = (workerId: string) => {
@@ -412,9 +544,9 @@ const ConsoleShell: React.FC = () => {
               ...w,
               state: 'stopped',
               gpu_paused: true,
-              dcv_available: false,
+              desktop_available: false,
               hourly_rate_usd: 0,
-              current_task: 'Stopped cleanly after S3 state snapshot',
+              current_task: 'Stopped cleanly after state snapshot',
             }
           : w,
       ),
@@ -424,10 +556,22 @@ const ConsoleShell: React.FC = () => {
       running_machines: Math.max(0, prev.running_machines - 1),
     }));
     if (apiClient) void apiClient.stopWorker(workerId);
-    notify(`Worker ${workerId} snapshotted and stopped.`);
+    notify(`Stopped ${workerId}.`);
   };
 
   const handleResumeWorker = (workerId: string) => {
+    const existing = workers.find((w) => w.worker_id === workerId);
+    if (apiClient && existing) {
+      void apiClient
+        .snapshotAndSwitchAgent(workerId, existing.agent)
+        .then((updated) => {
+          setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
+          notify(`Resumed ${existing.name}.`);
+        })
+        .catch((err: unknown) => notify(err instanceof Error ? err.message : 'Resume failed'));
+      return;
+    }
+
     setWorkers((prev) =>
       prev.map((w) =>
         w.worker_id === workerId
@@ -435,9 +579,9 @@ const ConsoleShell: React.FC = () => {
               ...w,
               state: 'running',
               gpu_paused: false,
-              dcv_available: w.spec.display === 'virtual-gui',
-              hourly_rate_usd: w.spec.compute === 'gpu-a10g' ? 1.21 : w.spec.compute === 'gpu-l4' ? 0.98 : 0.18,
-              current_task: `Restored from S3 snapshot #${w.snapshot_seq} via ACP session/load`,
+              desktop_available: w.spec.display === 'virtual-gui',
+              hourly_rate_usd: w.spec.display === 'virtual-gui' ? 1.35 : w.spec.compute === 'gpu-l4' ? 0.98 : 0.18,
+              current_task: `Restored from snapshot #${w.snapshot_seq}`,
             }
           : w,
       ),
@@ -446,7 +590,7 @@ const ConsoleShell: React.FC = () => {
       ...prev,
       running_machines: Math.min(prev.max_concurrent_machines, prev.running_machines + 1),
     }));
-    notify(`Worker ${workerId} resumed on fresh L1 compute.`);
+    notify(`Resumed ${workerId}.`);
   };
 
   const handleEmergencyStopAll = () => {
@@ -455,39 +599,34 @@ const ConsoleShell: React.FC = () => {
         ...w,
         state: 'stopped',
         gpu_paused: true,
-        dcv_available: false,
+        desktop_available: false,
         hourly_rate_usd: 0,
-        current_task: 'Emergency Stop All executed · WIP saved to S3 & L2 Lore',
+        current_task: 'Stopped via Stop All · State saved safely',
       })),
     );
     setBudget((prev) => ({ ...prev, running_machines: 0 }));
-    setAcpEvents((prev) => [
-      {
-        id: `evt-${Date.now()}-estop`,
-        jsonrpc: '2.0',
-        method: 'session/update',
-        timestamp: nowTimeLabel(),
-        worker_id: 'coordinator',
-        worker_name: 'hub-coordinator',
-        agent: selectedAgent,
-        session_id: 'ses_hub',
-        kind: 'system',
-        title: 'EMERGENCY STOP ALL triggered by operator',
-        body: 'All running L1 EC2 worker instances stopped after emergency S3 snapshot upload. Compute burn rate is now $0.00/hr.',
-      },
-      ...prev,
-    ]);
     if (apiClient) void apiClient.emergencyStopAll();
-    notify('Emergency Stop All complete: all workers snapshotted & stopped ($0/hr compute).');
+    notify('All running machines stopped ($0.00/h compute).');
   };
 
-  const handleSpawnWorker = (input: SpawnWorkerInput) => {
-    const newId = `wrk-${input.os.slice(0, 3)}-${Math.floor(10 + Math.random() * 89)}`;
+  const handleSpawnWorker = async (input: SpawnWorkerInput) => {
+    if (apiClient) {
+      try {
+        const created = await apiClient.spawnWorker(input);
+        setWorkers((prev) => [created, ...prev]);
+        setBudget((prev) => ({ ...prev, running_machines: prev.running_machines + 1 }));
+        notify(`Launched ${created.name}.`);
+      } catch (err: unknown) {
+        notify(err instanceof Error ? err.message : 'Failed to launch cloud agent');
+      }
+      return;
+    }
+
     const rateMap = {
       'cpu-small': 0.18,
       'cpu-large': 0.71,
-      'gpu-l4': 0.98,
-      'gpu-a10g': 1.21,
+      'gpu-l4': input.display === 'virtual-gui' ? 1.35 : 0.98,
+      'gpu-a10g': 1.55,
     };
     const instanceMap = {
       'cpu-small': 'c7i.xlarge',
@@ -495,14 +634,14 @@ const ConsoleShell: React.FC = () => {
       'gpu-l4': 'g6.2xlarge',
       'gpu-a10g': 'g5.2xlarge',
     };
-
     const created: WorkerRecord = {
-      worker_id: newId,
+      worker_id: `wrk-${Math.floor(100 + Math.random() * 899)}`,
+      project_id: input.project_id ?? activeProject?.project_id,
       name: input.name,
-      tenant_id: tenantId,
+      tenant_id: tenantId || 'tenant-alpha',
       agent: input.agent,
       state: 'running',
-      machine_id: `i-0${Math.random().toString(16).slice(2, 14)}`,
+      machine_id: `i-0${Math.random().toString(16).slice(2, 12)}`,
       instance_type: instanceMap[input.compute],
       hourly_rate_usd: rateMap[input.compute],
       spec: {
@@ -511,17 +650,17 @@ const ConsoleShell: React.FC = () => {
         display: input.display,
         scratch_nvme: input.scratch_nvme,
         pricing: input.pricing,
-        image_id: input.os === 'windows' ? 'ami-08f4c12a9e33b7101' : 'ami-02e19c4410b9022a9',
+        image_id: input.os === 'windows' ? 'ami-windows-desktop-default' : 'ami-linux-default',
         ttl_idle_minutes: input.ttl_idle_minutes,
         ttl_max_minutes: input.ttl_max_minutes,
       },
-      acp_session_id: `ses_acp_${Math.random().toString(16).slice(2, 7)}`,
+      session_id: `ses_${Math.random().toString(16).slice(2, 7)}`,
       load_session_supported: true,
       snapshot_seq: 1,
-      current_task: 'Hydrated L2 workspace · Ready for ACP session/prompt',
+      current_task: 'Workspace ready for instructions',
       uptime_minutes: 1,
       gpu_paused: false,
-      dcv_available: input.display === 'virtual-gui',
+      desktop_available: input.display === 'virtual-gui',
       region: 'us-east-2',
     };
 
@@ -530,8 +669,7 @@ const ConsoleShell: React.FC = () => {
       ...prev,
       running_machines: Math.min(prev.max_concurrent_machines, prev.running_machines + 1),
     }));
-    if (apiClient) void apiClient.spawnWorker(input);
-    notify(`Provisioned ${created.name} (${created.spec.os} / ${created.spec.compute} / ${created.spec.display}).`);
+    notify(`Launched ${created.name} (${input.preset}).`);
   };
 
   const handleResolveApproval = (requestId: string, decision: 'approved' | 'rejected') => {
@@ -542,15 +680,11 @@ const ConsoleShell: React.FC = () => {
           ? {
               ...a,
               status: decision,
-              decision_note:
-                decision === 'approved'
-                  ? `Approved by ${session.user.email} at ${nowTimeLabel()} UTC · Resuming worker compute`
-                  : `Rejected by ${session.user.email} at ${nowTimeLabel()} UTC · Compute remains paused`,
+              decision_note: `${decision} at ${nowTimeLabel()} UTC`,
             }
           : a,
       ),
     );
-
     if (target && decision === 'approved') {
       setWorkers((prev) =>
         prev.map((w) =>
@@ -559,42 +693,51 @@ const ConsoleShell: React.FC = () => {
                 ...w,
                 state: 'running',
                 gpu_paused: false,
-                dcv_available: w.spec.display === 'virtual-gui',
-                current_task: `Permission granted (${target.jsonrpc_id}) · Resuming execution`,
+                desktop_available: w.spec.display === 'virtual-gui',
+                current_task: 'Approved · Resuming work',
               }
             : w,
         ),
       );
     }
-
-    if (apiClient) void apiClient.resolveApproval(requestId, decision);
-    notify(`Approval ${requestId} marked ${decision}.`);
+    if (apiClient && target) {
+      void apiClient.resolveApproval(target.worker_id, requestId, decision);
+    }
+    notify(`Request ${decision}.`);
   };
 
   const handleExportCheckpoint = (
     checkpointId: string,
-    policy: LargeFilePolicy,
-    targetGitUrl: string,
+    repos: ProjectRepoMount[],
+    overridePolicy?: LargeFilePolicy,
   ) => {
-    const prNumber = 185 + Math.floor(Math.random() * 40);
-    const branch = `exorig/${checkpointId}`;
+    if (apiClient && activeProject) {
+      void apiClient
+        .exportCheckpoint(checkpointId, activeProject.project_id, repos, overridePolicy)
+        .then((exports) => {
+          setCheckpoints((prev) =>
+            prev.map((cp) => (cp.checkpoint_id === checkpointId ? { ...cp, exported_prs: exports } : cp)),
+          );
+          notify(`Exported ${checkpointId} to GitHub PRs.`);
+        })
+        .catch((err: unknown) => notify(err instanceof Error ? err.message : 'Export failed'));
+      return;
+    }
+
+    const simulated = repos.map((r, idx) => ({
+      repo_id: r.repo_id,
+      alias: r.alias,
+      git_url: r.git_url,
+      mount_path: r.mount_path,
+      skipped: false,
+      branch: `exorig/cp-${checkpointId}`,
+      pr_url: `${r.git_url.replace(/\.git$/, '')}/pull/${185 + idx}`,
+      policy: overridePolicy ?? r.large_file_policy,
+    }));
     setCheckpoints((prev) =>
-      prev.map((cp) =>
-        cp.checkpoint_id === checkpointId
-          ? {
-              ...cp,
-              exported_pr: {
-                branch,
-                pr_url: `${targetGitUrl.replace(/\.git$/, '')}/pull/${prNumber}`,
-                policy,
-                exported_at: `${nowTimeLabel()} UTC`,
-              },
-            }
-          : cp,
-      ),
+      prev.map((cp) => (cp.checkpoint_id === checkpointId ? { ...cp, exported_prs: simulated } : cp)),
     );
-    if (apiClient) void apiClient.exportCheckpoint(checkpointId, policy, targetGitUrl);
-    notify(`Exported ${checkpointId} to branch ${branch} (${policy}) and opened Git PR.`);
+    notify(`Exported ${checkpointId} across ${simulated.length} repository PR(s).`);
   };
 
   const handleSimulateBudgetLevel = (pct: number) => {
@@ -612,28 +755,38 @@ const ConsoleShell: React.FC = () => {
           ...w,
           state: 'stopped',
           gpu_paused: true,
-          dcv_available: false,
+          desktop_available: false,
           hourly_rate_usd: 0,
-          current_task: 'Stopped by L0 100% Budget Hard-Stop Guard after S3 snapshot',
+          current_task: 'Auto-stopped at 100% monthly budget cap',
         })),
       );
-      notify('L0 100% Budget Hard-Stop simulated: all machines stopped & protected.');
     }
   };
 
   const navItems: Array<{ id: ConsoleTab; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'overview', label: 'Control Overview', icon: <Boxes className="w-4 h-4" /> },
-    { id: 'acp', label: 'ACP Live Stream', icon: <Activity className="w-4 h-4" /> },
-    { id: 'workers', label: 'Workers & Machines', icon: <Server className="w-4 h-4" />, badge: workers.length },
     {
-      id: 'approvals',
-      label: 'Approval Queue',
-      icon: <ShieldQuestion className="w-4 h-4" />,
-      badge: pendingApprovals || undefined,
+      id: 'studio',
+      label: 'Studio',
+      icon: <Sparkles className="w-4 h-4" />,
+      badge: projectApprovals.filter((a) => a.status === 'pending').length || undefined,
     },
-    { id: 'checkpoints', label: 'L2 Checkpoints', icon: <Layers className="w-4 h-4" /> },
-    { id: 'budget', label: 'L0 Budget Meter', icon: <DollarSign className="w-4 h-4" /> },
-    { id: 'settings', label: 'Tenant & BYOK', icon: <Sliders className="w-4 h-4" /> },
+    {
+      id: 'checkpoints',
+      label: 'Checkpoints',
+      icon: <Layers className="w-4 h-4" />,
+      badge: projectCheckpoints.length || undefined,
+    },
+    {
+      id: 'repos',
+      label: 'Repos',
+      icon: <FolderGit2 className="w-4 h-4" />,
+      badge: activeProject?.repos.length || undefined,
+    },
+    {
+      id: 'settings',
+      label: 'Billing & Settings',
+      icon: <Sliders className="w-4 h-4" />,
+    },
   ];
 
   const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
@@ -643,40 +796,72 @@ const ConsoleShell: React.FC = () => {
       {/* Sidebar */}
       <aside className="w-full lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800/90 bg-[#0c1018] flex flex-col justify-between">
         <div className="p-4 space-y-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
-                <Boxes className="w-4 h-4" />
-              </div>
-              <div>
-                <div className="text-sm font-bold tracking-tight text-white">ExoRig</div>
-                <div className="text-[10px] font-mono text-slate-400">exorig.dev · us-east-2</div>
+          {/* Brand */}
+          <div className="flex items-center gap-2.5">
+            <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
+              <Boxes className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold tracking-tight text-white">ExoRig</div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {tenantProfile.name || budget.tenant_name || 'Workspace'}
               </div>
             </div>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
-              v0.2
-            </span>
           </div>
 
-          {/* Tenant Context Selector */}
-          <div className="rounded-lg border border-slate-800 bg-[#090b10] p-2.5 space-y-1.5">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500">Active Tenant Scope</div>
-            {session.mode === 'demo' ? (
-              <select
-                aria-label="Switch demo tenant"
-                value={session.user.tenant_id}
-                onChange={(e) => switchDemoTenant(e.target.value)}
-                className="w-full bg-[#111622] border border-slate-700 rounded px-2 py-1 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-500"
+          {/* Workspace + Project Switcher */}
+          <div className="rounded-xl border border-slate-800 bg-[#090b10] p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500">Project</span>
+              <button
+                type="button"
+                onClick={() => setNewProjectOpen(true)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
               >
-                <option value="tenant-alpha">tenant-alpha (57% spend)</option>
-                <option value="tenant-beta">tenant-beta (84% warning)</option>
+                <Plus className="w-3 h-3" />
+                New Project
+              </button>
+            </div>
+
+            {projects.length > 0 ? (
+              <select
+                aria-label="Switch active project"
+                value={activeProject?.project_id ?? ''}
+                onChange={(e) => setActiveProjectId(e.target.value)}
+                className="w-full bg-[#111622] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-cyan-500"
+              >
+                {projects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>
+                    {p.name} ({p.repos.length} {p.repos.length === 1 ? 'repo' : 'repos'})
+                  </option>
+                ))}
               </select>
             ) : (
-              <div className="text-xs font-mono text-cyan-300">{session.user.tenant_id}</div>
+              <button
+                type="button"
+                onClick={() => setNewProjectOpen(true)}
+                className="w-full py-2 px-3 rounded-lg border border-dashed border-slate-700 hover:border-cyan-500/50 text-xs text-slate-400 hover:text-cyan-200 transition cursor-pointer"
+              >
+                + Create your first project
+              </button>
+            )}
+
+            {isDemo && (
+              <div className="pt-1 border-t border-slate-800/80">
+                <select
+                  aria-label="Switch sandbox workspace"
+                  value={session.user.tenant_id}
+                  onChange={(e) => switchDemoTenant(e.target.value)}
+                  className="w-full bg-[#0e121b] border border-slate-800 rounded px-2 py-1 text-[11px] font-mono text-amber-300"
+                >
+                  <option value="tenant-alpha">Demo: Alpha (57% spend)</option>
+                  <option value="tenant-beta">Demo: Beta (84% warning)</option>
+                </select>
+              </div>
             )}
           </div>
 
-          {/* Navigation */}
+          {/* 4-Tab Navigation */}
           <nav className="space-y-1">
             {navItems.map((item) => {
               const active = activeTab === item.id;
@@ -698,7 +883,7 @@ const ConsoleShell: React.FC = () => {
                   {item.badge !== undefined && (
                     <span
                       className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
-                        item.id === 'approvals'
+                        item.id === 'studio'
                           ? 'bg-amber-500/20 text-amber-300'
                           : 'bg-slate-800 text-slate-300'
                       }`}
@@ -712,18 +897,9 @@ const ConsoleShell: React.FC = () => {
           </nav>
         </div>
 
-        {/* Bottom Auth / CLI Auth links */}
-        <div className="p-4 border-t border-slate-800/80 space-y-2.5">
-          <button
-            type="button"
-            onClick={() => navigate('/cli-auth?user_code=DEMO-7742&client_name=exorig-cli')}
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-800 bg-[#090b10] hover:border-cyan-500/40 text-xs text-slate-300 hover:text-cyan-200 transition cursor-pointer"
-          >
-            <Terminal className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Open /cli-auth Approval Page</span>
-          </button>
-
-          <div className="flex items-center justify-between px-1 pt-1">
+        {/* User footer */}
+        <div className="p-4 border-t border-slate-800/80">
+          <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-slate-200 truncate">{session.user.name}</div>
               <div className="text-[11px] font-mono text-slate-500 truncate">{session.user.email}</div>
@@ -744,43 +920,46 @@ const ConsoleShell: React.FC = () => {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
         <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#090b10]/90 backdrop-blur-md px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-sm font-semibold text-white tracking-tight">
-              {navItems.find((i) => i.id === activeTab)?.label}
+              {activeProject ? activeProject.name : 'Workspace'}
+              <span className="text-slate-500 font-normal">
+                {' '}
+                / {navItems.find((i) => i.id === activeTab)?.label}
+              </span>
             </h1>
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-800 text-slate-300">
-              <DollarSign className="w-3 h-3 text-cyan-400" />
-              ${budget.spent_usd.toFixed(2)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
-            </span>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Demo / OIDC Mode Toggle */}
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-800 text-slate-300">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                }`}
+              />
+              ${liveBurnRateUsdPerHour.toFixed(2)}/h · {runningWorkers.length} running
+            </span>
+
             <button
               type="button"
-              onClick={() => void toggleAuthMode()}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-mono transition cursor-pointer ${
-                session.mode === 'demo'
-                  ? 'bg-amber-500/10 border-amber-500/35 text-amber-200 hover:bg-amber-500/20'
-                  : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/20'
-              }`}
-              title="Toggle between Local Demo/Dev Mode and Live Cognito OIDC"
+              onClick={() => setActiveTab('settings')}
+              className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition cursor-pointer"
             >
-              {session.mode === 'demo' ? (
-                <>
-                  <ToggleLeft className="w-4 h-4 text-amber-400" />
-                  Local Demo Mode
-                </>
-              ) : (
-                <>
-                  <ToggleRight className="w-4 h-4 text-emerald-400" />
-                  <KeyRound className="w-3.5 h-3.5" />
-                  {(session.auth_provider ?? config.authProvider) === 'workos'
-                    ? 'Live WorkOS SSO'
-                    : 'Live Cognito OIDC'}
-                </>
-              )}
+              <DollarSign className="w-3 h-3 text-cyan-400" />
+              ${budget.spent_usd.toFixed(2)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
             </button>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {/* Localhost-only sandbox toggle — NEVER rendered on production hostnames */}
+            {isLocalHost && (
+              <button
+                type="button"
+                onClick={() => void toggleAuthMode()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-200 text-xs font-mono cursor-pointer"
+              >
+                {isDemo ? <ToggleLeft className="w-4 h-4 text-amber-400" /> : <ToggleRight className="w-4 h-4 text-emerald-400" />}
+                {isDemo ? 'Local Demo' : 'Live Mode'}
+              </button>
+            )}
 
             <button
               type="button"
@@ -788,13 +967,13 @@ const ConsoleShell: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-rose-200 text-xs font-semibold transition cursor-pointer"
             >
               <OctagonAlert className="w-3.5 h-3.5" />
-              Emergency Stop All
+              Stop All
             </button>
           </div>
         </header>
 
-        {/* Alerts & Toast */}
-        <div className="px-5 pt-4 space-y-2">
+        {/* Alerts, Toast & Getting Started Checklist */}
+        <div className="px-5 pt-4 space-y-3">
           {authError && (
             <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2">
               <span>{authError}</span>
@@ -803,107 +982,169 @@ const ConsoleShell: React.FC = () => {
               </button>
             </div>
           )}
+
           {toast && (
             <div className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-4 py-2.5 text-xs font-mono text-cyan-200">
               {toast}
             </div>
           )}
+
+          {/* 3-Step Getting Started Checklist for fresh workspaces */}
+          {showGettingStarted && activeTab === 'studio' && (
+            <div className="rounded-xl border border-cyan-500/25 bg-gradient-to-r from-cyan-500/[0.08] via-[#0e121b] to-[#0e121b] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold text-white">Getting Started with Your Workspace</div>
+                <span className="text-[11px] font-mono text-cyan-300">
+                  {[hasAnyByok, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3 complete
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    {hasAnyByok ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Circle className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                    <div>
+                      <div className="text-xs font-medium text-white">1. Add an AI API Key</div>
+                      <div className="text-[11px] text-slate-400">Anthropic, OpenAI, or Google</div>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => (projects.length === 0 ? setNewProjectOpen(true) : setActiveTab('repos'))}
+                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    {hasProjectWithRepo ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Circle className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                    <div>
+                      <div className="text-xs font-medium text-white">2. Create Project &amp; Repos</div>
+                      <div className="text-[11px] text-slate-400">Mount 1..N Git repositories</div>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setRequestSpawnOpen(true)}
+                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    {hasAnyWorker ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Circle className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                    <div>
+                      <div className="text-xs font-medium text-white">3. Launch your first Agent</div>
+                      <div className="text-[11px] text-slate-400">Code CPU, GPU Render, or Desktop</div>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Workspace Panels */}
+        {/* 4 Clean Views */}
         <main className="p-5 space-y-5 flex-1">
-          {(activeTab === 'overview' || activeTab === 'budget') && (
-            <BudgetMeterPanel
-              budget={budget}
-              demoMode={session.mode === 'demo'}
-              onSimulateBudgetLevel={handleSimulateBudgetLevel}
-            />
-          )}
-
-          {activeTab === 'overview' && (
+          {activeTab === 'studio' && (
             <div className="grid grid-cols-1 2xl:grid-cols-12 gap-5">
-              <div className="2xl:col-span-7 space-y-5">
+              <div className="2xl:col-span-7">
                 <AcpStreamPanel
-                  events={acpEvents}
-                  workers={workers}
+                  events={projectEvents}
+                  approvals={projectApprovals}
+                  workers={projectWorkers}
                   selectedAgent={selectedAgent}
                   onSelectAgent={setSelectedAgent}
                   onSendPrompt={handleSendPrompt}
+                  onResolveApproval={handleResolveApproval}
                   disabled={hardStopActive}
-                />
-                <WorkersGridPanel
-                  workers={workers}
-                  hardStopActive={hardStopActive}
-                  onOpenDcv={(w) => void handleOpenDcv(w)}
-                  onSnapshotAndSwitch={handleSnapshotAndSwitch}
-                  onStopWorker={handleStopWorker}
-                  onResumeWorker={handleResumeWorker}
-                  onEmergencyStopAll={handleEmergencyStopAll}
-                  onSpawnWorker={handleSpawnWorker}
                 />
               </div>
 
-              <div className="2xl:col-span-5 space-y-5">
-                <ApprovalQueuePanel approvals={approvals} onResolve={handleResolveApproval} />
-                <CheckpointsPanel
-                  checkpoints={checkpoints}
-                  leases={leases}
-                  onExportCheckpoint={handleExportCheckpoint}
+              <div className="2xl:col-span-5">
+                <WorkersGridPanel
+                  workers={projectWorkers}
+                  activeProjectId={activeProject?.project_id}
+                  defaultPreset={activeProject?.default_machine_preset}
+                  defaultAgent={activeProject?.default_agent}
+                  hardStopActive={hardStopActive}
+                  externalOpenSpawn={requestSpawnOpen}
+                  onExternalSpawnHandled={() => setRequestSpawnOpen(false)}
+                  onOpenDesktop={(w) => void handleOpenDesktop(w)}
+                  onSnapshotAndSwitch={handleSnapshotAndSwitch}
+                  onStopWorker={handleStopWorker}
+                  onResumeWorker={handleResumeWorker}
+                  onSpawnWorker={(inp) => void handleSpawnWorker(inp)}
                 />
               </div>
             </div>
           )}
 
-          {activeTab === 'acp' && (
-            <AcpStreamPanel
-              events={acpEvents}
-              workers={workers}
-              selectedAgent={selectedAgent}
-              onSelectAgent={setSelectedAgent}
-              onSendPrompt={handleSendPrompt}
-              disabled={hardStopActive}
-            />
-          )}
-
-          {activeTab === 'workers' && (
-            <WorkersGridPanel
-              workers={workers}
-              hardStopActive={hardStopActive}
-              onOpenDcv={(w) => void handleOpenDcv(w)}
-              onSnapshotAndSwitch={handleSnapshotAndSwitch}
-              onStopWorker={handleStopWorker}
-              onResumeWorker={handleResumeWorker}
-              onEmergencyStopAll={handleEmergencyStopAll}
-              onSpawnWorker={handleSpawnWorker}
-            />
-          )}
-
-          {activeTab === 'approvals' && (
-            <ApprovalQueuePanel approvals={approvals} onResolve={handleResolveApproval} />
-          )}
-
           {activeTab === 'checkpoints' && (
             <CheckpointsPanel
-              checkpoints={checkpoints}
-              leases={leases}
+              checkpoints={projectCheckpoints}
+              locks={projectLocks}
+              projectRepos={activeProject?.repos ?? []}
               onExportCheckpoint={handleExportCheckpoint}
             />
           )}
 
-          {activeTab === 'settings' && (
-            <TenantSettingsPanel
-              tenant={tenantProfile}
-              isAdmin={isAdmin}
-              invites={invites}
-              byokProviders={byokProviders}
-              onUpdateTenant={handleUpdateTenant}
-              onCreateInvite={handleCreateInvite}
-              onSetByok={handleSetByok}
-              onDeleteByok={handleDeleteByok}
+          {activeTab === 'repos' && (
+            <ReposPanel
+              project={activeProject}
+              onCreateProjectClick={() => setNewProjectOpen(true)}
+              onAddRepo={handleAddRepo}
+              onDeleteRepo={handleDeleteRepo}
+              onSyncRepos={handleSyncRepos}
             />
+          )}
+
+          {activeTab === 'settings' && (
+            <div className="space-y-5">
+              <BudgetMeterPanel
+                budget={budget}
+                liveBurnRateUsdPerHour={liveBurnRateUsdPerHour}
+                demoMode={isDemo}
+                onSimulateBudgetLevel={handleSimulateBudgetLevel}
+              />
+              <TenantSettingsPanel
+                tenant={tenantProfile}
+                isAdmin={isAdmin}
+                invites={invites}
+                byokProviders={byokProviders}
+                cliLoginSnippet={cliLoginSnippet}
+                onUpdateTenant={handleUpdateTenant}
+                onCreateInvite={handleCreateInvite}
+                onSetByok={handleSetByok}
+                onDeleteByok={handleDeleteByok}
+              />
+            </div>
           )}
         </main>
       </div>
+
+      <NewProjectModal
+        open={newProjectOpen}
+        onClose={() => setNewProjectOpen(false)}
+        onCreate={handleCreateProject}
+      />
 
       <DcvStreamModal
         worker={dcvState?.worker ?? null}

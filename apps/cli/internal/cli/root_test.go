@@ -169,6 +169,46 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 			})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tenant/byok/"):
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects": []api.Project{
+					{
+						ProjectID:            "prj-render-01",
+						TenantID:             "tenant-alpha",
+						Name:                 "Renderer Platform",
+						DefaultMachinePreset: "desktop-gpu",
+						DefaultAgent:         "claude-code",
+						Repos: []api.ProjectRepoMount{
+							{RepoID: "rep-1", Alias: "app", GitURL: "https://github.com/org/app.git", DefaultBranch: "main", MountPath: "app", LargeFilePolicy: "inline"},
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
+			var req api.CreateProjectRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project": api.Project{
+					ProjectID:            "prj-new-42",
+					TenantID:             "tenant-alpha",
+					Name:                 req.Name,
+					DefaultMachinePreset: req.DefaultMachinePreset,
+					DefaultAgent:         req.DefaultAgent,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-new-42/repos":
+			var req api.AddProjectRepoRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"repo": api.ProjectRepoMount{
+					RepoID:          "rep-assets-01",
+					Alias:           req.Alias,
+					GitURL:          req.GitURL,
+					DefaultBranch:   req.DefaultBranch,
+					MountPath:       req.MountPath,
+					LargeFilePolicy: req.LargeFilePolicy,
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -359,5 +399,62 @@ func TestCLITenantAndBYOKCommands(t *testing.T) {
 	out, _, err = runWith("", nil, "tenant", "redeem", "EXOR-INV-99AA-BB22")
 	if err != nil || !strings.Contains(out, "tenant-beta") {
 		t.Fatalf("tenant redeem failed: err=%v out=%q", err, out)
+	}
+}
+
+func TestCLIProjectAndMultiRepoCommands(t *testing.T) {
+	srv, sessPath := setupMockControlPlane(t)
+
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessPath,
+			HTTPClient:  srv.Client(),
+		})
+		return out.String(), err
+	}
+
+	// project list
+	out, err := run("project", "list")
+	if err != nil || !strings.Contains(out, "prj-render-01") || !strings.Contains(out, "Renderer Platform") {
+		t.Fatalf("project list failed: err=%v out=%q", err, out)
+	}
+
+	// project create
+	out, err = run("project", "create", "Shader Lab", "--preset", "gpu-render", "--agent", "codex")
+	if err != nil || !strings.Contains(out, "prj-new-42") || !strings.Contains(out, "preset=gpu-render") {
+		t.Fatalf("project create failed: err=%v out=%q", err, out)
+	}
+
+	// project create invalid preset
+	if _, err := run("project", "create", "Bad", "--preset", "invalid-preset"); err == nil {
+		t.Fatal("expected error for invalid --preset")
+	}
+
+	// project repo add
+	out, err = run("project", "repo", "add", "prj-new-42",
+		"--alias", "assets",
+		"--url", "https://github.com/org/assets.git",
+		"--mount", "assets",
+		"--branch", "main",
+		"--policy", "manifest-pointer")
+	if err != nil || !strings.Contains(out, "/workspace/assets") || !strings.Contains(out, "policy=manifest-pointer") {
+		t.Fatalf("project repo add failed: err=%v out=%q", err, out)
+	}
+
+	// --project flag on worker spawn, worker list, checkpoint list
+	out, err = run("worker", "spawn", "--project", "prj-new-42", "--agent", "claude-code", "--os", "linux", "--compute", "cpu-small", "--display", "headless")
+	if err != nil || !strings.Contains(out, "wrk-new-99") {
+		t.Fatalf("worker spawn --project failed: err=%v out=%q", err, out)
+	}
+	out, err = run("worker", "list", "--project", "prj-new-42")
+	if err != nil || !strings.Contains(out, "wrk-win-01") {
+		t.Fatalf("worker list --project failed: err=%v out=%q", err, out)
+	}
+	out, err = run("checkpoint", "list", "--project", "prj-new-42")
+	if err != nil || !strings.Contains(out, "cp-20261223-04") {
+		t.Fatalf("checkpoint list --project failed: err=%v out=%q", err, out)
 	}
 }

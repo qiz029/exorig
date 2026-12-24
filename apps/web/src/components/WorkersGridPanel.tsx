@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import {
   Camera,
+  ChevronDown,
+  ChevronUp,
   Cpu,
-  HardDrive,
   Monitor,
-  OctagonAlert,
   Play,
   Plus,
   RefreshCw,
@@ -18,6 +18,7 @@ import type {
   ComputeTier,
   DisplayMode,
   MachineOS,
+  MachinePreset,
   PricingMode,
   SpawnWorkerInput,
   WorkerRecord,
@@ -26,86 +27,136 @@ import type {
 
 interface WorkersGridPanelProps {
   workers: WorkerRecord[];
+  activeProjectId?: string;
+  defaultPreset?: MachinePreset;
+  defaultAgent?: AgentType;
   hardStopActive: boolean;
-  onOpenDcv: (worker: WorkerRecord) => void;
+  externalOpenSpawn?: boolean;
+  onExternalSpawnHandled?: () => void;
+  onOpenDesktop: (worker: WorkerRecord) => void;
   onSnapshotAndSwitch: (workerId: string, nextAgent: AgentType) => void;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
-  onEmergencyStopAll: () => void;
   onSpawnWorker: (input: SpawnWorkerInput) => void;
 }
 
+const PRESET_CARDS: Array<{
+  id: MachinePreset;
+  title: string;
+  specs: string;
+  price: string;
+  os: MachineOS;
+  compute: ComputeTier;
+  display: DisplayMode;
+  scratch_nvme: boolean;
+}> = [
+  {
+    id: 'code-cpu',
+    title: 'Code CPU',
+    specs: 'Linux · 4 vCPU · Headless',
+    price: '~$0.18/h',
+    os: 'linux',
+    compute: 'cpu-small',
+    display: 'headless',
+    scratch_nvme: false,
+  },
+  {
+    id: 'gpu-render',
+    title: 'GPU Render',
+    specs: 'Linux · L4 GPU · Headless',
+    price: '~$0.98/h',
+    os: 'linux',
+    compute: 'gpu-l4',
+    display: 'headless',
+    scratch_nvme: true,
+  },
+  {
+    id: 'desktop-gpu',
+    title: 'Desktop GPU',
+    specs: 'Windows · L4 GPU · Remote Desktop',
+    price: '~$1.35/h',
+    os: 'windows',
+    compute: 'gpu-l4',
+    display: 'virtual-gui',
+    scratch_nvme: true,
+  },
+];
+
 const STATE_STYLES: Record<WorkerState, { label: string; badge: string; dot: string }> = {
-  idle: {
-    label: 'idle',
-    badge: 'bg-slate-800 text-slate-300 border-slate-700',
-    dot: 'bg-slate-400',
-  },
-  provisioning: {
-    label: 'provisioning',
-    badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
-    dot: 'bg-sky-400 animate-pulse',
-  },
-  restoring: {
-    label: 'restoring',
-    badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35',
-    dot: 'bg-indigo-400 animate-pulse',
-  },
-  running: {
-    label: 'running',
-    badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
-    dot: 'bg-emerald-400 animate-pulse',
-  },
-  awaiting_approval: {
-    label: 'awaiting_approval',
-    badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40',
-    dot: 'bg-amber-400',
-  },
-  snapshotting: {
-    label: 'snapshotting',
-    badge: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
-    dot: 'bg-violet-400 animate-pulse',
-  },
-  stopped: {
-    label: 'stopped',
-    badge: 'bg-slate-900 text-slate-400 border-slate-700',
-    dot: 'bg-slate-500',
-  },
+  idle: { label: 'Idle', badge: 'bg-slate-800 text-slate-300 border-slate-700', dot: 'bg-slate-400' },
+  provisioning: { label: 'Starting', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
+  restoring: { label: 'Restoring', badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35', dot: 'bg-indigo-400 animate-pulse' },
+  running: { label: 'Running', badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400 animate-pulse' },
+  awaiting_approval: { label: 'Awaiting Approval', badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40', dot: 'bg-amber-400' },
+  snapshotting: { label: 'Saving State', badge: 'bg-violet-500/15 text-violet-300 border-violet-500/35', dot: 'bg-violet-400 animate-pulse' },
+  stopped: { label: 'Stopped', badge: 'bg-slate-900 text-slate-400 border-slate-700', dot: 'bg-slate-500' },
 };
+
+function presetLabelForWorker(worker: WorkerRecord): string {
+  if (worker.spec.display === 'virtual-gui') return 'Desktop GPU';
+  if (worker.spec.compute.startsWith('gpu-')) return 'GPU Render';
+  return 'Code CPU';
+}
 
 export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   workers,
+  activeProjectId,
+  defaultPreset = 'code-cpu',
+  defaultAgent = 'claude-code',
   hardStopActive,
-  onOpenDcv,
+  externalOpenSpawn,
+  onExternalSpawnHandled,
+  onOpenDesktop,
   onSnapshotAndSwitch,
   onStopWorker,
   onResumeWorker,
-  onEmergencyStopAll,
   onSpawnWorker,
 }) => {
   const [switchModalWorker, setSwitchModalWorker] = useState<WorkerRecord | null>(null);
   const [targetAgent, setTargetAgent] = useState<AgentType>('codex');
   const [spawnModalOpen, setSpawnModalOpen] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
+  const initialPreset = PRESET_CARDS.find((p) => p.id === defaultPreset) ?? PRESET_CARDS[0];
   const [spawnForm, setSpawnForm] = useState<SpawnWorkerInput>({
-    name: 'worker-gpu-06',
-    agent: 'claude-code',
-    os: 'windows',
-    compute: 'gpu-l4',
-    display: 'virtual-gui',
+    project_id: activeProjectId,
+    name: 'agent-01',
+    agent: defaultAgent,
+    preset: initialPreset.id,
+    os: initialPreset.os,
+    compute: initialPreset.compute,
+    display: initialPreset.display,
     pricing: 'spot',
-    scratch_nvme: true,
+    scratch_nvme: initialPreset.scratch_nvme,
     ttl_idle_minutes: 20,
     ttl_max_minutes: 240,
   });
 
+  React.useEffect(() => {
+    if (externalOpenSpawn) {
+      setSpawnModalOpen(true);
+      onExternalSpawnHandled?.();
+    }
+  }, [externalOpenSpawn, onExternalSpawnHandled]);
+
   const activeCount = workers.filter((w) => w.state === 'running' || w.state === 'snapshotting').length;
+
+  const selectPreset = (presetId: MachinePreset) => {
+    const p = PRESET_CARDS.find((c) => c.id === presetId) ?? PRESET_CARDS[0];
+    setSpawnForm((prev) => ({
+      ...prev,
+      preset: p.id,
+      os: p.os,
+      compute: p.compute,
+      display: p.display,
+      scratch_nvme: p.scratch_nvme,
+    }));
+  };
 
   const openSwitchModal = (worker: WorkerRecord) => {
     setSwitchModalWorker(worker);
     const alternatives: AgentType[] = ['claude-code', 'codex', 'antigravity'];
-    const next = alternatives.find((a) => a !== worker.agent) ?? 'codex';
-    setTargetAgent(next);
+    setTargetAgent(alternatives.find((a) => a !== worker.agent) ?? 'codex');
   };
 
   const handleConfirmSwitch = () => {
@@ -116,11 +167,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
   const handleSpawnSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSpawnWorker(spawnForm);
+    onSpawnWorker({ ...spawnForm, project_id: activeProjectId });
     setSpawnModalOpen(false);
     setSpawnForm((prev) => ({
       ...prev,
-      name: `worker-${prev.compute}-${Math.floor(10 + Math.random() * 89)}`,
+      name: `agent-${Math.floor(10 + Math.random() * 89)}`,
     }));
   };
 
@@ -133,62 +184,81 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-white tracking-tight">Workers &amp; Machines Grid</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">Project Agents &amp; Cloud Machines</h2>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                {activeCount} active / {workers.length} total
+                {activeCount} running
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Stateless EC2 compute decoupled from persistent S3 worker state · Zero public port 22
+              Auto-snapshots state on idle · Pauses compute while waiting on you
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={hardStopActive}
-            onClick={() => setSpawnModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-40 transition cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Spawn Worker
-          </button>
-          <button
-            type="button"
-            onClick={onEmergencyStopAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-rose-200 text-xs font-semibold transition cursor-pointer"
-          >
-            <OctagonAlert className="w-3.5 h-3.5" />
-            Emergency Stop All
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={hardStopActive}
+          onClick={() => setSpawnModalOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          New Agent
+        </button>
       </div>
 
-      <div className="p-4 grid grid-cols-1 xl:grid-cols-2 gap-3.5">
-        {workers.map((worker) => {
-          const st = STATE_STYLES[worker.state];
-          const isGpu = worker.spec.compute.startsWith('gpu-');
-          return (
-            <div
-              key={worker.worker_id}
-              className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 flex flex-col justify-between gap-3.5 hover:border-slate-700 transition"
+      <div className="p-4 space-y-3">
+        {workers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center space-y-2.5">
+            <Server className="w-6 h-6 text-slate-500 mx-auto" />
+            <div className="text-xs font-medium text-slate-300">No cloud agents running</div>
+            <p className="text-xs text-slate-500 max-w-xs mx-auto">
+              Launch a Code CPU, GPU Render, or Desktop GPU machine with your chosen coding agent.
+            </p>
+            <button
+              type="button"
+              disabled={hardStopActive}
+              onClick={() => setSpawnModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition cursor-pointer"
             >
-              {/* Top row */}
-              <div className="space-y-2.5">
+              <Plus className="w-3.5 h-3.5" />
+              Launch First Agent
+            </button>
+          </div>
+        ) : (
+          workers.map((worker) => {
+            const st = STATE_STYLES[worker.state];
+            return (
+              <div
+                key={worker.worker_id}
+                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 space-y-3 hover:border-slate-700 transition"
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-white">{worker.name}</span>
-                      <span className="text-[11px] font-mono text-slate-500">{worker.worker_id}</span>
+                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-cyan-300">
+                        {presetLabelForWorker(worker)}
+                      </span>
                     </div>
                     <div className="flex items-center gap-2 mt-1 text-[11px] font-mono text-slate-400">
-                      <span className="text-cyan-300">{worker.agent}</span>
+                      <span className="text-slate-200">{worker.agent}</span>
                       <span>·</span>
-                      <span>{worker.instance_type}</span>
+                      <span className="inline-flex items-center gap-1">
+                        {worker.spec.os === 'windows' ? (
+                          <Monitor className="w-3 h-3 text-sky-400" />
+                        ) : (
+                          <Terminal className="w-3 h-3 text-emerald-400" />
+                        )}
+                        {worker.spec.os}
+                      </span>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Cpu className="w-3 h-3" />
+                        {worker.spec.compute}
+                      </span>
                       <span>·</span>
                       <span className={worker.gpu_paused ? 'text-emerald-400' : 'text-slate-300'}>
-                        {worker.gpu_paused ? '$0.00/hr (paused)' : `$${worker.hourly_rate_usd.toFixed(2)}/hr`}
+                        {worker.gpu_paused ? '$0.00/h (paused)' : `$${worker.hourly_rate_usd.toFixed(2)}/h`}
                       </span>
                     </div>
                   </div>
@@ -201,112 +271,68 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </span>
                 </div>
 
-                {/* Spec tags */}
-                <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
-                    {worker.spec.os === 'windows' ? <Monitor className="w-3 h-3 text-sky-400" /> : <Terminal className="w-3 h-3 text-emerald-400" />}
-                    {worker.spec.os}
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${
-                      isGpu
-                        ? 'bg-violet-500/10 border-violet-500/30 text-violet-300'
-                        : 'bg-slate-900 border-slate-800 text-slate-300'
-                    }`}
-                  >
-                    <Cpu className="w-3 h-3" />
-                    {worker.spec.compute}
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded border ${
-                      worker.spec.display === 'virtual-gui'
-                        ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300'
-                        : 'bg-slate-900 border-slate-800 text-slate-400'
-                    }`}
-                  >
-                    {worker.spec.display}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
-                    {worker.spec.pricing}
-                  </span>
-                  {worker.spec.scratch_nvme && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
-                      <HardDrive className="w-3 h-3" />
-                      nvme
-                    </span>
+                <div className="rounded-lg bg-[#0e121b] border border-slate-800/80 px-3 py-2 text-xs text-slate-300">
+                  {worker.current_task}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
+                  {worker.spec.display === 'virtual-gui' && (
+                    <button
+                      type="button"
+                      disabled={!worker.desktop_available || worker.state !== 'running'}
+                      onClick={() => onOpenDesktop(worker)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-xs transition cursor-pointer"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      Open Desktop
+                    </button>
                   )}
-                </div>
 
-                {/* Task & S3 Snapshot metadata */}
-                <div className="rounded-lg bg-[#0e121b] border border-slate-800/80 px-3 py-2 text-xs text-slate-300 space-y-1">
-                  <div className="line-clamp-2">{worker.current_task}</div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-500 pt-0.5">
-                    <span>S3 Snapshot #{worker.snapshot_seq} (tar.zst + handoff.json)</span>
-                    <span>
-                      Idle TTL {worker.spec.ttl_idle_minutes}m · Max {worker.spec.ttl_max_minutes}m
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Actions */}
-              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
-                {worker.spec.display === 'virtual-gui' && (
-                  <button
-                    type="button"
-                    disabled={!worker.dcv_available || worker.state !== 'running'}
-                    onClick={() => onOpenDcv(worker)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-xs transition cursor-pointer"
-                  >
-                    <Monitor className="w-3.5 h-3.5" />
-                    Open NICE DCV Stream
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={hardStopActive}
-                  onClick={() => openSwitchModal(worker)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 text-violet-300" />
-                  Snapshot &amp; Switch Agent
-                </button>
-
-                {worker.state === 'stopped' ? (
                   <button
                     type="button"
                     disabled={hardStopActive}
-                    onClick={() => onResumeWorker(worker.worker_id)}
-                    className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                    onClick={() => openSwitchModal(worker)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    Resume
+                    <RefreshCw className="w-3.5 h-3.5 text-violet-300" />
+                    Switch Agent
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onStopWorker(worker.worker_id)}
-                    className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-xs font-medium transition cursor-pointer"
-                  >
-                    <Square className="w-3 h-3" />
-                    Stop
-                  </button>
-                )}
+
+                  {worker.state === 'stopped' ? (
+                    <button
+                      type="button"
+                      disabled={hardStopActive}
+                      onClick={() => onResumeWorker(worker.worker_id)}
+                      className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Resume
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onStopWorker(worker.worker_id)}
+                      className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-xs font-medium transition cursor-pointer"
+                    >
+                      <Square className="w-3 h-3" />
+                      Stop
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
 
-      {/* Snapshot & Switch Agent Modal */}
+      {/* Switch Agent Modal */}
       {switchModalWorker && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
               <div className="flex items-center gap-2">
                 <Camera className="w-4 h-4 text-violet-400" />
-                <h3 className="text-sm font-semibold text-white">Snapshot &amp; Switch Agent</h3>
+                <h3 className="text-sm font-semibold text-white">Save Snapshot &amp; Switch Agent</h3>
               </div>
               <button
                 type="button"
@@ -318,33 +344,25 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             </div>
             <div className="p-5 space-y-4">
               <p className="text-xs text-slate-300 leading-relaxed">
-                Worker <span className="font-mono text-cyan-300">{switchModalWorker.name}</span> will upload a dual-track
-                S3 snapshot (native state archive + standardized <code className="font-mono">handoff.json</code>) and
-                reattach via ACP{' '}
-                <code className="font-mono text-emerald-300">
-                  {targetAgent === switchModalWorker.agent ? 'session/load' : 'session/new + handoff.json'}
-                </code>
-                .
+                <span className="font-mono text-cyan-300">{switchModalWorker.name}</span> will snapshot its current
+                session and workspace state to encrypted cloud storage, then hand off cleanly to the selected agent.
               </p>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-300">Target Agent Adapter</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['claude-code', 'codex', 'antigravity'] as AgentType[]).map((ag) => (
-                    <button
-                      key={ag}
-                      type="button"
-                      onClick={() => setTargetAgent(ag)}
-                      className={`px-2.5 py-2 rounded-lg border text-xs font-mono transition cursor-pointer ${
-                        targetAgent === ag
-                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                          : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
-                      }`}
-                    >
-                      {ag}
-                    </button>
-                  ))}
-                </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(['claude-code', 'codex', 'antigravity'] as AgentType[]).map((ag) => (
+                  <button
+                    key={ag}
+                    type="button"
+                    onClick={() => setTargetAgent(ag)}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-mono transition cursor-pointer ${
+                      targetAgent === ag
+                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                        : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                    }`}
+                  >
+                    {ag}
+                  </button>
+                ))}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -368,12 +386,15 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         </div>
       )}
 
-      {/* Spawn Worker Modal */}
+      {/* + New Agent Modal with 3 Preset Machine Cards + Collapsible Advanced */}
       {spawnModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden my-6">
             <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
-              <h3 className="text-sm font-semibold text-white">Spawn L1 Cloud Worker</h3>
+              <div>
+                <h3 className="text-sm font-semibold text-white">Launch Cloud Agent</h3>
+                <p className="text-xs text-slate-400">Pick an agent and cloud machine preset</p>
+              </div>
               <button
                 type="button"
                 onClick={() => setSpawnModalOpen(false)}
@@ -382,10 +403,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
             <form onSubmit={handleSpawnSubmit} className="p-5 space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <span className="text-slate-300">Worker Name</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1.5">
+                  <span className="text-slate-300 font-medium">Agent Name</span>
                   <input
                     required
                     value={spawnForm.name}
@@ -393,95 +415,127 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
                   />
                 </label>
-                <label className="space-y-1">
-                  <span className="text-slate-300">ACP Agent</span>
-                  <select
-                    value={spawnForm.agent}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, agent: e.target.value as AgentType })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  >
-                    <option value="claude-code">claude-code</option>
-                    <option value="codex">codex</option>
-                    <option value="antigravity">antigravity</option>
-                  </select>
-                </label>
+
+                <div className="space-y-1.5">
+                  <span className="text-slate-300 font-medium block">AI Coding Agent</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'claude-code', label: 'Claude' },
+                        { id: 'codex', label: 'Codex' },
+                        { id: 'antigravity', label: 'Antigravity' },
+                      ] as Array<{ id: AgentType; label: string }>
+                    ).map((ag) => (
+                      <button
+                        key={ag.id}
+                        type="button"
+                        onClick={() => setSpawnForm({ ...spawnForm, agent: ag.id })}
+                        className={`px-2 py-2 rounded-lg border font-medium transition cursor-pointer ${
+                          spawnForm.agent === ag.id
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                        }`}
+                      >
+                        {ag.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <label className="space-y-1">
-                  <span className="text-slate-300">OS</span>
-                  <select
-                    value={spawnForm.os}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, os: e.target.value as MachineOS })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  >
-                    <option value="windows">windows</option>
-                    <option value="linux">linux</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-300">Compute Tier</span>
-                  <select
-                    value={spawnForm.compute}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, compute: e.target.value as ComputeTier })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  >
-                    <option value="gpu-l4">gpu-l4</option>
-                    <option value="gpu-a10g">gpu-a10g</option>
-                    <option value="cpu-small">cpu-small</option>
-                    <option value="cpu-large">cpu-large</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-300">Display Mode</span>
-                  <select
-                    value={spawnForm.display}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, display: e.target.value as DisplayMode })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  >
-                    <option value="virtual-gui">virtual-gui</option>
-                    <option value="headless">headless</option>
-                  </select>
-                </label>
+              {/* 3 Preset Machine Cards */}
+              <div className="space-y-2">
+                <span className="text-slate-300 font-medium block">Machine Preset</span>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {PRESET_CARDS.map((card) => {
+                    const selected = spawnForm.preset === card.id;
+                    return (
+                      <button
+                        key={card.id}
+                        type="button"
+                        onClick={() => selectPreset(card.id)}
+                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                          selected
+                            ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-[0_0_16px_rgba(34,211,238,0.12)]'
+                            : 'bg-[#090b10] border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-semibold text-xs">{card.title}</span>
+                          <span className="font-mono text-[11px] text-cyan-300">{card.price}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400 mt-1.5 leading-snug">{card.specs}</div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <label className="space-y-1">
-                  <span className="text-slate-300">Pricing</span>
-                  <select
-                    value={spawnForm.pricing}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, pricing: e.target.value as PricingMode })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  >
-                    <option value="spot">spot</option>
-                    <option value="on-demand">on-demand</option>
-                  </select>
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-300">Idle TTL (min)</span>
-                  <input
-                    type="number"
-                    min={5}
-                    max={120}
-                    value={spawnForm.ttl_idle_minutes}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, ttl_idle_minutes: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-300">Max TTL (min)</span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={480}
-                    value={spawnForm.ttl_max_minutes}
-                    onChange={(e) => setSpawnForm({ ...spawnForm, ttl_max_minutes: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
-                  />
-                </label>
+              {/* Collapsible Advanced Options */}
+              <div className="rounded-xl border border-slate-800 bg-[#0a0d14] overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <span>Advanced compute &amp; auto-stop options</span>
+                  {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </button>
+
+                {showAdvanced && (
+                  <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-slate-800/80">
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Pricing</span>
+                      <select
+                        value={spawnForm.pricing}
+                        onChange={(e) => setSpawnForm({ ...spawnForm, pricing: e.target.value as PricingMode })}
+                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                      >
+                        <option value="spot">Spot (cheaper)</option>
+                        <option value="on-demand">On-Demand</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Compute Tier</span>
+                      <select
+                        value={spawnForm.compute}
+                        onChange={(e) => setSpawnForm({ ...spawnForm, compute: e.target.value as ComputeTier })}
+                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                      >
+                        <option value="cpu-small">cpu-small</option>
+                        <option value="cpu-large">cpu-large</option>
+                        <option value="gpu-l4">gpu-l4</option>
+                        <option value="gpu-a10g">gpu-a10g</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-slate-400">Idle Auto-Stop (m)</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={120}
+                        value={spawnForm.ttl_idle_minutes}
+                        onChange={(e) => setSpawnForm({ ...spawnForm, ttl_idle_minutes: Number(e.target.value) })}
+                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-2 pt-5 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={spawnForm.scratch_nvme}
+                        onChange={(e) => setSpawnForm({ ...spawnForm, scratch_nvme: e.target.checked })}
+                        className="rounded border-slate-700 bg-[#090b10]"
+                      />
+                      Fast NVMe Scratch
+                    </label>
+                  </div>
+                )}
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setSpawnModalOpen(false)}
@@ -493,7 +547,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   type="submit"
                   className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
                 >
-                  Provision Machine
+                  Launch Machine
                 </button>
               </div>
             </form>

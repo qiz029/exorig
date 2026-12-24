@@ -4,6 +4,7 @@ export type MachineOS = 'windows' | 'linux';
 export type ComputeTier = 'cpu-small' | 'cpu-large' | 'gpu-l4' | 'gpu-a10g';
 export type DisplayMode = 'headless' | 'virtual-gui';
 export type PricingMode = 'spot' | 'on-demand';
+export type MachinePreset = 'code-cpu' | 'gpu-render' | 'desktop-gpu';
 
 export type WorkerState =
   | 'idle'
@@ -27,8 +28,55 @@ export interface MachineSpec {
   ttl_max_minutes: number;
 }
 
+export interface ProjectRepoMount {
+  repo_id: string;
+  alias: string;
+  git_url: string;
+  default_branch: string;
+  mount_path: string;
+  large_file_policy: LargeFilePolicy;
+  last_synced_at?: string;
+  last_synced_sha?: string;
+}
+
+export interface Project {
+  project_id: string;
+  tenant_id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  default_machine_preset: MachinePreset;
+  default_agent: AgentType;
+  repos: ProjectRepoMount[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateProjectInput {
+  name: string;
+  description?: string;
+  default_machine_preset: MachinePreset;
+  default_agent: AgentType;
+  repos?: Array<Omit<ProjectRepoMount, 'repo_id' | 'last_synced_at' | 'last_synced_sha'>>;
+}
+
+export interface AddRepoInput {
+  alias: string;
+  git_url: string;
+  default_branch: string;
+  mount_path: string;
+  large_file_policy: LargeFilePolicy;
+}
+
+export interface BootstrapWorkspaceInput {
+  workspace_name: string;
+  budget_usd_monthly: number;
+  max_concurrent_machines: number;
+}
+
 export interface WorkerRecord {
   worker_id: string;
+  project_id?: string;
   name: string;
   tenant_id: string;
   agent: AgentType;
@@ -37,43 +85,42 @@ export interface WorkerRecord {
   instance_type: string;
   hourly_rate_usd: number;
   spec: MachineSpec;
-  acp_session_id: string;
+  session_id: string;
   load_session_supported: boolean;
   snapshot_seq: number;
   last_snapshot_uri?: string;
   current_task?: string;
   uptime_minutes: number;
   gpu_paused: boolean;
-  dcv_available: boolean;
+  desktop_available: boolean;
   region: string;
 }
 
 export interface DisplayStreamTicket {
   worker_id: string;
   machine_id: string;
-  dcv_url: string;
+  stream_url: string;
   expires_at: string;
   max_bitrate_kbps: number;
   session_mode: DisplayMode;
 }
 
-export type AcpUpdateKind = 'thought' | 'plan' | 'tool_call' | 'diff' | 'message' | 'system';
+export type ActivityEventKind = 'thought' | 'plan' | 'tool_call' | 'diff' | 'message' | 'system';
 
-export interface AcpDiffLine {
+export interface DiffLine {
   type: 'context' | 'add' | 'remove';
   content: string;
 }
 
-export interface AcpStreamEvent {
+export interface ActivityEvent {
   id: string;
-  jsonrpc: '2.0';
-  method: 'session/update' | 'session/request_permission' | 'session/prompt';
+  project_id?: string;
   timestamp: string;
   worker_id: string;
   worker_name: string;
   agent: AgentType;
   session_id: string;
-  kind: AcpUpdateKind;
+  kind: ActivityEventKind;
   title: string;
   body?: string;
   plan_steps?: Array<{ label: string; status: 'done' | 'active' | 'pending' }>;
@@ -81,12 +128,12 @@ export interface AcpStreamEvent {
   tool_args?: Record<string, string | number | boolean>;
   tool_status?: 'running' | 'completed' | 'blocked';
   diff_file?: string;
-  diff_lines?: AcpDiffLine[];
+  diff_lines?: DiffLine[];
 }
 
 export interface ApprovalRequest {
   request_id: string;
-  jsonrpc_id: string;
+  project_id?: string;
   worker_id: string;
   worker_name: string;
   agent: AgentType;
@@ -103,8 +150,9 @@ export interface ApprovalRequest {
   decision_note?: string;
 }
 
-export interface LeaseLock {
+export interface FileLock {
   lock_id: string;
+  project_id?: string;
   path: string;
   branch: string;
   worker_id: string;
@@ -120,14 +168,28 @@ export interface VisualPreviewArtifact {
   kind: 'screenshot' | 'recording' | 'diff_render';
   resolution: string;
   captured_at: string;
-  s3_uri: string;
+  artifact_uri: string;
   accent: 'cyan' | 'emerald' | 'amber' | 'violet';
   metrics: string;
 }
 
+export interface CheckpointExportEntry {
+  repo_id: string;
+  alias: string;
+  git_url: string;
+  mount_path: string;
+  skipped: boolean;
+  reason?: string;
+  branch?: string;
+  pr_url?: string;
+  policy: LargeFilePolicy;
+  changed_files?: number;
+}
+
 export interface SemanticCheckpoint {
   checkpoint_id: string;
-  lore_revision: string;
+  project_id?: string;
+  revision: string;
   branch: string;
   task_id: string;
   worker_id: string;
@@ -139,15 +201,10 @@ export interface SemanticCheckpoint {
   binary_bytes: number;
   changed_files: number;
   previews: VisualPreviewArtifact[];
-  exported_pr?: {
-    branch: string;
-    pr_url: string;
-    policy: LargeFilePolicy;
-    exported_at: string;
-  };
+  exported_prs?: CheckpointExportEntry[];
 }
 
-export interface TenantBudgetUsage {
+export interface WorkspaceBudgetUsage {
   tenant_id: string;
   tenant_name: string;
   billing_period: string;
@@ -161,8 +218,8 @@ export interface TenantBudgetUsage {
   hard_stop_triggered: boolean;
   last_metered_at: string;
   breakdown: {
-    hub_and_storage_usd: number;
-    cpu_workers_usd: number;
+    workspace_storage_usd: number;
+    cpu_machines_usd: number;
     gpu_spot_usd: number;
     gpu_ondemand_usd: number;
   };
@@ -231,6 +288,7 @@ export interface AuthSession {
     name: string;
     tenant_id: string;
     org_id?: string;
+    is_admin?: boolean;
     roles: string[];
   };
 }
@@ -247,8 +305,10 @@ export interface OidcConfig {
 }
 
 export interface SpawnWorkerInput {
+  project_id?: string;
   name: string;
   agent: AgentType;
+  preset: MachinePreset;
   os: MachineOS;
   compute: ComputeTier;
   display: DisplayMode;

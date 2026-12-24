@@ -22,6 +22,11 @@ import {
   type SnapshotIndexStore,
 } from './snapshot/index.js';
 import {
+  DynamoDbProjectStore,
+  InMemoryProjectStore,
+  ProjectService,
+} from './projects/index.js';
+import {
   CognitoIdentityAdmin,
   DynamoDbTenantStore,
   InMemoryByokVault,
@@ -177,6 +182,15 @@ async function main(): Promise<void> {
     ? new DynamoDbTenantStore({ tableName: tenantsTable, region })
     : new InMemoryTenantStore();
 
+  const l2GatewayUrl = process.env.EXORIG_L2_GATEWAY_URL;
+  const projectStore = tenantsTable
+    ? new DynamoDbProjectStore({ tableName: tenantsTable, region })
+    : new InMemoryProjectStore();
+  const projectService = new ProjectService({
+    store: projectStore,
+    l2GatewayUrl,
+  });
+
   let identityAdmin: IdentityAdmin;
   if (resolvedAuthProvider === 'cognito' && cognitoPoolId) {
     identityAdmin = new CognitoIdentityAdmin({
@@ -213,6 +227,8 @@ async function main(): Promise<void> {
     coordinator,
     jwtVerifier,
     tenantService,
+    projectService,
+    l2GatewayUrl,
     corsAllowedOrigins:
       corsAllowedOrigins.length > 0 ? corsAllowedOrigins : undefined,
   });

@@ -8,6 +8,7 @@ import {
   createDemoSession,
   getApiBearerToken,
   getOidcConfig,
+  isLocalDevHost,
   isOidcConfigured,
   loadStoredSession,
   refreshOidcTokens,
@@ -18,10 +19,12 @@ interface AuthContextValue {
   session: AuthSession | null;
   config: OidcConfig;
   oidcConfigured: boolean;
+  isLocalHost: boolean;
   loading: boolean;
   authError: string | null;
   loginWithOidc: (returnTo?: string, options?: BeginOidcLoginOptions) => Promise<void>;
   loginWithGoogleSso: (returnTo?: string) => Promise<void>;
+  refreshMe: () => Promise<AuthSession | null>;
   refreshSessionToken: () => Promise<void>;
   completeDemoOnboarding: (tenantId: string, role?: string) => void;
   enterDemoMode: (tenantId?: string, needsOnboarding?: boolean) => void;
@@ -36,7 +39,16 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const config = useMemo(() => getOidcConfig(), []);
   const oidcConfigured = useMemo(() => isOidcConfigured(config), [config]);
-  const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession());
+  const isLocalHost = useMemo(() => isLocalDevHost(), []);
+  const [session, setSession] = useState<AuthSession | null>(() => {
+    const stored = loadStoredSession();
+    // Never restore a local demo session on production hostnames
+    if (stored && stored.mode === 'demo' && !isLocalDevHost()) {
+      clearStoredSession();
+      return null;
+    }
+    return stored;
+  });
   const [loading, setLoading] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.location.pathname.startsWith('/auth/callback') : false,
   );
@@ -57,7 +69,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setAuthError(err instanceof Error ? err.message : 'OIDC callback failed');
+        setAuthError(err instanceof Error ? err.message : 'Sign-in callback failed');
         window.history.replaceState({}, '', '/');
       })
       .finally(() => {
@@ -69,7 +81,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  // Hydrate /api/v1/me when authenticated in live OIDC mode so needs_onboarding, tenant_id, and role stay authoritative
+  const refreshMe = useCallback(async (): Promise<AuthSession | null> => {
+    if (!session) return null;
+    if (session.mode !== 'oidc' || !config.apiBaseUrl) {
+      return session;
+    }
+    const token = getApiBearerToken(session);
+    const resp = await fetch(`${config.apiBaseUrl.replace(/\/+$/, '')}/api/v1/me`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(session.user.tenant_id ? { 'X-Tenant-Id': session.user.tenant_id } : {}),
+      },
+    });
+    if (!resp.ok) {
+      return session;
+    }
+    const me = (await resp.json()) as {
+      tenant_id?: string | null;
+      role?: string;
+      is_admin?: boolean;
+      needs_onboarding?: boolean;
+      email?: string;
+      name?: string;
+    };
+    const nextTenant = me.tenant_id ?? session.user.tenant_id ?? '';
+    const nextNeeds = typeof me.needs_onboarding === 'boolean' ? me.needs_onboarding : !nextTenant;
+    const nextRoles = [...session.user.roles];
+    if (me.role && !nextRoles.includes(me.role)) nextRoles.unshift(me.role);
+    if (me.is_admin && !nextRoles.includes('admin')) nextRoles.unshift('admin');
+    const updated: AuthSession = {
+      ...session,
+      needs_onboarding: nextNeeds,
+      user: {
+        ...session.user,
+        email: me.email ?? session.user.email,
+        name: me.name ?? session.user.name,
+        tenant_id: nextTenant,
+        is_admin: Boolean(me.is_admin || nextRoles.includes('admin') || nextRoles.includes('tenant-admin')),
+        roles: nextRoles,
+      },
+    };
+    saveSession(updated);
+    setSession(updated);
+    return updated;
+  }, [config.apiBaseUrl, session]);
+
+  // Hydrate /api/v1/me when authenticated in live mode so needs_onboarding, tenant_id, and is_admin stay authoritative
   useEffect(() => {
     if (!session || session.mode !== 'oidc' || !config.apiBaseUrl) return;
     let cancelled = false;
@@ -106,6 +163,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               email: me.email ?? prev.user.email,
               name: me.name ?? prev.user.name,
               tenant_id: nextTenant,
+              is_admin: Boolean(me.is_admin || nextRoles.includes('admin') || nextRoles.includes('tenant-admin')),
               roles: nextRoles,
             },
           };
@@ -127,7 +185,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await beginOidcLogin(returnTo ?? window.location.pathname + window.location.search, options);
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to initiate OIDC login');
+      setAuthError(err instanceof Error ? err.message : 'Failed to initiate sign-in');
     }
   }, []);
 
@@ -147,54 +205,61 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(updated);
       return;
     }
+    // First try re-fetching /api/v1/me (sufficient for invite mode without requiring re-login)
+    const refreshedMe = await refreshMe();
+    if (refreshedMe && !refreshedMe.needs_onboarding) {
+      return;
+    }
     if (session.refresh_token) {
       try {
         const refreshed = await refreshOidcTokens(session.refresh_token);
         setSession(refreshed);
         return;
       } catch {
-        // Fall through to fresh OIDC login
+        // Fall through to fresh sign-in
       }
     }
     await beginOidcLogin('/');
-  }, [session]);
+  }, [refreshMe, session]);
 
   const completeDemoOnboarding = useCallback((tenantId: string, role = 'admin') => {
     const updated = createDemoSession(tenantId, false);
     if (!updated.user.roles.includes(role)) {
       updated.user.roles = [role, ...updated.user.roles];
     }
+    updated.user.is_admin = role === 'admin' || updated.user.roles.includes('admin');
     saveSession(updated);
     setSession(updated);
     setAuthError(null);
   }, []);
 
   const enterDemoMode = useCallback((tenantId = 'tenant-alpha', needsOnboarding = false) => {
+    if (!isLocalHost) return;
     const demo = createDemoSession(tenantId, needsOnboarding);
     saveSession(demo);
     setSession(demo);
     setAuthError(null);
-  }, []);
+  }, [isLocalHost]);
 
   const switchDemoTenant = useCallback((tenantId: string) => {
+    if (!isLocalHost) return;
     const demo = createDemoSession(tenantId, false);
     saveSession(demo);
     setSession(demo);
-  }, []);
+  }, [isLocalHost]);
 
   const toggleAuthMode = useCallback(async () => {
+    if (!isLocalHost) return;
     if (session?.mode === 'demo') {
       if (!oidcConfigured) {
-        setAuthError(
-          'Live OIDC requires VITE_OIDC_AUTHORITY (or VITE_OIDC_AUTH_DOMAIN) and VITE_OIDC_CLIENT_ID.',
-        );
+        setAuthError('Live SSO requires VITE_OIDC_AUTHORITY and VITE_OIDC_CLIENT_ID.');
         return;
       }
       await loginWithOidc();
       return;
     }
     enterDemoMode(session?.user.tenant_id || 'tenant-alpha', false);
-  }, [enterDemoMode, loginWithOidc, oidcConfigured, session]);
+  }, [enterDemoMode, isLocalHost, loginWithOidc, oidcConfigured, session]);
 
   const logout = useCallback(() => {
     clearStoredSession();
@@ -209,10 +274,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       session,
       config,
       oidcConfigured,
+      isLocalHost,
       loading,
       authError,
       loginWithOidc,
       loginWithGoogleSso,
+      refreshMe,
       refreshSessionToken,
       completeDemoOnboarding,
       enterDemoMode,
@@ -225,10 +292,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       session,
       config,
       oidcConfigured,
+      isLocalHost,
       loading,
       authError,
       loginWithOidc,
       loginWithGoogleSso,
+      refreshMe,
       refreshSessionToken,
       completeDemoOnboarding,
       enterDemoMode,

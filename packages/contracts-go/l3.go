@@ -60,6 +60,7 @@ type WorkerRecord struct {
 	LatestSnapshotSeq int              `json:"latest_snapshot_seq"`
 	LatestSnapshotURI string           `json:"latest_snapshot_uri,omitempty"`
 	RepoID            string           `json:"repo_id,omitempty"`
+	ProjectID         string           `json:"project_id,omitempty"`
 	Branch            string           `json:"branch,omitempty"`
 	CreatedAt         time.Time        `json:"created_at"`
 	UpdatedAt         time.Time        `json:"updated_at"`
@@ -407,4 +408,73 @@ type ACPPermissionOutcome struct {
 
 type ACPSessionRequestPermissionResult struct {
 	Outcome ACPPermissionOutcome `json:"outcome"`
+}
+
+type MachinePreset string
+
+const (
+	MachinePresetCodeCPU    MachinePreset = "code-cpu"
+	MachinePresetGPURender  MachinePreset = "gpu-render"
+	MachinePresetDesktopGPU MachinePreset = "desktop-gpu"
+)
+
+type DefaultAgentKind string
+
+const (
+	DefaultAgentClaudeCode  DefaultAgentKind = "claude-code"
+	DefaultAgentCodex       DefaultAgentKind = "codex"
+	DefaultAgentAntigravity DefaultAgentKind = "antigravity"
+)
+
+type Project struct {
+	SchemaVersion        string             `json:"schema_version,omitempty"`
+	ProjectID            string             `json:"project_id"`
+	TenantID             string             `json:"tenant_id"`
+	Name                 string             `json:"name"`
+	Slug                 string             `json:"slug"`
+	Description          string             `json:"description,omitempty"`
+	DefaultMachinePreset MachinePreset      `json:"default_machine_preset"`
+	DefaultAgent         DefaultAgentKind   `json:"default_agent"`
+	Repos                []ProjectRepoMount `json:"repos"`
+	CreatedAt            time.Time          `json:"created_at"`
+	UpdatedAt            time.Time          `json:"updated_at"`
+}
+
+func (p Project) Validate() error {
+	if p.SchemaVersion != "" {
+		if err := validateSchemaVersion(p.SchemaVersion); err != nil {
+			return err
+		}
+	}
+	if err := validateIdentifier("project_id", p.ProjectID); err != nil {
+		return err
+	}
+	if err := validateTenantID(p.TenantID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("name", p.Name); err != nil {
+		return err
+	}
+	if !projectSlugRegexp.MatchString(p.Slug) {
+		return fmt.Errorf("invalid slug %q", p.Slug)
+	}
+	switch p.DefaultMachinePreset {
+	case MachinePresetCodeCPU, MachinePresetGPURender, MachinePresetDesktopGPU:
+	default:
+		return fmt.Errorf("invalid default_machine_preset %q", p.DefaultMachinePreset)
+	}
+	switch p.DefaultAgent {
+	case DefaultAgentClaudeCode, DefaultAgentCodex, DefaultAgentAntigravity:
+	default:
+		return fmt.Errorf("invalid default_agent %q", p.DefaultAgent)
+	}
+	for i, m := range p.Repos {
+		if err := m.Validate(); err != nil {
+			return fmt.Errorf("repos[%d]: %w", i, err)
+		}
+	}
+	if err := validateTimestamp("created_at", p.CreatedAt); err != nil {
+		return err
+	}
+	return validateTimestamp("updated_at", p.UpdatedAt)
 }

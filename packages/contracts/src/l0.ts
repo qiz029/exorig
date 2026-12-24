@@ -84,3 +84,14 @@ export const BudgetHardStopEventSchema = z
   })
   .strict();
 export type BudgetHardStopEvent = z.infer<typeof BudgetHardStopEventSchema>;
+
+export const BootstrapWorkspaceRequestSchema = z
+  .object({
+    workspace_name: z.string().min(1).max(128),
+    budget_usd_monthly: z.number().positive(),
+    max_concurrent_machines: z.number().int().min(1),
+  })
+  .strict();
+export type BootstrapWorkspaceRequest = z.infer<
+  typeof BootstrapWorkspaceRequestSchema
+>;
