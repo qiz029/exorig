@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { FolderGit2, GitBranch, Lock, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Container, FolderGit2, GitBranch, Lock, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import type {
   AddRepoInput,
   GitHubAccessibleRepo,
   GitHubConnectionStatus,
   LargeFilePolicy,
   Project,
+  UpdateProjectInput,
 } from '../types/exorig';
 import { GitHubConnectionCard } from './GitHubConnectionCard';
 
@@ -17,6 +18,7 @@ interface ReposPanelProps {
   onSaveGitHubPat: (token: string) => Promise<void>;
   onDeleteGitHubPat: () => Promise<void>;
   onCreateProjectClick: () => void;
+  onUpdateProject?: (projectId: string, patch: UpdateProjectInput) => Promise<void>;
   onAddRepo: (projectId: string, input: AddRepoInput) => Promise<void>;
   onDeleteRepo: (projectId: string, repoId: string) => Promise<void>;
   onSyncRepos: (projectId: string) => Promise<void>;
@@ -30,6 +32,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
   onSaveGitHubPat,
   onDeleteGitHubPat,
   onCreateProjectClick,
+  onUpdateProject,
   onAddRepo,
   onDeleteRepo,
   onSyncRepos,
@@ -44,6 +47,14 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [defaultImageDraft, setDefaultImageDraft] = useState(project?.default_image_id ?? '');
+  const [savingDefaultImage, setSavingDefaultImage] = useState(false);
+  const [defaultImageSaved, setDefaultImageSaved] = useState(false);
+
+  useEffect(() => {
+    setDefaultImageDraft(project?.default_image_id ?? '');
+    setDefaultImageSaved(false);
+  }, [project?.project_id, project?.default_image_id]);
 
   const filteredGitHubRepos = useMemo(() => {
     const q = repoSearch.trim().toLowerCase();
@@ -110,6 +121,24 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to attach repository');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveDefaultImage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateProject) return;
+    setSavingDefaultImage(true);
+    setDefaultImageSaved(false);
+    setError(null);
+    try {
+      await onUpdateProject(project.project_id, {
+        default_image_id: defaultImageDraft.trim(),
+      });
+      setDefaultImageSaved(true);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update default environment image');
+    } finally {
+      setSavingDefaultImage(false);
     }
   };
 
@@ -194,6 +223,49 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
             {error}
           </div>
         )}
+
+        {/* Project Default Environment Image */}
+        <form
+          onSubmit={(e) => void handleSaveDefaultImage(e)}
+          className="rounded-xl border border-slate-800 bg-[#0a0d14] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-7 w-7 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center text-cyan-400 shrink-0">
+              <Container className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-white">Default Environment Image</span>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-cyan-200 truncate max-w-[260px]">
+                  {project.default_image_id?.trim() ? project.default_image_id : 'Platform Default'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Inherited automatically by every new agent launched in this project unless overridden.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-1 sm:flex-initial min-w-[260px]">
+            <input
+              aria-label="Default Environment Image"
+              value={defaultImageDraft}
+              onChange={(e) => {
+                setDefaultImageDraft(e.target.value);
+                setDefaultImageSaved(false);
+              }}
+              placeholder="ghcr.io/org/dev-env:latest (blank = Platform Default)"
+              className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            />
+            <button
+              type="submit"
+              disabled={!onUpdateProject || savingDefaultImage}
+              className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40 border border-cyan-500/40 text-cyan-200 font-semibold text-xs transition cursor-pointer shrink-0"
+            >
+              {savingDefaultImage ? 'Saving...' : defaultImageSaved ? 'Saved' : 'Save Default'}
+            </button>
+          </div>
+        </form>
 
         {githubRepos.length > 0 && (
           <div className="rounded-xl border border-cyan-500/25 bg-[#0a0d14] p-3.5 space-y-2.5 text-xs">

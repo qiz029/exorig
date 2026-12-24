@@ -18,9 +18,11 @@ import type {
   GitHubCallbackResult,
   GitHubConnectionStatus,
   LargeFilePolicy,
+  ListWorkerArtifactsResponse,
   MeResponse,
   Project,
   ProjectRepoMount,
+  PullWorkerArtifactResponse,
   PushWorkerInput,
   PushWorkerResult,
   RedeemInviteResult,
@@ -28,6 +30,7 @@ import type {
   SpawnWorkerInput,
   TenantInvite,
   TenantProfile,
+  UpdateProjectInput,
   WorkerLogsResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
@@ -302,6 +305,17 @@ export class ExoRigApiClient {
     return 'project' in raw ? raw.project : raw;
   }
 
+  async updateProject(projectId: string, patch: UpdateProjectInput): Promise<Project> {
+    const raw = await this.request<Project | { project: Project }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return 'project' in raw ? raw.project : raw;
+  }
+
   async deleteProject(projectId: string): Promise<void> {
     await this.request(`/api/v1/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
   }
@@ -462,6 +476,24 @@ export class ExoRigApiClient {
         : raw.lastSnapshotError
           ? String(raw.lastSnapshotError)
           : undefined,
+      total_billed_seconds:
+        raw.total_billed_seconds !== undefined || raw.totalBilledSeconds !== undefined
+          ? Number(raw.total_billed_seconds ?? raw.totalBilledSeconds)
+          : undefined,
+      estimated_cost_usd:
+        raw.estimated_cost_usd !== undefined || raw.estimatedCostUsd !== undefined
+          ? Number(raw.estimated_cost_usd ?? raw.estimatedCostUsd)
+          : undefined,
+      last_pushed_branch: raw.last_pushed_branch
+        ? String(raw.last_pushed_branch)
+        : raw.lastPushedBranch
+          ? String(raw.lastPushedBranch)
+          : undefined,
+      last_pr_url: raw.last_pr_url
+        ? String(raw.last_pr_url)
+        : raw.lastPrUrl
+          ? String(raw.lastPrUrl)
+          : undefined,
       current_task:
         state === 'booting'
           ? `Booting (${String(raw.boot_phase ?? raw.bootPhase ?? 'provisioning_machine').replace(/_/g, ' ')})...`
@@ -581,15 +613,61 @@ export class ExoRigApiClient {
     };
   }
 
-  async snapshotAndSwitchAgent(workerId: string, targetAgent: AgentType): Promise<WorkerRecord> {
+  async snapshotAndSwitchAgent(workerId: string, targetAgent?: AgentType): Promise<WorkerRecord> {
     const raw = await this.request<Record<string, unknown>>(
       `/api/v1/workers/${encodeURIComponent(workerId)}/resume`,
       {
         method: 'POST',
-        body: JSON.stringify({ agentProfile: targetAgent, agent: targetAgent }),
+        body: JSON.stringify({
+          async: true,
+          ...(targetAgent ? { agentProfile: targetAgent, agent: targetAgent } : {}),
+        }),
       },
     );
     return this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
+  }
+
+  async deleteWorker(workerId: string): Promise<void> {
+    await this.request(`/api/v1/workers/${encodeURIComponent(workerId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async listWorkerArtifacts(workerId: string): Promise<ListWorkerArtifactsResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/artifacts`,
+    );
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      artifacts: Array.isArray(raw.artifacts)
+        ? (raw.artifacts as ListWorkerArtifactsResponse['artifacts'])
+        : [],
+    };
+  }
+
+  async pullWorkerArtifact(
+    workerId: string,
+    path: string,
+    filename?: string,
+  ): Promise<PullWorkerArtifactResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/artifacts/pull`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          path,
+          ...(filename ? { filename } : {}),
+        }),
+      },
+    );
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      key: String(raw.key ?? ''),
+      filename: String(raw.filename ?? filename ?? ''),
+      size_bytes: Number(raw.size_bytes ?? 0),
+      content_type: String(raw.content_type ?? 'application/octet-stream'),
+      preview_url: raw.preview_url ? String(raw.preview_url) : undefined,
+    };
   }
 
   emergencyStopAll(): Promise<{ stopped_worker_ids?: string[]; stopped?: string[] }> {

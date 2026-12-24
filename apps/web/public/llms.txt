@@ -64,7 +64,12 @@ claude mcp add exorig -- exorig mcp
 - `exorig_spawn_worker` — Launch a cloud agent with preset (`code-cpu`, `gpu-render`, `desktop-gpu`), `vcpu` (4/8/16), `memory_gb`, custom `image_id`, provider (`auto`, `aws-ec2`, `modal`), and credential profile
 - `exorig_prompt_worker` — Send a follow-up prompt instruction to a running cloud agent
 - `exorig_push_worker` — Commit & push a worker's branch to GitHub and open a Pull Request
+- `exorig_worker_logs` — Inspect or stream live worker boot, agent, and snapshot logs
 - `exorig_stop_worker` — Snapshot state and stop a cloud machine
+- `exorig_resume_worker` — Asynchronously resume a stopped worker from its latest snapshot
+- `exorig_delete_worker` — Permanently delete a stopped worker record
+- `exorig_list_artifacts` — List S3 artifacts with preview URLs for a worker
+- `exorig_pull_artifact` — Pull a file from a worker container into S3 artifacts
 - `exorig_list_checkpoints` — List verified workspace checkpoints
 - `exorig_export_checkpoint` — Export a checkpoint to a dedicated `exorig/cp-*` GitHub Pull Request branch
 
@@ -94,17 +99,24 @@ exorig git connect
 exorig git repos --json
 exorig git sync --from-gh
 
-# Projects & repository mounts
+# Projects, default images & repository mounts
 exorig project list --json
-exorig project create "Core Platform"
+exorig project create "Core Platform" --default-image <registry-tag>
+exorig project update <project-id> --default-image <registry-tag>
 exorig project repo add <project-id> --alias app --url https://github.com/org/app.git --mount app
 
-# Cloud agents, multi-core CPU, branch push/PR & checkpoints
+# Cloud agents, multi-core CPU, live logs, artifacts, branch push/PR & checkpoints
 exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --image <custom-image-ref>
 exorig worker prompt <worker-id> --prompt "Run test suite and fix failures"
+exorig worker logs <worker-id> --follow
+exorig worker artifacts <worker-id> --json
+exorig worker pull-artifact <worker-id> --path /workspace/output/preview.png
+exorig artifact upload ./preview.png --worker <worker-id>
 exorig worker push <worker-id> --branch exorig/feature-work --message "Implement changes"
 exorig worker list --json
 exorig worker stop <worker-id>
+exorig worker resume <worker-id>
+exorig worker delete <worker-id>
 exorig checkpoint list --json
 exorig checkpoint export <checkpoint-id> --policy manifest-pointer
 

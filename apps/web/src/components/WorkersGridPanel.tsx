@@ -2,20 +2,32 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
+  Check,
   ChevronDown,
   ChevronUp,
+  Clock,
+  Copy,
   Cpu,
+  Download,
   ExternalLink,
+  FileText,
   GitPullRequest,
+  Image as ImageIcon,
+  Layers,
   Loader2,
+  Maximize2,
+  Minimize2,
   Monitor,
+  Pause,
   Play,
   Plus,
   RefreshCw,
   ScrollText,
+  Send,
   Server,
   Square,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -25,18 +37,22 @@ import type {
   CredentialProfileMetadata,
   CredentialProvider,
   DisplayMode,
+  ListWorkerArtifactsResponse,
   MachineOS,
   MachinePreset,
   MachineProviderKind,
   PricingMode,
+  PullWorkerArtifactResponse,
   PushWorkerResult,
   SpawnWorkerInput,
+  WorkerArtifact,
   WorkerLogEntry,
   WorkerLogsResponse,
   WorkerRecord,
   WorkerState,
 } from '../types/exorig';
 import {
+  formatUsd,
   normalizeIntegerDraftOnBlur,
   sanitizeIntegerDraft,
 } from '../utils/numericInput';
@@ -45,6 +61,7 @@ interface WorkersGridPanelProps {
   workers: WorkerRecord[];
   credentials: CredentialProfileMetadata[];
   activeProjectId?: string;
+  projectDefaultImage?: string;
   defaultPreset?: MachinePreset;
   defaultAgent?: AgentType;
   hardStopActive: boolean;
@@ -52,11 +69,41 @@ interface WorkersGridPanelProps {
   onExternalSpawnHandled?: () => void;
   onOpenDesktop: (worker: WorkerRecord) => void;
   onSnapshotAndSwitch: (workerId: string, nextAgent: AgentType) => void;
+  onSendPrompt?: (workerId: string, prompt: string) => Promise<void>;
   onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
   onFetchWorkerLogs?: (workerId: string, since: number, tail?: number) => Promise<WorkerLogsResponse>;
+  onListArtifacts?: (workerId: string) => Promise<ListWorkerArtifactsResponse>;
+  onPullArtifact?: (workerId: string, path: string, filename?: string) => Promise<PullWorkerArtifactResponse>;
+  onDeleteWorker?: (workerId: string) => Promise<void>;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
   onSpawnWorker: (input: SpawnWorkerInput) => void;
+}
+
+type WorkerFilterTab = 'all' | 'active' | 'stopped';
+type LogSourceFilter = 'all' | 'agent' | 'hub';
+
+function formatRuntimeDuration(totalSeconds?: number, uptimeMinutes?: number): string {
+  const secs =
+    totalSeconds !== undefined && totalSeconds > 0
+      ? Math.floor(totalSeconds)
+      : uptimeMinutes !== undefined && uptimeMinutes > 0
+        ? Math.floor(uptimeMinutes * 60)
+        : 0;
+  if (secs <= 0) return '0m';
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatArtifactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
 }
 
 const PRESET_CARDS: Array<{
@@ -155,6 +202,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   workers,
   credentials,
   activeProjectId,
+  projectDefaultImage,
   defaultPreset = 'code-cpu',
   defaultAgent = 'claude-code',
   hardStopActive,
@@ -162,12 +210,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onExternalSpawnHandled,
   onOpenDesktop,
   onSnapshotAndSwitch,
+  onSendPrompt,
   onPushWorker,
   onFetchWorkerLogs,
+  onListArtifacts,
+  onPullArtifact,
+  onDeleteWorker,
   onStopWorker,
   onResumeWorker,
   onSpawnWorker,
 }) => {
+  const [workerFilter, setWorkerFilter] = useState<WorkerFilterTab>('all');
   const [switchModalWorker, setSwitchModalWorker] = useState<WorkerRecord | null>(null);
   const [targetAgent, setTargetAgent] = useState<AgentType>('codex');
   const [spawnModalOpen, setSpawnModalOpen] = useState(false);
@@ -175,12 +228,31 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [pushingWorkerId, setPushingWorkerId] = useState<string | null>(null);
   const [pushResults, setPushResults] = useState<Record<string, PushWorkerResult>>({});
   const [pushErrors, setPushErrors] = useState<Record<string, string>>({});
+  const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
+  const [sendingPromptWorkerId, setSendingPromptWorkerId] = useState<string | null>(null);
+  const [confirmDeleteWorkerId, setConfirmDeleteWorkerId] = useState<string | null>(null);
+  const [deletingWorkerId, setDeletingWorkerId] = useState<string | null>(null);
+
+  // Logs drawer state
   const [openLogsWorkerId, setOpenLogsWorkerId] = useState<string | null>(null);
   const [logsByWorker, setLogsByWorker] = useState<Record<string, WorkerLogEntry[]>>({});
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsError, setLogsError] = useState<string | null>(null);
+  const [logSourceFilter, setLogSourceFilter] = useState<LogSourceFilter>('all');
+  const [logAutoScroll, setLogAutoScroll] = useState(true);
+  const [logExpanded, setLogExpanded] = useState(false);
+  const [copiedLogs, setCopiedLogs] = useState(false);
   const logCursorRef = useRef<Record<string, number>>({});
   const logContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Artifacts drawer & lightbox state
+  const [openArtifactsWorkerId, setOpenArtifactsWorkerId] = useState<string | null>(null);
+  const [artifactsByWorker, setArtifactsByWorker] = useState<Record<string, WorkerArtifact[]>>({});
+  const [artifactsLoading, setArtifactsLoading] = useState(false);
+  const [artifactsError, setArtifactsError] = useState<string | null>(null);
+  const [pullPathDraft, setPullPathDraft] = useState('');
+  const [pullingArtifact, setPullingArtifact] = useState(false);
+  const [lightboxArtifact, setLightboxArtifact] = useState<WorkerArtifact | null>(null);
 
   const initialPreset = PRESET_CARDS.find((p) => p.id === defaultPreset) ?? PRESET_CARDS[0];
   const [spawnForm, setSpawnForm] = useState<SpawnWorkerInput>({
@@ -254,26 +326,65 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     };
 
     void pollLogs(true);
-    const timer = window.setInterval(() => {
+    const timer = globalThis.setInterval(() => {
       void pollLogs(false);
     }, 2000);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      globalThis.clearInterval(timer);
     };
   }, [openLogsWorkerId, onFetchWorkerLogs]);
 
   useEffect(() => {
+    if (!logAutoScroll) return;
     const el = logContainerRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [openLogsWorkerId, logsByWorker]);
+  }, [logAutoScroll, openLogsWorkerId, logsByWorker]);
 
-  const activeCount = workers.filter(
-    (w) => w.state === 'running' || w.state === 'snapshotting' || w.state === 'booting' || w.state === 'provisioning',
-  ).length;
+  useEffect(() => {
+    if (!openArtifactsWorkerId || !onListArtifacts) return;
+    let cancelled = false;
+    const workerId = openArtifactsWorkerId;
+    setArtifactsLoading(true);
+    setArtifactsError(null);
+    onListArtifacts(workerId)
+      .then((res) => {
+        if (!cancelled) {
+          setArtifactsByWorker((prev) => ({ ...prev, [workerId]: res.artifacts }));
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setArtifactsError(err instanceof Error ? err.message : 'Failed to load artifacts');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setArtifactsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openArtifactsWorkerId, onListArtifacts]);
+
+  const isWorkerActive = (w: WorkerRecord) =>
+    w.state === 'running' ||
+    w.state === 'awaiting_approval' ||
+    w.state === 'snapshotting' ||
+    w.state === 'booting' ||
+    w.state === 'provisioning' ||
+    w.state === 'restoring';
+
+  const activeCount = workers.filter(isWorkerActive).length;
+  const stoppedCount = workers.filter((w) => !isWorkerActive(w)).length;
+  const visibleWorkers =
+    workerFilter === 'active'
+      ? workers.filter(isWorkerActive)
+      : workerFilter === 'stopped'
+        ? workers.filter((w) => !isWorkerActive(w))
+        : workers;
 
   const selectPreset = (presetId: MachinePreset) => {
     const p = PRESET_CARDS.find((c) => c.id === presetId) ?? PRESET_CARDS[0];
@@ -317,6 +428,74 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       }));
     } finally {
       setPushingWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
+  const handleQuickPromptSubmit = async (e: React.FormEvent, workerId: string) => {
+    e.preventDefault();
+    const text = (promptDrafts[workerId] ?? '').trim();
+    if (!text || !onSendPrompt) return;
+    setSendingPromptWorkerId(workerId);
+    try {
+      await onSendPrompt(workerId, text);
+      setPromptDrafts((prev) => ({ ...prev, [workerId]: '' }));
+    } finally {
+      setSendingPromptWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
+  const handleConfirmDelete = async (workerId: string) => {
+    if (!onDeleteWorker) return;
+    setDeletingWorkerId(workerId);
+    try {
+      await onDeleteWorker(workerId);
+      setConfirmDeleteWorkerId(null);
+    } finally {
+      setDeletingWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
+  const handlePullArtifactSubmit = async (e: React.FormEvent, workerId: string) => {
+    e.preventDefault();
+    const cleanPath = pullPathDraft.trim();
+    if (!cleanPath || !onPullArtifact) return;
+    setPullingArtifact(true);
+    setArtifactsError(null);
+    try {
+      const pulled = await onPullArtifact(workerId, cleanPath);
+      setArtifactsByWorker((prev) => {
+        const list = prev[workerId] ?? [];
+        const nextItem: WorkerArtifact = {
+          key: pulled.key,
+          filename: pulled.filename,
+          content_type: pulled.content_type,
+          size_bytes: pulled.size_bytes,
+          preview_url: pulled.preview_url,
+          last_modified: new Date().toISOString(),
+        };
+        return {
+          ...prev,
+          [workerId]: [nextItem, ...list.filter((a) => a.key !== pulled.key)],
+        };
+      });
+      setPullPathDraft('');
+    } catch (err: unknown) {
+      setArtifactsError(err instanceof Error ? err.message : 'Failed to pull artifact from machine');
+    } finally {
+      setPullingArtifact(false);
+    }
+  };
+
+  const handleCopyLogs = async (entries: WorkerLogEntry[]) => {
+    const text = entries.map((e) => `[${e.timestamp}] [${e.source}] ${e.message}`).join('\n');
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      }
+      setCopiedLogs(true);
+      window.setTimeout(() => setCopiedLogs(false), 1800);
+    } catch {
+      // Ignore clipboard permission errors
     }
   };
 
@@ -374,6 +553,32 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       </div>
 
       <div className="p-4 space-y-3">
+        {workers.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+            {(
+              [
+                { id: 'all', label: `All (${workers.length})` },
+                { id: 'active', label: `Active (${activeCount})` },
+                { id: 'stopped', label: `Stopped (${stoppedCount})` },
+              ] as Array<{ id: WorkerFilterTab; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={workerFilter === tab.id}
+                onClick={() => setWorkerFilter(tab.id)}
+                className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                  workerFilter === tab.id
+                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                    : 'bg-[#0a0d14] border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {workers.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center space-y-2.5">
             <Server className="w-6 h-6 text-slate-500 mx-auto" />
@@ -391,12 +596,27 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               Launch First Agent
             </button>
           </div>
+        ) : visibleWorkers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+            No {workerFilter} agents in this view.
+          </div>
         ) : (
-          workers.map((worker) => {
+          visibleWorkers.map((worker) => {
             const st = STATE_STYLES[worker.state];
+            const runtimeStr = formatRuntimeDuration(worker.total_billed_seconds, worker.uptime_minutes);
+            const rawLogs = logsByWorker[worker.worker_id] ?? [];
+            const filteredLogs =
+              logSourceFilter === 'all'
+                ? rawLogs
+                : rawLogs.filter((entry) => entry.source.toLowerCase() === logSourceFilter);
+            const workerArtifacts = artifactsByWorker[worker.worker_id] ?? [];
+            const pushedPrUrl = pushResults[worker.worker_id]?.pr_url ?? worker.last_pr_url;
+            const pushedBranch = pushResults[worker.worker_id]?.branch ?? worker.last_pushed_branch;
+
             return (
               <div
                 key={worker.worker_id}
+                data-testid={`worker-card-${worker.worker_id}`}
                 className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 space-y-3 hover:border-slate-700 transition"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -450,6 +670,39 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {worker.gpu_paused ? '$0.00/h (paused)' : `$${worker.hourly_rate_usd.toFixed(2)}/h`}
                       </span>
                     </div>
+
+                    {/* Per-worker live telemetry pills: runtime, spend, snapshot #seq, branch/PR */}
+                    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] font-mono text-slate-400">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800">
+                        <Clock className="w-2.5 h-2.5 text-slate-500" />
+                        {runtimeStr}
+                      </span>
+                      {worker.estimated_cost_usd !== undefined && (
+                        <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-cyan-300">
+                          Est. {formatUsd(worker.estimated_cost_usd)}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-slate-300">
+                        <Layers className="w-2.5 h-2.5 text-violet-400" />
+                        snap #{worker.snapshot_seq}
+                      </span>
+                      {pushedPrUrl ? (
+                        <a
+                          href={pushedPrUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:text-emerald-200"
+                        >
+                          <GitPullRequest className="w-2.5 h-2.5" />
+                          {pushedBranch || 'Open PR'}
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      ) : pushedBranch ? (
+                        <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-emerald-300">
+                          {pushedBranch}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
 
                   <span
@@ -478,6 +731,42 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <span>{worker.last_snapshot_error}</span>
                     </div>
                   </div>
+                )}
+
+                {/* Inline quick follow-up prompt on running workers */}
+                {worker.state === 'running' && onSendPrompt && (
+                  <form
+                    onSubmit={(e) => void handleQuickPromptSubmit(e, worker.worker_id)}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      aria-label={`Quick prompt for ${worker.name}`}
+                      value={promptDrafts[worker.worker_id] ?? ''}
+                      onChange={(e) =>
+                        setPromptDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
+                      }
+                      disabled={hardStopActive || sendingPromptWorkerId === worker.worker_id}
+                      placeholder="Send quick follow-up instruction..."
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-[#090b10] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={
+                        hardStopActive ||
+                        sendingPromptWorkerId === worker.worker_id ||
+                        !(promptDrafts[worker.worker_id] ?? '').trim()
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 disabled:opacity-40 text-cyan-200 text-xs font-medium transition cursor-pointer shrink-0"
+                    >
+                      {sendingPromptWorkerId === worker.worker_id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      {sendingPromptWorkerId === worker.worker_id ? 'Sending...' : 'Send'}
+                    </button>
+                  </form>
                 )}
 
                 <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
@@ -536,16 +825,65 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
 
-                  {worker.state === 'stopped' ? (
+                  {onListArtifacts && (
                     <button
                       type="button"
-                      disabled={hardStopActive}
-                      onClick={() => onResumeWorker(worker.worker_id)}
-                      className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                      onClick={() =>
+                        setOpenArtifactsWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                        openArtifactsWorkerId === worker.worker_id
+                          ? 'bg-violet-500/15 border-violet-500/40 text-violet-200'
+                          : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200'
+                      }`}
                     >
-                      <Play className="w-3.5 h-3.5" />
-                      Resume
+                      <ImageIcon className="w-3.5 h-3.5 text-violet-300" />
+                      Artifacts
                     </button>
+                  )}
+
+                  {worker.state === 'stopped' ? (
+                    <div className="ml-auto flex items-center gap-1.5">
+                      {onDeleteWorker &&
+                        (confirmDeleteWorkerId === worker.worker_id ? (
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px]">
+                            <button
+                              type="button"
+                              disabled={deletingWorkerId === worker.worker_id}
+                              onClick={() => void handleConfirmDelete(worker.worker_id)}
+                              className="px-2 py-0.5 rounded bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold cursor-pointer"
+                            >
+                              {deletingWorkerId === worker.worker_id ? 'Deleting...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteWorkerId(null)}
+                              className="px-1.5 py-0.5 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteWorkerId(worker.worker_id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-200 text-xs font-medium transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete
+                          </button>
+                        ))}
+
+                      <button
+                        type="button"
+                        disabled={hardStopActive}
+                        onClick={() => onResumeWorker(worker.worker_id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Resume
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"
@@ -597,24 +935,66 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     data-testid={`worker-logs-drawer-${worker.worker_id}`}
                     className="rounded-lg border border-slate-800 bg-[#07090e] overflow-hidden"
                   >
-                    <div className="px-3 py-1.5 border-b border-slate-800/90 bg-[#0d111a] flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <div className="px-3 py-2 border-b border-slate-800/90 bg-[#0d111a] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
                       <span className="flex items-center gap-1.5">
                         <Terminal className="w-3 h-3 text-cyan-400" />
                         Live Output · {worker.worker_id}
+                        <span className="text-slate-500">
+                          ({logsLoading ? 'Loading...' : `${filteredLogs.length} lines`})
+                        </span>
                       </span>
-                      <span className="text-slate-500">
-                        {logsLoading ? 'Loading...' : `${(logsByWorker[worker.worker_id] ?? []).length} lines`}
-                      </span>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(['all', 'agent', 'hub'] as LogSourceFilter[]).map((src) => (
+                          <button
+                            key={src}
+                            type="button"
+                            aria-pressed={logSourceFilter === src}
+                            onClick={() => setLogSourceFilter(src)}
+                            className={`px-2 py-0.5 rounded border text-[10px] capitalize cursor-pointer ${
+                              logSourceFilter === src
+                                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {src}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setLogAutoScroll((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 bg-slate-900 hover:border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                        >
+                          {logAutoScroll ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
+                          {logAutoScroll ? 'Auto-scroll' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLogExpanded((v) => !v)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 bg-slate-900 hover:border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                        >
+                          {logExpanded ? <Minimize2 className="w-2.5 h-2.5" /> : <Maximize2 className="w-2.5 h-2.5" />}
+                          {logExpanded ? 'Compact' : 'Expand'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyLogs(filteredLogs)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 bg-slate-900 hover:border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                        >
+                          {copiedLogs ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
+                          {copiedLogs ? 'Copied' : 'Copy Logs'}
+                        </button>
+                      </div>
                     </div>
                     <div
                       ref={logContainerRef}
-                      className="max-h-56 overflow-y-auto p-3 font-mono text-[11px] space-y-1 leading-relaxed"
+                      className={`${logExpanded ? 'max-h-[460px]' : 'max-h-56'} overflow-y-auto p-3 font-mono text-[11px] space-y-1 leading-relaxed`}
                     >
                       {logsError && <div className="text-rose-300">{logsError}</div>}
-                      {(logsByWorker[worker.worker_id] ?? []).length === 0 && !logsLoading && !logsError ? (
+                      {filteredLogs.length === 0 && !logsLoading && !logsError ? (
                         <div className="text-slate-500">Waiting for worker output...</div>
                       ) : (
-                        (logsByWorker[worker.worker_id] ?? []).map((entry) => (
+                        filteredLogs.map((entry) => (
                           <div
                             key={entry.seq}
                             className={
@@ -630,6 +1010,106 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             <span className="whitespace-pre-wrap break-words">{entry.message}</span>
                           </div>
                         ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {openArtifactsWorkerId === worker.worker_id && (
+                  <div
+                    data-testid={`worker-artifacts-drawer-${worker.worker_id}`}
+                    className="rounded-lg border border-slate-800 bg-[#07090e] overflow-hidden"
+                  >
+                    <div className="px-3 py-2 border-b border-slate-800/90 bg-[#0d111a] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+                      <span className="flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-violet-400" />
+                        Artifacts · {worker.worker_id}
+                      </span>
+                      <span className="text-slate-500">
+                        {artifactsLoading ? 'Loading...' : `${workerArtifacts.length} files`}
+                      </span>
+                    </div>
+
+                    <div className="p-3 space-y-3">
+                      {onPullArtifact && worker.state !== 'stopped' && (
+                        <form
+                          onSubmit={(e) => void handlePullArtifactSubmit(e, worker.worker_id)}
+                          className="flex items-center gap-2"
+                        >
+                          <input
+                            type="text"
+                            aria-label={`Pull file from ${worker.name}`}
+                            value={pullPathDraft}
+                            onChange={(e) => setPullPathDraft(e.target.value)}
+                            placeholder="Pull file from machine (e.g. /workspace/output/preview.png)"
+                            className="flex-1 px-2.5 py-1.5 rounded bg-[#0b0f17] border border-slate-800 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={pullingArtifact || !pullPathDraft.trim()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 disabled:opacity-40 text-violet-200 text-[11px] font-medium cursor-pointer shrink-0"
+                          >
+                            {pullingArtifact ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+                            {pullingArtifact ? 'Pulling...' : 'Pull'}
+                          </button>
+                        </form>
+                      )}
+
+                      {artifactsError && <div className="text-xs text-rose-300">{artifactsError}</div>}
+
+                      {workerArtifacts.length === 0 && !artifactsLoading ? (
+                        <div className="text-[11px] text-slate-500 py-2 text-center">
+                          No artifacts uploaded yet.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                          {workerArtifacts.map((art) => {
+                            const isImage = art.content_type.startsWith('image/');
+                            return (
+                              <div
+                                key={art.key}
+                                className="rounded-lg border border-slate-800 bg-[#0d111a] overflow-hidden flex flex-col"
+                              >
+                                {isImage && art.preview_url ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setLightboxArtifact(art)}
+                                    className="h-24 bg-[#07090e] overflow-hidden flex items-center justify-center cursor-pointer hover:opacity-90 transition"
+                                  >
+                                    <img
+                                      src={art.preview_url}
+                                      alt={art.filename}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </button>
+                                ) : (
+                                  <div className="h-20 bg-[#07090e] flex items-center justify-center text-slate-500">
+                                    <FileText className="w-6 h-6" />
+                                  </div>
+                                )}
+                                <div className="p-2 flex items-center justify-between gap-1.5 text-[10px] font-mono">
+                                  <div className="min-w-0">
+                                    <div className="text-slate-200 truncate" title={art.filename}>
+                                      {art.filename}
+                                    </div>
+                                    <div className="text-slate-500">{formatArtifactBytes(art.size_bytes)}</div>
+                                  </div>
+                                  {art.preview_url && (
+                                    <a
+                                      href={art.preview_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title="Download / Open"
+                                      className="p-1 rounded hover:bg-slate-800 text-cyan-300 shrink-0"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -919,12 +1399,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     )}
 
                     <label className="space-y-1 col-span-2 sm:col-span-5">
-                      <span className="text-slate-400">Environment Image (optional)</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-400">Environment Image (optional)</span>
+                        {projectDefaultImage?.trim() && (
+                          <span className="text-[10px] font-mono text-cyan-300 truncate max-w-[300px]">
+                            Inherited from project: {projectDefaultImage.trim()}
+                          </span>
+                        )}
+                      </div>
                       <input
                         type="text"
                         value={spawnForm.image_id ?? ''}
                         onChange={(e) => setSpawnForm({ ...spawnForm, image_id: e.target.value })}
-                        placeholder="Default cloud image (or custom ECR/registry tag)"
+                        placeholder={
+                          projectDefaultImage?.trim()
+                            ? `Inherited: ${projectDefaultImage.trim()} (leave blank to use project default)`
+                            : 'Default cloud image (or custom ECR/registry tag)'
+                        }
                         spellCheck={false}
                         className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
                       />
@@ -949,6 +1440,49 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Lightbox Modal for Artifact Image Preview */}
+      {lightboxArtifact && lightboxArtifact.preview_url && (
+        <div
+          data-testid="artifact-lightbox"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+          onClick={() => setLightboxArtifact(null)}
+        >
+          <div
+            className="max-w-4xl w-full rounded-2xl border border-slate-700 bg-[#0e121b] overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-[#111622] text-xs font-mono">
+              <span className="text-white truncate">{lightboxArtifact.filename}</span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lightboxArtifact.preview_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download
+                </a>
+                <button
+                  type="button"
+                  aria-label="Close lightbox"
+                  onClick={() => setLightboxArtifact(null)}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 bg-[#07090e] flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={lightboxArtifact.preview_url}
+                alt={lightboxArtifact.filename}
+                className="max-w-full max-h-[70vh] object-contain rounded"
+              />
+            </div>
           </div>
         </div>
       )}

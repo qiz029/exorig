@@ -102,10 +102,11 @@ claude mcp add exorig -- exorig mcp
 - \`exorig credentials sync <claude|codex|antigravity> --label "Account #1"\`
 - \`exorig credentials list --json\`
 - \`exorig git status --json\` / \`exorig git connect\` / \`exorig git repos --json\` / \`exorig git sync --from-gh\`
-- \`exorig project list --json\` / \`exorig project create "<name>"\` / \`exorig project repo add <project-id> ...\`
+- \`exorig project list --json\` / \`exorig project create "<name>" --default-image <tag>\` / \`exorig project update <id> --default-image <tag>\`
 - \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu --vcpu 8 --image <ref>\`
 - \`exorig worker prompt <worker-id> --prompt "<instruction>"\` / \`exorig worker push <worker-id> --branch <name>\`
-- \`exorig worker list --json\` / \`exorig worker stop <worker-id>\`
+- \`exorig worker logs <worker-id> --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig artifact upload <file> --worker <id>\`
+- \`exorig worker list --json\` / \`exorig worker stop <worker-id>\` / \`exorig worker resume <worker-id>\` / \`exorig worker delete <worker-id>\`
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
 - \`exorig skill status --json\` / \`exorig skill install --json\`
 - \`exorig upgrade --check\` / \`exorig upgrade\`
@@ -132,7 +133,12 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_spawn_worker', purpose: 'Launch a cloud agent with preset (code-cpu, gpu-render, desktop-gpu), vCPU/memory, custom image_id, and provider routing' },
   { name: 'exorig_prompt_worker', purpose: 'Send a follow-up prompt instruction to a running cloud agent and return its output' },
   { name: 'exorig_push_worker', purpose: 'Commit and push a worker branch to GitHub and open a Pull Request' },
+  { name: 'exorig_worker_logs', purpose: 'Stream or inspect live worker boot, agent output, and snapshot logs with incremental cursor' },
   { name: 'exorig_stop_worker', purpose: 'Snapshot workspace state and stop the underlying cloud machine' },
+  { name: 'exorig_resume_worker', purpose: 'Resume a stopped worker asynchronously from its latest snapshot' },
+  { name: 'exorig_delete_worker', purpose: 'Permanently remove a stopped worker record' },
+  { name: 'exorig_list_artifacts', purpose: 'List S3 artifacts and presigned preview URLs for a worker' },
+  { name: 'exorig_pull_artifact', purpose: 'Pull a file from worker /workspace or /scratch into S3 artifacts for instant preview' },
   { name: 'exorig_list_checkpoints', purpose: 'List verified semantic checkpoints for a project' },
   { name: 'exorig_export_checkpoint', purpose: 'Export a checkpoint to a dedicated exorig/cp-* GitHub Pull Request branch' },
 ];
@@ -147,10 +153,14 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig git status / connect / repos', description: 'Manage GitHub App installations and list accessible repositories' },
   { cmd: 'exorig git sync --from-gh', description: 'Upload a Fine-Grained GitHub PAT directly from gh CLI without printing plaintext' },
   { cmd: 'exorig project list / create / repo add', description: 'Manage projects and multi-repository workspace mounts' },
+  { cmd: 'exorig project update <id> --default-image <tag>', description: 'Set a default container environment image inherited by all project workers' },
   { cmd: 'exorig worker spawn --vcpu 8 --image <ref>', description: 'Launch cloud agents with 4/8/16 vCPU, GPU presets, or custom container images' },
   { cmd: 'exorig worker prompt <id> --prompt "..."', description: 'Send a follow-up task prompt to an active cloud worker' },
   { cmd: 'exorig worker push <id> [--branch] [--no-pr]', description: 'Commit & push worker changes to GitHub and open a Pull Request' },
-  { cmd: 'exorig worker list / stop / resume', description: 'Inspect, snapshot-stop, and resume cloud agent machines' },
+  { cmd: 'exorig worker logs <id> --follow', description: 'Stream live boot, agent, and snapshot logs with automatic token refresh' },
+  { cmd: 'exorig worker artifacts / pull-artifact <id>', description: 'List S3 preview artifacts or pull files directly from a running worker' },
+  { cmd: 'exorig artifact upload <file> --worker <id>', description: 'Upload a local file via presigned URL into a worker artifact gallery' },
+  { cmd: 'exorig worker list / stop / resume / delete', description: 'Inspect, snapshot-stop, async-resume, and delete cloud agent machines' },
   { cmd: 'exorig checkpoint list / export', description: 'Inspect checkpoints and open GitHub Pull Requests on exorig/cp-* branches' },
   { cmd: 'exorig skill status / install', description: 'Verify or reinstall the embedded exorig-setup agent skill across local editors' },
   { cmd: 'exorig upgrade [--check]', description: 'SHA256-verified atomic self-upgrade with automatic embedded skill sync' },

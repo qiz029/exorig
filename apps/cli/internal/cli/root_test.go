@@ -1241,3 +1241,169 @@ func TestCLIWorkerStopSnapshotReportingAndLogsFollow(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIWave17ProjectDefaultImageAsyncResumeDeleteAndArtifacts(t *testing.T) {
+	resumePolls := 0
+	var uploadedBytes []byte
+	var uploadedCT string
+	var srvURL string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/projects/prj-1":
+			var req api.UpdateProjectRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			img := ""
+			if req.DefaultImageID != nil {
+				img = *req.DefaultImageID
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project": api.Project{
+					ProjectID:            "prj-1",
+					Name:                 "Core Pipeline",
+					DefaultMachinePreset: "code-cpu",
+					DefaultAgent:         "claude-code",
+					DefaultImageID:       img,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-res-1/resume":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":  "wrk-res-1",
+					"agent":     "claude-code",
+					"state":     "booting",
+					"bootPhase": "provisioning_machine",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-res-1":
+			resumePolls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":          "wrk-res-1",
+					"agentProfile":      "claude-code",
+					"state":             "running",
+					"latestSnapshotSeq": 2,
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/workers/wrk-res-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"destroyed": true, "workerId": "wrk-res-1"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-res-1/artifacts":
+			_ = json.NewEncoder(w).Encode(api.ListArtifactsResponse{
+				WorkerID: "wrk-res-1",
+				Artifacts: []api.WorkerArtifact{
+					{
+						Key:         "t/workers/wrk-res-1/artifacts/frame.png",
+						Filename:    "frame.png",
+						ContentType: "image/png",
+						SizeBytes:   4096,
+						PreviewURL:  "https://s3.example/frame.png",
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-res-1/artifacts/pull":
+			var req api.PullArtifactRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(api.PullArtifactResponse{
+				WorkerID:    "wrk-res-1",
+				Key:         "t/workers/wrk-res-1/artifacts/capture.png",
+				Filename:    "capture.png",
+				SizeBytes:   2048,
+				ContentType: "image/png",
+				PreviewURL:  "https://s3.example/capture.png",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-res-1/artifacts/presign":
+			var req api.PresignArtifactRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(api.PresignArtifactResponse{
+				WorkerID:         "wrk-res-1",
+				Key:              "t/workers/wrk-res-1/artifacts/" + req.Filename,
+				Filename:         req.Filename,
+				ContentType:      req.ContentType,
+				UploadURL:        srvURL + "/presigned-put",
+				ExpiresInSeconds: 600,
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/presigned-put":
+			if r.Header.Get("Authorization") != "" {
+				http.Error(w, "presigned PUT must not carry Bearer header", http.StatusBadRequest)
+				return
+			}
+			uploadedCT = r.Header.Get("Content-Type")
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(r.Body)
+			uploadedBytes = buf.Bytes()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "jwt-w17",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+		TenantID:    "tenant-w17",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			Out:          &out,
+			ErrOut:       &errOut,
+			SessionPath:  sessPath,
+			HTTPClient:   srv.Client(),
+			PollInterval: 5 * time.Millisecond,
+			Getenv: func(k string) string {
+				if k == "EXORIG_NO_UPDATE_CHECK" {
+					return "1"
+				}
+				return ""
+			},
+		})
+		return out.String(), errOut.String(), err
+	}
+
+	// 1. project update --default-image
+	out, _, err := run("project", "update", "prj-1", "--default-image", "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom:latest")
+	if err != nil || !strings.Contains(out, "custom:latest") {
+		t.Fatalf("project update failed: err=%v out=%q", err, out)
+	}
+
+	// 2. async worker resume (202 booting -> poll running)
+	out, errOut, err := run("--json", "worker", "resume", "wrk-res-1")
+	if err != nil || resumePolls < 1 || !strings.Contains(errOut, "resuming") || !strings.Contains(out, `"state": "running"`) {
+		t.Fatalf("async worker resume failed: err=%v polls=%d out=%q errOut=%q", err, resumePolls, out, errOut)
+	}
+
+	// 3. worker artifacts & pull-artifact
+	out, _, err = run("worker", "artifacts", "wrk-res-1")
+	if err != nil || !strings.Contains(out, "frame.png") {
+		t.Fatalf("worker artifacts failed: err=%v out=%q", err, out)
+	}
+	out, _, err = run("worker", "pull-artifact", "wrk-res-1", "--path", "/workspace/out/capture.png", "--name", "capture.png")
+	if err != nil || !strings.Contains(out, "https://s3.example/capture.png") {
+		t.Fatalf("worker pull-artifact failed: err=%v out=%q", err, out)
+	}
+
+	// 4. artifact upload (presign + PUT stream)
+	localArtifact := filepath.Join(t.TempDir(), "preview.png")
+	if err := os.WriteFile(localArtifact, []byte("PNGDATA123"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = run("artifact", "upload", localArtifact, "--worker", "wrk-res-1")
+	if err != nil || !strings.Contains(out, "preview.png") || string(uploadedBytes) != "PNGDATA123" || !strings.HasPrefix(uploadedCT, "image/png") {
+		t.Fatalf("artifact upload failed: err=%v out=%q bytes=%q ct=%q", err, out, string(uploadedBytes), uploadedCT)
+	}
+
+	// 5. worker delete
+	out, _, err = run("worker", "delete", "wrk-res-1")
+	if err != nil || !strings.Contains(out, "Deleted worker wrk-res-1") {
+		t.Fatalf("worker delete failed: err=%v out=%q", err, out)
+	}
+}

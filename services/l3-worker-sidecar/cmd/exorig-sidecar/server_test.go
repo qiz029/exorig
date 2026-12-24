@@ -106,7 +106,7 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 	resp.Body.Close()
 
 	// 2. All protected endpoints MUST return 401 without valid Bearer token.
-	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/workspace/push", "/snapshot/upload", "/snapshot/restore"} {
+	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/workspace/push", "/artifacts/upload", "/snapshot/upload", "/snapshot/restore"} {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+ep, strings.NewReader(`{}`))
 		r, err := srv.Client().Do(req)
 		if err != nil || r.StatusCode != http.StatusUnauthorized {
@@ -567,5 +567,154 @@ func TestSidecarStopResumePreservesUnpushedCodeAndConversationsCredentialFree(t 
 	}
 	if b, err := os.ReadFile(filepath.Join(home2, ".codex", "auth.json")); err != nil || string(b) != `{"access_token":"FRESH_RESUMED_SECRET"}` {
 		t.Fatalf("SECURITY VIOLATION: fresh container2 ~/.codex/auth.json was clobbered: %q err=%v", string(b), err)
+	}
+}
+
+func TestSidecarArtifactsUploadHTTP(t *testing.T) {
+	token := "sidecar-artifact-bearer"
+	wsDir := t.TempDir()
+	scratchDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03}
+	if err := os.WriteFile(filepath.Join(wsDir, "preview.png"), pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	textBytes := []byte("report summary\n")
+	if err := os.WriteFile(filepath.Join(scratchDir, "summary.txt"), textBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "adir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var lastPutBody []byte
+	var lastPutCT string
+	presignedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/fail") {
+			http.Error(w, "denied "+r.URL.RawQuery, http.StatusForbidden)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		lastPutBody = b
+		lastPutCT = r.Header.Get("Content-Type")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer presignedSrv.Close()
+
+	sidecar, err := newSidecarServer(serveConfig{
+		ListenAddr:   ":0",
+		Mode:         "headless",
+		WorkspaceDir: wsDir,
+		ScratchDir:   scratchDir,
+		Profile:      "claude-code",
+		AuthToken:    token,
+	}, t.TempDir(), presignedSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sidecar.Cleanup()
+	srv := httptest.NewServer(sidecar)
+	defer srv.Close()
+
+	doPost := func(withAuth bool, payload map[string]any) (*http.Response, []byte) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/artifacts/upload", bytes.NewReader(b))
+		if withAuth {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		r, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		return r, raw
+	}
+
+	// 1. 401 without Bearer token
+	r, _ := doPost(false, map[string]any{"path": "preview.png", "upload_url": presignedSrv.URL + "/ok"})
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", r.StatusCode)
+	}
+
+	// 2. 200 streaming PNG upload from --workspace
+	r, raw := doPost(true, map[string]any{
+		"path":       "preview.png",
+		"upload_url": presignedSrv.URL + "/ok/preview.png?X-Amz-Signature=sig1",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PNG upload, got %d %s", r.StatusCode, string(raw))
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(raw, &resp)
+	if resp["status"] != "uploaded" || resp["content_type"] != "image/png" || int(resp["size_bytes"].(float64)) != len(pngBytes) {
+		t.Fatalf("unexpected PNG response: %s", string(raw))
+	}
+	if !bytes.Equal(lastPutBody, pngBytes) || lastPutCT != "image/png" {
+		t.Fatalf("unexpected streamed PNG: ct=%q len=%d", lastPutCT, len(lastPutBody))
+	}
+
+	// 3. 200 streaming text upload from --scratch
+	r, raw = doPost(true, map[string]any{
+		"path":       filepath.Join(scratchDir, "summary.txt"),
+		"upload_url": presignedSrv.URL + "/ok/summary.txt?X-Amz-Signature=sig2",
+	})
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"text/plain; charset=utf-8"`) {
+		t.Fatalf("expected 200 text upload from scratch, got %d %s", r.StatusCode, string(raw))
+	}
+
+	// 4. 400 traversal & symlink escape & directory
+	r, _ = doPost(true, map[string]any{"path": "../escape.txt", "upload_url": presignedSrv.URL + "/ok"})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on traversal, got %d", r.StatusCode)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(outsideFile, filepath.Join(wsDir, "badlink")); err != nil {
+			t.Fatal(err)
+		}
+		r, _ = doPost(true, map[string]any{"path": "badlink", "upload_url": presignedSrv.URL + "/ok"})
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on symlink escape, got %d", r.StatusCode)
+		}
+	}
+	r, _ = doPost(true, map[string]any{"path": "adir", "upload_url": presignedSrv.URL + "/ok"})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on directory, got %d", r.StatusCode)
+	}
+
+	// 5. 404 missing file
+	r, _ = doPost(true, map[string]any{"path": "does-not-exist.png", "upload_url": presignedSrv.URL + "/ok"})
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing file, got %d", r.StatusCode)
+	}
+
+	// 6. 413 oversized file (adjust MaxBytes on uploader to test cleanly without writing 200 MiB)
+	sidecar.artifactUploader.MaxBytes = 4
+	r, _ = doPost(true, map[string]any{"path": "preview.png", "upload_url": presignedSrv.URL + "/ok"})
+	if r.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized file, got %d", r.StatusCode)
+	}
+	sidecar.artifactUploader.MaxBytes = 1024
+
+	// 7. Presigned URL query parameters MUST be scrubbed from error response
+	r, raw = doPost(true, map[string]any{
+		"path":       "preview.png",
+		"upload_url": presignedSrv.URL + "/fail/preview.png?X-Amz-Signature=NEVER_LEAK_THIS_SIG",
+	})
+	if r.StatusCode < 500 {
+		t.Fatalf("expected 5xx on upstream S3 error, got %d %s", r.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), "NEVER_LEAK_THIS_SIG") {
+		t.Fatalf("SECURITY VIOLATION: presigned signature leaked in HTTP error response: %s", string(raw))
 	}
 }

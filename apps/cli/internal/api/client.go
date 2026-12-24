@@ -110,11 +110,57 @@ type Worker struct {
 	ErrorMessage    string      `json:"error_message,omitempty"`
 	MachineID       string      `json:"machine_id,omitempty"`
 	InstanceType    string      `json:"instance_type,omitempty"`
-	Spec              MachineSpec `json:"spec"`
-	SnapshotSeq       int         `json:"snapshot_seq"`
-	LastSnapshotSaved *bool       `json:"last_snapshot_saved,omitempty"`
-	LastSnapshotError string      `json:"last_snapshot_error,omitempty"`
-	GPUPaused         bool        `json:"gpu_paused"`
+	Spec               MachineSpec `json:"spec"`
+	SnapshotSeq        int         `json:"snapshot_seq"`
+	LastSnapshotSaved  *bool       `json:"last_snapshot_saved,omitempty"`
+	LastSnapshotError  string      `json:"last_snapshot_error,omitempty"`
+	TotalBilledSeconds int64       `json:"total_billed_seconds,omitempty"`
+	EstimatedCostUSD   float64     `json:"estimated_cost_usd,omitempty"`
+	LastPushedBranch   string      `json:"last_pushed_branch,omitempty"`
+	LastPRURL          string      `json:"last_pr_url,omitempty"`
+	GPUPaused          bool        `json:"gpu_paused"`
+}
+
+type WorkerArtifact struct {
+	Key          string `json:"key"`
+	Filename     string `json:"filename"`
+	ContentType  string `json:"content_type"`
+	SizeBytes    int64  `json:"size_bytes"`
+	LastModified string `json:"last_modified,omitempty"`
+	PreviewURL   string `json:"preview_url,omitempty"`
+}
+
+type ListArtifactsResponse struct {
+	WorkerID  string           `json:"worker_id"`
+	Artifacts []WorkerArtifact `json:"artifacts"`
+}
+
+type PresignArtifactRequest struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
+type PresignArtifactResponse struct {
+	WorkerID         string `json:"worker_id"`
+	Key              string `json:"key"`
+	Filename         string `json:"filename"`
+	ContentType      string `json:"content_type"`
+	UploadURL        string `json:"upload_url"`
+	ExpiresInSeconds int    `json:"expires_in_seconds"`
+}
+
+type PullArtifactRequest struct {
+	Path     string `json:"path"`
+	Filename string `json:"filename,omitempty"`
+}
+
+type PullArtifactResponse struct {
+	WorkerID    string `json:"worker_id"`
+	Key         string `json:"key"`
+	Filename    string `json:"filename"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ContentType string `json:"content_type"`
+	PreviewURL  string `json:"preview_url,omitempty"`
 }
 
 type WorkerLogEntry struct {
@@ -368,6 +414,7 @@ type Project struct {
 	Description          string             `json:"description,omitempty"`
 	DefaultMachinePreset string             `json:"default_machine_preset"`
 	DefaultAgent         string             `json:"default_agent"`
+	DefaultImageID       string             `json:"default_image_id,omitempty"`
 	Repos                []ProjectRepoMount `json:"repos"`
 	CreatedAt            string             `json:"created_at,omitempty"`
 	UpdatedAt            string             `json:"updated_at,omitempty"`
@@ -378,6 +425,13 @@ type CreateProjectRequest struct {
 	Description          string `json:"description,omitempty"`
 	DefaultMachinePreset string `json:"default_machine_preset"`
 	DefaultAgent         string `json:"default_agent"`
+	DefaultImageID       string `json:"default_image_id,omitempty"`
+}
+
+type UpdateProjectRequest struct {
+	Name           string  `json:"name,omitempty"`
+	Description    string  `json:"description,omitempty"`
+	DefaultImageID *string `json:"default_image_id,omitempty"`
 }
 
 type AddProjectRepoRequest struct {
@@ -526,9 +580,13 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		SnapshotSeq       int    `json:"snapshotSeq"`
 		LatestSnapshotSeq int    `json:"latestSnapshotSeq"`
 		LatestSnapSnake   int    `json:"latest_snapshot_seq"`
-		LastSnapshotSaved *bool  `json:"lastSnapshotSaved"`
-		LastSnapshotError string `json:"lastSnapshotError"`
-		MachineSpec       *struct {
+		LastSnapshotSaved  *bool   `json:"lastSnapshotSaved"`
+		LastSnapshotError  string  `json:"lastSnapshotError"`
+		TotalBilledSeconds int64   `json:"totalBilledSeconds"`
+		EstimatedCostUSD   float64 `json:"estimatedCostUsd"`
+		LastPushedBranch   string  `json:"lastPushedBranch"`
+		LastPRURL          string  `json:"lastPrUrl"`
+		MachineSpec        *struct {
 			OS             string `json:"os"`
 			Compute        string `json:"compute"`
 			Display        string `json:"display"`
@@ -597,6 +655,18 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.LastSnapshotError == "" && camel.LastSnapshotError != "" {
 			w.LastSnapshotError = camel.LastSnapshotError
+		}
+		if w.TotalBilledSeconds == 0 && camel.TotalBilledSeconds > 0 {
+			w.TotalBilledSeconds = camel.TotalBilledSeconds
+		}
+		if w.EstimatedCostUSD == 0 && camel.EstimatedCostUSD > 0 {
+			w.EstimatedCostUSD = camel.EstimatedCostUSD
+		}
+		if w.LastPushedBranch == "" && camel.LastPushedBranch != "" {
+			w.LastPushedBranch = camel.LastPushedBranch
+		}
+		if w.LastPRURL == "" && camel.LastPRURL != "" {
+			w.LastPRURL = camel.LastPRURL
 		}
 		if camel.MachineSpec != nil {
 			ms := camel.MachineSpec
@@ -920,7 +990,9 @@ func (c *Client) GetWorkerLogs(ctx context.Context, workerID string, since, tail
 
 func (c *Client) ResumeWorker(ctx context.Context, workerID, agent string) (*Worker, error) {
 	var raw json.RawMessage
-	body := map[string]any{}
+	body := map[string]any{
+		"async": true,
+	}
 	if agent != "" {
 		body["agent"] = agent
 		body["agentProfile"] = agent
@@ -935,6 +1007,71 @@ func (c *Client) ResumeWorker(ctx context.Context, workerID, agent string) (*Wor
 		return nil, err
 	}
 	return decodeWorkerObject(raw)
+}
+
+func (c *Client) DeleteWorker(ctx context.Context, workerID string) error {
+	apiPath := fmt.Sprintf("/api/v1/workers/%s", url.PathEscape(workerID))
+	err := c.doJSON(ctx, http.MethodDelete, apiPath, nil, nil)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s", url.PathEscape(workerID))
+		err = c.doJSON(ctx, http.MethodDelete, legacyPath, nil, nil)
+	}
+	return err
+}
+
+func (c *Client) ListWorkerArtifacts(ctx context.Context, workerID string) (*ListArtifactsResponse, error) {
+	var resp ListArtifactsResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/artifacts", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodGet, apiPath, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	return &resp, nil
+}
+
+func (c *Client) PresignWorkerArtifact(ctx context.Context, workerID string, req PresignArtifactRequest) (*PresignArtifactResponse, error) {
+	var resp PresignArtifactResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/artifacts/presign", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *Client) UploadToPresignedURL(ctx context.Context, uploadURL, contentType string, body io.Reader, contentLength int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, body)
+	if err != nil {
+		return fmt.Errorf("build presigned upload request: %w", err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	if contentLength >= 0 {
+		req.ContentLength = contentLength
+	}
+	httpClient := c.httpClientWithMinTimeout(5 * time.Minute)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("upload artifact to presigned URL: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("presigned upload returned %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+func (c *Client) PullWorkerArtifact(ctx context.Context, workerID string, req PullArtifactRequest) (*PullArtifactResponse, error) {
+	var resp PullArtifactResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/artifacts/pull", url.PathEscape(workerID))
+	longClient := c.httpClientWithMinTimeout(5 * time.Minute)
+	if err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 func (c *Client) GetDCVTicket(ctx context.Context, workerID string, ttlMinutes int) (*DCVStreamTicket, error) {
@@ -1234,6 +1371,25 @@ func (c *Client) CreateProject(ctx context.Context, req CreateProjectRequest) (*
 	var project Project
 	if err := json.Unmarshal(raw, &project); err != nil {
 		return nil, fmt.Errorf("decode created project: %w", err)
+	}
+	return &project, nil
+}
+
+func (c *Client) UpdateProject(ctx context.Context, projectID string, req UpdateProjectRequest) (*Project, error) {
+	var raw json.RawMessage
+	path := fmt.Sprintf("/api/v1/projects/%s", url.PathEscape(projectID))
+	if err := c.doJSON(ctx, http.MethodPatch, path, req, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Project *Project `json:"project"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Project != nil {
+		return wrapper.Project, nil
+	}
+	var project Project
+	if err := json.Unmarshal(raw, &project); err != nil {
+		return nil, fmt.Errorf("decode updated project: %w", err)
 	}
 	return &project, nil
 }

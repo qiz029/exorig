@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -135,6 +136,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runBYOK(ctx, args[1:], deps)
 	case "worker":
 		cmdErr = runWorker(ctx, args[1:], deps)
+	case "artifact":
+		cmdErr = runArtifact(ctx, args[1:], deps)
 	case "dcv":
 		cmdErr = runDCV(ctx, args[1:], deps)
 	case "checkpoint":
@@ -166,7 +169,8 @@ Commands:
   tenant invite create [flags]         Generate a single-use invite code for a new tenant (admin)
   tenant redeem <code>                 Redeem an invite code to provision/join a tenant
   project list                         List projects and mounted repositories in your workspace
-  project create <name> [flags]        Create a new project (--preset code-cpu|gpu-render|desktop-gpu)
+  project create <name> [flags]        Create a new project (--default-image <tag>)
+  project update <project-id> [flags]  Update project settings (--default-image <tag>)
   project repo add <project-id> [...]  Attach an external Git repository to a project
   git status                           Show GitHub App installations and PAT fallback status
   git connect [--no-open]              Open the GitHub App installation URL to authorize repos
@@ -185,8 +189,12 @@ Commands:
   worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt "...")
   worker push <worker-id> [flags]      Commit & push worker branch and open a GitHub PR (--branch, --message, --no-pr, --base)
   worker logs <worker-id> [flags]      View or stream live worker boot, agent, and snapshot logs (--follow|-f, --tail)
+  worker artifacts <worker-id>         List S3 artifacts with preview URLs for a worker
+  worker pull-artifact <id> --path <p> Pull a file from worker /workspace or /scratch into S3 artifacts
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
-  worker resume <worker-id> [flags]    Restore worker from S3 snapshot (optionally switching --agent)
+  worker resume <worker-id> [flags]    Restore worker asynchronously from snapshot (--no-wait, --wait-timeout, --agent)
+  worker delete <worker-id>            Permanently remove a stopped worker record
+  artifact upload <file> --worker <id> Upload a local file directly to a worker's S3 artifact store
   dcv <worker-id>                      Fetch NICE DCV stream ticket URL and open browser
   checkpoint list                      List semantic checkpoints
   checkpoint export <id> [flags]       Export checkpoint to external Git PR branch
@@ -778,7 +786,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | prompt | push | logs | stop | resume")
+		return errors.New("worker requires a subcommand: spawn | list | prompt | push | logs | artifacts | pull-artifact | stop | resume | delete")
 	}
 	switch args[0] {
 	case "spawn":
@@ -791,12 +799,18 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerPush(ctx, args[1:], deps)
 	case "logs":
 		return runWorkerLogs(ctx, args[1:], deps)
+	case "artifacts":
+		return runWorkerArtifacts(ctx, args[1:], deps)
+	case "pull-artifact":
+		return runWorkerPullArtifact(ctx, args[1:], deps)
 	case "stop":
 		return runWorkerStop(ctx, args[1:], deps)
 	case "resume":
 		return runWorkerResume(ctx, args[1:], deps)
+	case "delete":
+		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, push, logs, stop, or resume)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, push, logs, artifacts, pull-artifact, stop, resume, or delete)", args[0])
 	}
 }
 
@@ -1247,6 +1261,8 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	fs := flag.NewFlagSet("worker resume", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	agent := fs.String("agent", "", "Optional target agent adapter to switch to: claude-code|codex|antigravity")
+	noWait := fs.Bool("no-wait", false, "Return immediately while worker resumes asynchronously")
+	waitTimeout := fs.Duration("wait-timeout", 5*time.Minute, "Maximum time to wait for an async resuming worker to reach running state")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -1255,7 +1271,7 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 		workerID = fs.Arg(0)
 	}
 	if workerID == "" {
-		return errors.New("usage: exorig worker resume <worker-id> [--agent claude-code|codex|antigravity]")
+		return errors.New("usage: exorig worker resume <worker-id> [--agent claude-code|codex|antigravity] [--no-wait] [--wait-timeout 5m]")
 	}
 	if *agent != "" {
 		if err := validateEnum("--agent", *agent, validAgents); err != nil {
@@ -1271,11 +1287,243 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	if err != nil {
 		return err
 	}
+
+	if !*noWait && worker.State == "booting" {
+		fmt.Fprintf(deps.ErrOut, "Worker %s resuming (waiting up to %s; safe to Ctrl-C without stopping)...\n",
+			worker.WorkerID, waitTimeout.String())
+		pollInterval := deps.PollInterval
+		if pollInterval <= 0 {
+			pollInterval = 3 * time.Second
+		}
+		deadline := time.Now().Add(*waitTimeout)
+		for worker.State == "booting" {
+			if time.Now().After(deadline) {
+				fmt.Fprintf(deps.ErrOut, "Worker %s is still resuming (phase=%s). Check status with: exorig worker list\n",
+					worker.WorkerID, fallbackStr(worker.BootPhase, "provisioning_machine"))
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollInterval):
+			}
+			polled, perr := client.GetWorker(ctx, worker.WorkerID)
+			if perr != nil {
+				continue
+			}
+			worker = polled
+			if worker.ErrorMessage != "" {
+				return fmt.Errorf("worker %s failed to resume: %s", worker.WorkerID, worker.ErrorMessage)
+			}
+			if worker.State == "stopped" || worker.State == "failed" {
+				return fmt.Errorf("worker %s stopped while resuming (phase=%s)", worker.WorkerID, fallbackStr(worker.BootPhase, "unknown"))
+			}
+		}
+	}
+
 	if *asJSON {
 		return writeJSON(deps.Out, worker)
 	}
 	fmt.Fprintf(deps.Out, "Resumed worker %s agent=%s state=%s (snapshot_seq=%d)\n",
 		worker.WorkerID, worker.Agent, worker.State, worker.SnapshotSeq)
+	return nil
+}
+
+func runWorkerDelete(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker delete", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker delete <worker-id> [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	if err := client.DeleteWorker(ctx, workerID); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, map[string]any{"worker_id": workerID, "deleted": true})
+	}
+	fmt.Fprintf(deps.Out, "Deleted worker %s\n", workerID)
+	return nil
+}
+
+func runWorkerArtifacts(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker artifacts", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker artifacts <worker-id> [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	resp, err := client.ListWorkerArtifacts(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, resp)
+	}
+	if len(resp.Artifacts) == 0 {
+		fmt.Fprintf(deps.Out, "No artifacts found for worker %s.\n", workerID)
+		return nil
+	}
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "FILENAME\tTYPE\tSIZE\tPREVIEW_URL")
+	for _, a := range resp.Artifacts {
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", a.Filename, fallbackStr(a.ContentType, "application/octet-stream"), a.SizeBytes, a.PreviewURL)
+	}
+	return tw.Flush()
+}
+
+func runWorkerPullArtifact(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker pull-artifact", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	containerPath := fs.String("path", "", "Path inside worker /workspace or /scratch (required)")
+	filename := fs.String("name", "", "Optional target artifact filename")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	cleanPath := strings.TrimSpace(*containerPath)
+	if workerID == "" || cleanPath == "" {
+		return errors.New("usage: exorig worker pull-artifact <worker-id> --path <container-path> [--name <filename>] [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.PullWorkerArtifact(ctx, workerID, api.PullArtifactRequest{
+		Path:     cleanPath,
+		Filename: strings.TrimSpace(*filename),
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Pulled artifact %s (%d bytes, %s)\nPreview: %s\n",
+		res.Filename, res.SizeBytes, fallbackStr(res.ContentType, "application/octet-stream"), res.PreviewURL)
+	return nil
+}
+
+func runArtifact(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("artifact requires a subcommand: upload")
+	}
+	switch args[0] {
+	case "upload":
+		return runArtifactUpload(ctx, args[1:], deps)
+	default:
+		return fmt.Errorf("unknown artifact subcommand %q (expected upload)", args[0])
+	}
+}
+
+func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) error {
+	localFile, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("artifact upload", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	workerID := fs.String("worker", "", "Target worker ID (required)")
+	name := fs.String("name", "", "Optional artifact filename (defaults to local file basename)")
+	contentType := fs.String("content-type", "", "Optional MIME content type (auto-detected from extension)")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if localFile == "" && fs.NArg() > 0 {
+		localFile = fs.Arg(0)
+	}
+	localFile = strings.TrimSpace(localFile)
+	wid := strings.TrimSpace(*workerID)
+	if localFile == "" || wid == "" {
+		return errors.New("usage: exorig artifact upload <local-file> --worker <worker-id> [--name <filename>] [--json]")
+	}
+
+	f, err := os.Open(localFile)
+	if err != nil {
+		return fmt.Errorf("open local artifact %s: %w", localFile, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat local artifact %s: %w", localFile, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s is a directory; pass a file path", localFile)
+	}
+
+	targetName := strings.TrimSpace(*name)
+	if targetName == "" {
+		targetName = filepath.Base(localFile)
+	}
+	ct := strings.TrimSpace(*contentType)
+	if ct == "" {
+		ct = mime.TypeByExtension(filepath.Ext(targetName))
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	presigned, err := client.PresignWorkerArtifact(ctx, wid, api.PresignArtifactRequest{
+		Filename:    targetName,
+		ContentType: ct,
+	})
+	if err != nil {
+		return err
+	}
+	uploadCT := presigned.ContentType
+	if uploadCT == "" {
+		uploadCT = ct
+	}
+	if err := client.UploadToPresignedURL(ctx, presigned.UploadURL, uploadCT, f, info.Size()); err != nil {
+		return err
+	}
+
+	out := map[string]any{
+		"worker_id":    wid,
+		"key":          presigned.Key,
+		"filename":     presigned.Filename,
+		"content_type": uploadCT,
+		"size_bytes":   info.Size(),
+		"uploaded":     true,
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, out)
+	}
+	fmt.Fprintf(deps.Out, "Uploaded %s (%d bytes) to worker %s (key=%s)\n", presigned.Filename, info.Size(), wid, presigned.Key)
 	return nil
 }
 
@@ -1362,20 +1610,22 @@ func runCheckpointList(ctx context.Context, args []string, deps Dependencies) er
 
 func runProject(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("project requires a subcommand: list | create | repo")
+		return errors.New("project requires a subcommand: list | create | update | repo")
 	}
 	switch args[0] {
 	case "list":
 		return runProjectList(ctx, args[1:], deps)
 	case "create":
 		return runProjectCreate(ctx, args[1:], deps)
+	case "update":
+		return runProjectUpdate(ctx, args[1:], deps)
 	case "repo":
 		if len(args) < 2 || args[1] != "add" {
 			return errors.New("usage: exorig project repo add <project-id> --alias <alias> --url <git-url> --mount <path> [--branch main] [--policy inline|git-lfs|manifest-pointer]")
 		}
 		return runProjectRepoAdd(ctx, args[2:], deps)
 	default:
-		return fmt.Errorf("unknown project subcommand %q (expected list, create, or repo)", args[0])
+		return fmt.Errorf("unknown project subcommand %q (expected list, create, update, or repo)", args[0])
 	}
 }
 
@@ -1413,6 +1663,7 @@ func runProjectCreate(ctx context.Context, args []string, deps Dependencies) err
 	fs.SetOutput(deps.ErrOut)
 	preset := fs.String("preset", "code-cpu", "Default machine preset: code-cpu|gpu-render|desktop-gpu")
 	agent := fs.String("agent", "claude-code", "Default coding agent: claude-code|codex|antigravity")
+	defaultImage := fs.String("default-image", "", "Optional default container/environment image tag for project workers")
 	desc := fs.String("description", "", "Optional project description")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
@@ -1423,7 +1674,7 @@ func runProjectCreate(ctx context.Context, args []string, deps Dependencies) err
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return errors.New("usage: exorig project create <name> [--preset code-cpu|gpu-render|desktop-gpu]")
+		return errors.New("usage: exorig project create <name> [--default-image <tag>]")
 	}
 	if err := validateEnum("--preset", *preset, validPresets); err != nil {
 		return err
@@ -1441,6 +1692,7 @@ func runProjectCreate(ctx context.Context, args []string, deps Dependencies) err
 		Description:          strings.TrimSpace(*desc),
 		DefaultMachinePreset: *preset,
 		DefaultAgent:         *agent,
+		DefaultImageID:       strings.TrimSpace(*defaultImage),
 	})
 	if err != nil {
 		return err
@@ -1450,6 +1702,55 @@ func runProjectCreate(ctx context.Context, args []string, deps Dependencies) err
 	}
 	fmt.Fprintf(deps.Out, "Created project %s (%s) preset=%s agent=%s\n",
 		project.ProjectID, project.Name, project.DefaultMachinePreset, project.DefaultAgent)
+	return nil
+}
+
+func runProjectUpdate(ctx context.Context, args []string, deps Dependencies) error {
+	projectID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("project update", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	defaultImage := fs.String("default-image", "", "Default environment image tag for project workers (pass empty string to clear)")
+	name := fs.String("name", "", "Optional updated project name")
+	desc := fs.String("description", "", "Optional updated project description")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if projectID == "" && fs.NArg() > 0 {
+		projectID = fs.Arg(0)
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return errors.New("usage: exorig project update <project-id> --default-image <tag> [--json]")
+	}
+
+	req := api.UpdateProjectRequest{
+		Name:        strings.TrimSpace(*name),
+		Description: strings.TrimSpace(*desc),
+	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "default-image" {
+			v := strings.TrimSpace(*defaultImage)
+			req.DefaultImageID = &v
+		}
+	})
+	if req.DefaultImageID == nil && req.Name == "" && req.Description == "" {
+		return errors.New("specify at least one field to update (e.g. --default-image <tag>)")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	project, err := client.UpdateProject(ctx, projectID, req)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, project)
+	}
+	fmt.Fprintf(deps.Out, "Updated project %s (%s) default_image=%s\n",
+		project.ProjectID, project.Name, fallbackStr(project.DefaultImageID, "(platform default)"))
 	return nil
 }
 

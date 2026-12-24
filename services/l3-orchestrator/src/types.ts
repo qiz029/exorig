@@ -178,6 +178,14 @@ export interface WorkerRecord {
   last_snapshot_saved?: boolean;
   lastSnapshotError?: string;
   last_snapshot_error?: string;
+  totalBilledSeconds?: number;
+  total_billed_seconds?: number;
+  estimatedCostUsd?: number;
+  estimated_cost_usd?: number;
+  lastPushedBranch?: string;
+  last_pushed_branch?: string;
+  lastPrUrl?: string;
+  last_pr_url?: string;
   pendingApprovals: PendingApproval[];
   objective: string;
   createdAt: string;

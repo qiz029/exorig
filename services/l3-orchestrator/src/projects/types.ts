@@ -42,6 +42,7 @@ export interface ProjectRecord {
   description?: string;
   default_machine_preset: MachinePreset;
   default_agent: AgentProfileId;
+  default_image_id?: string;
   repos: ProjectRepoMount[];
   created_at: string;
   updated_at: string;
@@ -53,6 +54,7 @@ export interface CreateProjectInput {
   description?: string;
   default_machine_preset?: MachinePreset;
   default_agent?: AgentProfileId;
+  default_image_id?: string;
   repos?: AddProjectRepoInput[];
 }
 
@@ -61,6 +63,7 @@ export interface UpdateProjectInput {
   description?: string;
   default_machine_preset?: MachinePreset;
   default_agent?: AgentProfileId;
+  default_image_id?: string;
 }
 
 export interface AddProjectRepoInput {

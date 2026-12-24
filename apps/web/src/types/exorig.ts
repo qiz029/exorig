@@ -53,6 +53,7 @@ export interface Project {
   description?: string;
   default_machine_preset: MachinePreset;
   default_agent: AgentType;
+  default_image_id?: string;
   repos: ProjectRepoMount[];
   created_at: string;
   updated_at: string;
@@ -63,7 +64,14 @@ export interface CreateProjectInput {
   description?: string;
   default_machine_preset: MachinePreset;
   default_agent: AgentType;
+  default_image_id?: string;
   repos?: Array<Omit<ProjectRepoMount, 'repo_id' | 'last_synced_at' | 'last_synced_sha'>>;
+}
+
+export interface UpdateProjectInput {
+  name?: string;
+  description?: string;
+  default_image_id?: string;
 }
 
 export interface AddRepoInput {
@@ -103,6 +111,10 @@ export interface WorkerRecord {
   last_snapshot_saved?: boolean;
   last_snapshot_error?: string;
   last_snapshot_uri?: string;
+  total_billed_seconds?: number;
+  estimated_cost_usd?: number;
+  last_pushed_branch?: string;
+  last_pr_url?: string;
   current_task?: string;
   uptime_minutes: number;
   gpu_paused: boolean;
@@ -436,4 +448,27 @@ export interface WorkerLogsResponse {
   last_snapshot_error?: string;
   next_since: number;
   entries: WorkerLogEntry[];
+}
+
+export interface WorkerArtifact {
+  key: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  last_modified?: string;
+  preview_url?: string;
+}
+
+export interface ListWorkerArtifactsResponse {
+  worker_id: string;
+  artifacts: WorkerArtifact[];
+}
+
+export interface PullWorkerArtifactResponse {
+  worker_id: string;
+  key: string;
+  filename: string;
+  size_bytes: number;
+  content_type: string;
+  preview_url?: string;
 }

@@ -65,6 +65,8 @@ export interface ResumeWorkerInput {
   cwd?: string;
   mcpServers?: McpServerConfig[];
   sidecarAuthToken?: string;
+  /** When true, transitions immediately to booting and runs resume asynchronously. */
+  async?: boolean;
 }
 
 export interface WorkerCredentialPayload {
@@ -522,7 +524,7 @@ export class CoordinatorEngine extends EventEmitter {
     for (const rt of this.workers.values()) {
       if (rt.record.tenantId !== tenantId) continue;
       if (projectId && rt.record.projectId !== projectId) continue;
-      result.push(toPublicWorkerRecord(rt.record));
+      result.push(this.toLivePublicWorkerRecord(rt));
     }
     return result;
   }
@@ -603,7 +605,7 @@ export class CoordinatorEngine extends EventEmitter {
   getWorker(tenantId: string, workerId: string): WorkerRecord | undefined {
     const rt = this.workers.get(workerId);
     if (!rt || rt.record.tenantId !== tenantId) return undefined;
-    return toPublicWorkerRecord(rt.record);
+    return this.toLivePublicWorkerRecord(rt);
   }
 
   getInjectedHandoff(
@@ -678,7 +680,7 @@ export class CoordinatorEngine extends EventEmitter {
         keepBootingState: true,
       }).catch(() => undefined);
 
-      return toPublicWorkerRecord(rt.record);
+      return this.toLivePublicWorkerRecord(rt);
     }
 
     await this.persistWorker(rt);
@@ -686,7 +688,7 @@ export class CoordinatorEngine extends EventEmitter {
       spawnNewMachine: true,
       dispatchInitialObjective: true,
     });
-    return toPublicWorkerRecord(rt.record);
+    return this.toLivePublicWorkerRecord(rt);
   }
 
   async resumeWorker(input: ResumeWorkerInput): Promise<WorkerRecord> {
@@ -720,8 +722,24 @@ export class CoordinatorEngine extends EventEmitter {
 
     // Resume on a fresh or restarted machine
     const spawnNew = !rt.record.machineId || Boolean(input.machineSpec);
+
+    if (input.async) {
+      rt.record.errorMessage = undefined;
+      rt.record.error_message = undefined;
+      this.setBootPhase(rt, 'provisioning_machine');
+      this.transition(rt, 'booting', 'async_resume_accepted');
+      await this.persistWorker(rt);
+
+      void this.bootAndAttachSession(rt, {
+        spawnNewMachine: spawnNew,
+        keepBootingState: true,
+      }).catch(() => undefined);
+
+      return this.toLivePublicWorkerRecord(rt);
+    }
+
     await this.bootAndAttachSession(rt, { spawnNewMachine: spawnNew });
-    return toPublicWorkerRecord(rt.record);
+    return this.toLivePublicWorkerRecord(rt);
   }
 
   async promptWorker(
@@ -832,6 +850,10 @@ export class CoordinatorEngine extends EventEmitter {
     if (commitSha) {
       rt.vcsRevision = commitSha;
     }
+    if (status === 'pushed') {
+      rt.record.lastPushedBranch = pushedBranch;
+      rt.record.last_pushed_branch = pushedBranch;
+    }
     rt.completedSteps.push(`push:${pushedBranch} (${status})`);
     rt.record.updatedAt = new Date().toISOString();
     await this.persistWorker(rt);
@@ -870,6 +892,8 @@ export class CoordinatorEngine extends EventEmitter {
         if (pr) {
           result.pr_url = pr.pr_url;
           result.pr_number = pr.pr_number;
+          rt.record.lastPrUrl = pr.pr_url;
+          rt.record.last_pr_url = pr.pr_url;
         }
       }
     }
@@ -883,6 +907,59 @@ export class CoordinatorEngine extends EventEmitter {
     await this.persistWorker(rt);
 
     return result;
+  }
+
+  /**
+   * Calls the running worker sidecar `POST /artifacts/upload` (Bearer-protected)
+   * to stream a file under `/workspace` or `/scratch` to a presigned S3 PUT URL.
+   */
+  async pullWorkerArtifact(
+    tenantId: string,
+    workerId: string,
+    opts: { path: string; uploadUrl: string; contentType?: string },
+  ): Promise<{
+    status: string;
+    path: string;
+    size_bytes: number;
+    content_type: string;
+  }> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (!rt.sidecarHttpUrl) {
+      throw new Error(
+        `Worker "${workerId}" does not have an active sidecar HTTP endpoint for artifact pull`,
+      );
+    }
+    const resp = await this.postSidecarJsonResponse<{
+      status?: string;
+      path?: string;
+      size_bytes?: number;
+      content_type?: string;
+    }>(
+      rt.sidecarHttpUrl,
+      '/artifacts/upload',
+      rt.sidecarAuthToken,
+      {
+        path: opts.path,
+        upload_url: opts.uploadUrl,
+        ...(opts.contentType ? { content_type: opts.contentType } : {}),
+      },
+      [opts.uploadUrl],
+    );
+    const sizeBytes = Number(resp.size_bytes ?? 0);
+    const contentType = resp.content_type || opts.contentType || 'application/octet-stream';
+    this.appendLog(
+      rt,
+      'hub',
+      'info',
+      `Artifact pulled from ${opts.path} (${sizeBytes} bytes, ${contentType})`,
+    );
+    await this.persistWorker(rt);
+    return {
+      status: resp.status ?? 'uploaded',
+      path: resp.path ?? opts.path,
+      size_bytes: sizeBytes,
+      content_type: contentType,
+    };
   }
 
   /**
@@ -1043,7 +1120,7 @@ export class CoordinatorEngine extends EventEmitter {
     } satisfies ApprovalEvent);
 
     await this.persistWorker(rt);
-    return toPublicWorkerRecord(rt.record);
+    return this.toLivePublicWorkerRecord(rt);
   }
 
   async stopWorker(
@@ -1053,7 +1130,7 @@ export class CoordinatorEngine extends EventEmitter {
   ): Promise<WorkerRecord> {
     const rt = this.requireWorker(tenantId, workerId);
     if (rt.record.state === 'stopped') {
-      return toPublicWorkerRecord(rt.record);
+      return this.toLivePublicWorkerRecord(rt);
     }
 
     if (rt.record.state === 'booting') {
@@ -1122,7 +1199,7 @@ export class CoordinatorEngine extends EventEmitter {
       `Worker stopped (${options?.reason ?? 'stopped'}); snapshot_seq=${rt.record.latestSnapshotSeq}, snapshot_saved=${rt.record.lastSnapshotSaved ?? true}${typeof rt.totalCostUsd === 'number' ? `, cost=$${rt.totalCostUsd.toFixed(4)}` : ''}`,
     );
     await this.persistWorker(rt);
-    return toPublicWorkerRecord(rt.record);
+    return this.toLivePublicWorkerRecord(rt);
   }
 
   async destroyWorker(tenantId: string, workerId: string): Promise<void> {
@@ -1853,6 +1930,10 @@ export class CoordinatorEngine extends EventEmitter {
       ((rt.totalBilledSeconds ?? 0) + elapsedSeconds).toFixed(3),
     );
     rt.totalCostUsd = Number(((rt.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
+    rt.record.totalBilledSeconds = Number(rt.totalBilledSeconds.toFixed(1));
+    rt.record.total_billed_seconds = rt.record.totalBilledSeconds;
+    rt.record.estimatedCostUsd = Number(rt.totalCostUsd.toFixed(4));
+    rt.record.estimated_cost_usd = rt.record.estimatedCostUsd;
     const updated = await this.recordUsageUsd(rt.record.tenantId, deltaUsd);
     await this.persistWorker(rt);
 
@@ -1872,6 +1953,43 @@ export class CoordinatorEngine extends EventEmitter {
       return true;
     }
     return false;
+  }
+
+  private toLivePublicWorkerRecord(
+    rt: WorkerRuntime,
+    nowMs = Date.now(),
+  ): WorkerRecord {
+    let billedSeconds = rt.totalBilledSeconds ?? 0;
+    let estCostUsd = rt.totalCostUsd ?? 0;
+
+    const isActive =
+      rt.record.state === 'running' ||
+      rt.record.state === 'awaiting_approval' ||
+      rt.record.state === 'snapshotting' ||
+      rt.record.state === 'booting';
+    const provider = rt.record.actualProvider ?? rt.record.actual_provider;
+    if (isActive && rt.lastMeteredAtMs) {
+      const elapsedMs = Math.max(0, nowMs - rt.lastMeteredAtMs);
+      if (elapsedMs > 0) {
+        billedSeconds += elapsedMs / 1_000;
+        if (provider === 'modal') {
+          estCostUsd +=
+            modalHourlyRateUsd(rt.record.machineSpec) *
+            (elapsedMs / 3_600_000);
+        }
+      }
+    }
+
+    const roundedSeconds = Number(billedSeconds.toFixed(1));
+    const roundedCost = Number(estCostUsd.toFixed(4));
+
+    return toPublicWorkerRecord({
+      ...rt.record,
+      totalBilledSeconds: roundedSeconds,
+      total_billed_seconds: roundedSeconds,
+      estimatedCostUsd: roundedCost,
+      estimated_cost_usd: roundedCost,
+    });
   }
 
   private async persistWorker(rt: WorkerRuntime): Promise<void> {

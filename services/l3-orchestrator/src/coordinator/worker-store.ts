@@ -51,6 +51,13 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     record.lastSnapshotSaved ?? record.last_snapshot_saved;
   const lastSnapshotError =
     record.lastSnapshotError ?? record.last_snapshot_error;
+  const totalBilledSeconds =
+    record.totalBilledSeconds ?? record.total_billed_seconds;
+  const estimatedCostUsd =
+    record.estimatedCostUsd ?? record.estimated_cost_usd;
+  const lastPushedBranch =
+    record.lastPushedBranch ?? record.last_pushed_branch;
+  const lastPrUrl = record.lastPrUrl ?? record.last_pr_url;
 
   const clean: WorkerRecord = {
     workerId: record.workerId,
@@ -93,6 +100,32 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           lastSnapshotError,
           last_snapshot_error: lastSnapshotError,
+        }
+      : {}),
+    ...(typeof totalBilledSeconds === 'number' &&
+    Number.isFinite(totalBilledSeconds)
+      ? {
+          totalBilledSeconds,
+          total_billed_seconds: totalBilledSeconds,
+        }
+      : {}),
+    ...(typeof estimatedCostUsd === 'number' &&
+    Number.isFinite(estimatedCostUsd)
+      ? {
+          estimatedCostUsd,
+          estimated_cost_usd: estimatedCostUsd,
+        }
+      : {}),
+    ...(lastPushedBranch
+      ? {
+          lastPushedBranch,
+          last_pushed_branch: lastPushedBranch,
+        }
+      : {}),
+    ...(lastPrUrl
+      ? {
+          lastPrUrl,
+          last_pr_url: lastPrUrl,
         }
       : {}),
     pendingApprovals: structuredClone(record.pendingApprovals ?? []),
@@ -331,6 +364,18 @@ export class DynamoDbWorkerStore implements WorkerStore {
         : typeof raw.total_cost_usd === 'number'
           ? raw.total_cost_usd
           : undefined;
+    const billedSec =
+      typeof raw.total_billed_seconds === 'number'
+        ? raw.total_billed_seconds
+        : undefined;
+    if (billedSec !== undefined && pubRecord.totalBilledSeconds === undefined) {
+      pubRecord.totalBilledSeconds = billedSec;
+      pubRecord.total_billed_seconds = billedSec;
+    }
+    if (estCost !== undefined && pubRecord.estimatedCostUsd === undefined) {
+      pubRecord.estimatedCostUsd = estCost;
+      pubRecord.estimated_cost_usd = estCost;
+    }
     return {
       record: pubRecord,
       cwd: typeof raw.cwd === 'string' ? raw.cwd : '/workspace',

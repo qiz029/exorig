@@ -94,13 +94,14 @@ func (s *credentialRuntimeState) Cleanup() {
 }
 
 type sidecarServer struct {
-	cfg          serveConfig
-	credState    *credentialRuntimeState
-	bootstrapper *workspace.Bootstrapper
-	bridge       *acpbridge.Bridge
-	guiCtrl      gui.Controller
-	httpClient   *http.Client
-	mux          *http.ServeMux
+	cfg              serveConfig
+	credState        *credentialRuntimeState
+	bootstrapper     *workspace.Bootstrapper
+	artifactUploader *workspace.ArtifactUploader
+	bridge           *acpbridge.Bridge
+	guiCtrl          gui.Controller
+	httpClient       *http.Client
+	mux              *http.ServeMux
 }
 
 func (cfg serveConfig) resolvedStateDir() string {
@@ -128,13 +129,14 @@ func newSidecarServer(cfg serveConfig, homeDirOverride string, httpClient *http.
 	}
 
 	s := &sidecarServer{
-		cfg:          cfg,
-		credState:    credState,
-		bootstrapper: workspace.NewBootstrapper(cfg.WorkspaceDir),
-		bridge:       bridge,
-		guiCtrl:      gui.NewController(),
-		httpClient:   httpClient,
-		mux:          http.NewServeMux(),
+		cfg:              cfg,
+		credState:        credState,
+		bootstrapper:     workspace.NewBootstrapper(cfg.WorkspaceDir),
+		artifactUploader: workspace.NewArtifactUploader(cfg.WorkspaceDir, cfg.ScratchDir, httpClient),
+		bridge:           bridge,
+		guiCtrl:          gui.NewController(),
+		httpClient:       httpClient,
+		mux:              http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s, nil
@@ -174,6 +176,7 @@ func (s *sidecarServer) registerRoutes() {
 	s.mux.Handle("/credentials", s.requireBearer(http.HandlerFunc(s.handleCredentials), false))
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
 	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
+	s.mux.Handle("/artifacts/upload", s.requireBearer(http.HandlerFunc(s.handleArtifactsUpload), false))
 	s.mux.Handle("/snapshot/upload", s.requireBearer(http.HandlerFunc(s.handleSnapshotUpload), false))
 	s.mux.Handle("/snapshot/restore", s.requireBearer(http.HandlerFunc(s.handleSnapshotRestore), false))
 }
@@ -306,6 +309,36 @@ func (s *sidecarServer) handleSessionGet(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSONResponse(w, http.StatusOK, snap)
+}
+
+func (s *sidecarServer) handleArtifactsUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req workspace.ArtifactUploadRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	res, err := s.artifactUploader.Upload(r.Context(), req)
+	if err != nil {
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, workspace.ErrArtifactNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, workspace.ErrArtifactTooLarge):
+			status = http.StatusRequestEntityTooLarge
+		case errors.Is(err, workspace.ErrArtifactPathEscape),
+			errors.Is(err, workspace.ErrArtifactIsDirectory),
+			errors.Is(err, workspace.ErrInvalidArtifactRequest):
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, res)
 }
 
 type snapshotUploadRequest struct {

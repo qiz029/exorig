@@ -149,6 +149,7 @@ export class ProjectService {
 
     const preset = this.validatePreset(input.default_machine_preset ?? 'code-cpu');
     const agent = this.validateAgent(input.default_agent ?? 'claude-code');
+    const defaultImageId = this.validateDefaultImageId(input.default_image_id);
     const slug = input.slug?.trim()
       ? slugifyProjectName(input.slug)
       : slugifyProjectName(name);
@@ -168,6 +169,7 @@ export class ProjectService {
       description: input.description?.trim() || undefined,
       default_machine_preset: preset,
       default_agent: agent,
+      ...(defaultImageId ? { default_image_id: defaultImageId } : {}),
       repos,
       created_at: now,
       updated_at: now,
@@ -204,6 +206,11 @@ export class ProjectService {
     }
     if (patch.default_agent !== undefined) {
       existing.default_agent = this.validateAgent(patch.default_agent);
+    }
+    if (patch.default_image_id !== undefined) {
+      existing.default_image_id = this.validateDefaultImageId(
+        patch.default_image_id,
+      );
     }
     existing.updated_at = new Date().toISOString();
     await this.store.putProject(existing);
@@ -474,6 +481,19 @@ export class ProjectService {
       );
     }
     return raw;
+  }
+
+  private validateDefaultImageId(raw: string | undefined): string | undefined {
+    if (raw === undefined) return undefined;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return undefined;
+    if (trimmed.length > 512 || /[\s\0\r\n]/.test(trimmed)) {
+      throw new ProjectError(
+        'default_image_id must be a valid container image reference or AMI ID without whitespace',
+        400,
+      );
+    }
+    return trimmed;
   }
 
   private validateLargeFilePolicy(raw: string): LargeFilePolicy {

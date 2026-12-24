@@ -1,7 +1,9 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
+import nodePath from 'node:path';
 import type { AcpPermissionOutcome } from '../acp/index.js';
+import { ArtifactError, ArtifactService } from '../artifacts/index.js';
 import {
   GitHubError,
   type GitHubCallbackRequest,
@@ -61,6 +63,7 @@ export interface ControlPlaneServerConfig {
   tenantService?: TenantService;
   projectService?: ProjectService;
   githubService?: GitHubService;
+  artifactService?: ArtifactService;
   authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
   corsAllowedOrigins?: string[];
@@ -182,6 +185,7 @@ export class ControlPlaneServer {
   private readonly tenantService?: TenantService;
   private readonly projectService?: ProjectService;
   private readonly githubService?: GitHubService;
+  private readonly artifactService: ArtifactService;
   private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
   private readonly corsAllowedOrigins: ReadonlySet<string>;
@@ -195,6 +199,7 @@ export class ControlPlaneServer {
     this.tenantService = config.tenantService;
     this.projectService = config.projectService;
     this.githubService = config.githubService;
+    this.artifactService = config.artifactService ?? new ArtifactService();
     this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.corsAllowedOrigins = new Set(
@@ -808,56 +813,8 @@ export class ControlPlaneServer {
           url.searchParams.get('async') === 'true';
 
         // Pre-validate tenant budget & concurrent machine limits before accepting async 202
-        if (isAsync && this.tenantService) {
-          try {
-            const tenant = await this.tenantService.getTenant(claims);
-            const activeCount = this.coordinator.countActiveWorkers(tenantId);
-            const pendingUsd =
-              this.coordinator.getPendingModalCostUsd(tenantId);
-            const spentUsd = Number(
-              ((tenant.spent_usd_current_month ?? 0) + pendingUsd).toFixed(4),
-            );
-            const quotaRemainingUsd = Math.max(
-              0,
-              Number((tenant.budget_usd_monthly - spentUsd).toFixed(4)),
-            );
-            if (
-              tenant.budget_usd_monthly > 0 &&
-              spentUsd >= tenant.budget_usd_monthly
-            ) {
-              throw new BudgetExceededError(
-                tenantId,
-                {
-                  tenantId,
-                  spentUsd,
-                  budgetUsdMonthly: tenant.budget_usd_monthly,
-                  runningMachines: activeCount,
-                  maxConcurrentMachines: tenant.max_concurrent_machines,
-                  quotaRemainingUsd,
-                  hardStopTriggered: true,
-                },
-                `monthly budget exhausted (${spentUsd}/${tenant.budget_usd_monthly} USD)`,
-              );
-            }
-            if (activeCount >= tenant.max_concurrent_machines) {
-              throw new BudgetExceededError(
-                tenantId,
-                {
-                  tenantId,
-                  spentUsd,
-                  budgetUsdMonthly: tenant.budget_usd_monthly,
-                  runningMachines: activeCount,
-                  maxConcurrentMachines: tenant.max_concurrent_machines,
-                  quotaRemainingUsd,
-                  hardStopTriggered: false,
-                },
-                `max concurrent machines reached (${activeCount}/${tenant.max_concurrent_machines})`,
-              );
-            }
-          } catch (err) {
-            if (err instanceof BudgetExceededError) throw err;
-            // Allow fresh/unseeded test tenants without a TenantRecord
-          }
+        if (isAsync) {
+          await this.assertTenantCanLaunchWorker(claims, tenantId);
         }
 
         let selectedCredId = body.credential_id ?? body.credentialId;
@@ -877,16 +834,39 @@ export class ControlPlaneServer {
           selectedCredId = undefined;
         }
 
-        const overrideImageId = (body.image_id ?? body.imageId)?.trim();
+        const resolvedProjectId = body.project_id ?? body.projectId;
+        let resolvedImageId = (
+          body.image_id ??
+          body.imageId ??
+          body.machineSpec?.imageId ??
+          body.machineSpec?.image_id ??
+          ''
+        ).trim();
+
+        // Inherit project.default_image_id automatically when no explicit image override was passed
+        if (!resolvedImageId && resolvedProjectId && this.projectService) {
+          try {
+            const proj = await this.projectService.getProject(
+              tenantId,
+              resolvedProjectId,
+            );
+            if (proj.default_image_id?.trim()) {
+              resolvedImageId = proj.default_image_id.trim();
+            }
+          } catch {
+            // Project lookup is best-effort if project is unseeded in unit tests
+          }
+        }
+
         const mergedSpec = normalizeMachineSpec(body.machineSpec, {
           provider: body.provider,
-          imageId: overrideImageId || undefined,
+          imageId: resolvedImageId || undefined,
         });
 
         const worker = await this.coordinator.createWorker({
           workerId: requestedWorkerId || undefined,
           tenantId,
-          projectId: body.project_id ?? body.projectId,
+          projectId: resolvedProjectId,
           credentialId: selectedCredId,
           credentialLabel: selectedCredLabel,
           agentProfile: body.agentProfile,
@@ -972,7 +952,15 @@ export class ControlPlaneServer {
           const body = await readJsonBody<{
             agentProfile?: AgentProfileId;
             machineSpec?: RawMachineSpecInput;
+            async?: boolean;
           }>(req);
+          const isAsync =
+            body.async === true ||
+            url.searchParams.get('async') === '1' ||
+            url.searchParams.get('async') === 'true';
+          if (isAsync) {
+            await this.assertTenantCanLaunchWorker(claims, tenantId);
+          }
           const worker = await this.coordinator.resumeWorker({
             tenantId,
             workerId,
@@ -980,8 +968,114 @@ export class ControlPlaneServer {
             machineSpec: body.machineSpec
               ? normalizeMachineSpec(body.machineSpec)
               : undefined,
+            async: isAsync,
           });
-          sendJson(res, 200, { worker }, cors);
+          sendJson(res, isAsync ? 202 : 200, { worker }, cors);
+          return;
+        }
+
+        if (method === 'GET' && subPath === '/artifacts') {
+          const worker = this.coordinator.getWorker(tenantId, workerId);
+          if (!worker) {
+            sendJson(res, 404, { error: 'Worker not found' }, cors);
+            return;
+          }
+          const listing = await this.artifactService.listArtifacts(
+            tenantId,
+            workerId,
+          );
+          sendJson(res, 200, listing, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/artifacts/presign') {
+          const worker = this.coordinator.getWorker(tenantId, workerId);
+          if (!worker) {
+            sendJson(res, 404, { error: 'Worker not found' }, cors);
+            return;
+          }
+          const body = await readJsonBody<{
+            filename?: string;
+            content_type?: string;
+            contentType?: string;
+          }>(req);
+          const presigned = await this.artifactService.presignUpload(
+            tenantId,
+            workerId,
+            body.filename ?? '',
+            body.content_type ?? body.contentType,
+          );
+          sendJson(res, 200, presigned, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/artifacts/pull') {
+          const worker = this.coordinator.getWorker(tenantId, workerId);
+          if (!worker) {
+            sendJson(res, 404, { error: 'Worker not found' }, cors);
+            return;
+          }
+          const body = await readJsonBody<{
+            path?: string;
+            filename?: string;
+            content_type?: string;
+            contentType?: string;
+          }>(req);
+          const containerPath = (body.path ?? '').trim();
+          if (!containerPath) {
+            throw new ArtifactError('path is required', 400);
+          }
+          if (
+            containerPath.includes('\0') ||
+            containerPath.split(/[\\/]/).includes('..')
+          ) {
+            throw new ArtifactError(
+              `Invalid container path "${containerPath}": path traversal is forbidden`,
+              400,
+            );
+          }
+          const targetFilename =
+            (body.filename ?? '').trim() ||
+            nodePath.posix.basename(containerPath.replaceAll('\\', '/'));
+          const presigned = await this.artifactService.presignUpload(
+            tenantId,
+            workerId,
+            targetFilename,
+            body.content_type ?? body.contentType,
+          );
+          const uploaded = await this.coordinator.pullWorkerArtifact(
+            tenantId,
+            workerId,
+            {
+              path: containerPath,
+              uploadUrl: presigned.upload_url,
+              contentType: presigned.content_type,
+            },
+          );
+          const finalContentType =
+            uploaded.content_type || presigned.content_type;
+          this.artifactService.recordUploadedArtifact({
+            key: presigned.key,
+            filename: presigned.filename,
+            content_type: finalContentType,
+            size_bytes: uploaded.size_bytes,
+          });
+          const previewUrl = await this.artifactService.presignPreview(
+            presigned.key,
+          );
+          sendJson(
+            res,
+            200,
+            {
+              worker_id: workerId,
+              key: presigned.key,
+              filename: presigned.filename,
+              size_bytes: uploaded.size_bytes,
+              content_type: finalContentType,
+              preview_url: previewUrl,
+            },
+            cors,
+          );
           return;
         }
 
@@ -1061,7 +1155,8 @@ export class ControlPlaneServer {
       if (
         err instanceof InviteError ||
         err instanceof ProjectError ||
-        err instanceof GitHubError
+        err instanceof GitHubError ||
+        err instanceof ArtifactError
       ) {
         sendJson(res, err.statusCode, { error: err.message }, cors);
         return;
@@ -1073,6 +1168,61 @@ export class ControlPlaneServer {
       const message = err instanceof Error ? err.message : String(err);
       const status = message.includes('not found') ? 404 : 400;
       sendJson(res, status, { error: message }, cors);
+    }
+  }
+
+  private async assertTenantCanLaunchWorker(
+    claims: AuthClaims,
+    tenantId: string,
+  ): Promise<void> {
+    if (!this.tenantService) return;
+    try {
+      const tenant = await this.tenantService.getTenant(claims);
+      const activeCount = this.coordinator.countActiveWorkers(tenantId);
+      const pendingUsd = this.coordinator.getPendingModalCostUsd(tenantId);
+      const spentUsd = Number(
+        ((tenant.spent_usd_current_month ?? 0) + pendingUsd).toFixed(4),
+      );
+      const quotaRemainingUsd = Math.max(
+        0,
+        Number((tenant.budget_usd_monthly - spentUsd).toFixed(4)),
+      );
+      if (
+        tenant.budget_usd_monthly > 0 &&
+        spentUsd >= tenant.budget_usd_monthly
+      ) {
+        throw new BudgetExceededError(
+          tenantId,
+          {
+            tenantId,
+            spentUsd,
+            budgetUsdMonthly: tenant.budget_usd_monthly,
+            runningMachines: activeCount,
+            maxConcurrentMachines: tenant.max_concurrent_machines,
+            quotaRemainingUsd,
+            hardStopTriggered: true,
+          },
+          `monthly budget exhausted (${spentUsd}/${tenant.budget_usd_monthly} USD)`,
+        );
+      }
+      if (activeCount >= tenant.max_concurrent_machines) {
+        throw new BudgetExceededError(
+          tenantId,
+          {
+            tenantId,
+            spentUsd,
+            budgetUsdMonthly: tenant.budget_usd_monthly,
+            runningMachines: activeCount,
+            maxConcurrentMachines: tenant.max_concurrent_machines,
+            quotaRemainingUsd,
+            hardStopTriggered: false,
+          },
+          `max concurrent machines reached (${activeCount}/${tenant.max_concurrent_machines})`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof BudgetExceededError) throw err;
+      // Allow fresh/unseeded test tenants without a TenantRecord
     }
   }
 

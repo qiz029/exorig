@@ -153,6 +153,9 @@ export class DynamoDbProjectStore implements ProjectStore {
           description: project.description,
           default_machine_preset: project.default_machine_preset,
           default_agent: project.default_agent,
+          ...(project.default_image_id
+            ? { default_image_id: project.default_image_id }
+            : {}),
           repos: project.repos,
           created_at: project.created_at,
           updated_at: project.updated_at,
@@ -186,6 +189,10 @@ export class DynamoDbProjectStore implements ProjectStore {
         'code-cpu',
       default_agent:
         (item.default_agent as ProjectRecord['default_agent']) ?? 'claude-code',
+      ...(typeof item.default_image_id === 'string' &&
+      item.default_image_id.trim().length > 0
+        ? { default_image_id: item.default_image_id.trim() }
+        : {}),
       repos: Array.isArray(item.repos)
         ? (item.repos as ProjectRepoMount[])
         : [],

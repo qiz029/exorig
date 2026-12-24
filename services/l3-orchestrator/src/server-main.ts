@@ -1,3 +1,4 @@
+import { ArtifactService } from './artifacts/index.js';
 import {
   CognitoJwtVerifier,
   OidcJwtVerifier,
@@ -463,6 +464,12 @@ async function main(): Promise<void> {
       'https://app.exorig.dev',
   };
 
+  const artifactsBucket = process.env.EXORIG_ARTIFACTS_BUCKET;
+  const artifactService = new ArtifactService({
+    bucket: artifactsBucket,
+    region,
+  });
+
   const corsAllowedOrigins = parseCsvEnv(process.env.EXORIG_CORS_ORIGINS);
   const server = new ControlPlaneServer({
     coordinator,
@@ -470,6 +477,7 @@ async function main(): Promise<void> {
     tenantService,
     projectService,
     githubService,
+    artifactService,
     authConfig: publicAuthConfig,
     l2GatewayUrl,
     corsAllowedOrigins:

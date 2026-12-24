@@ -27,6 +27,7 @@ import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
 import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
@@ -50,13 +51,16 @@ import type {
   GitHubAccessibleRepo,
   GitHubConnectionStatus,
   LargeFilePolicy,
+  ListWorkerArtifactsResponse,
   Project,
   ProjectRepoMount,
+  PullWorkerArtifactResponse,
   PushWorkerResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
   TenantInvite,
   TenantProfile,
+  UpdateProjectInput,
   WorkerLogsResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
@@ -418,6 +422,37 @@ export const ConsoleShell: React.FC = () => {
       ),
     );
     notify('Synchronized mounted repositories into workspace.');
+  };
+
+  const handleUpdateProject = async (projectId: string, patch: UpdateProjectInput) => {
+    if (apiClient) {
+      const updated = await apiClient.updateProject(projectId, patch);
+      setProjects((prev) => prev.map((p) => (p.project_id === projectId ? updated : p)));
+      notify(
+        updated.default_image_id
+          ? `Default environment image set to ${updated.default_image_id}.`
+          : 'Default environment image reset to Platform Default.',
+      );
+      return;
+    }
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.project_id === projectId
+          ? {
+              ...p,
+              ...(patch.name !== undefined ? { name: patch.name } : {}),
+              ...(patch.default_image_id !== undefined
+                ? { default_image_id: patch.default_image_id.trim() || undefined }
+                : {}),
+            }
+          : p,
+      ),
+    );
+    notify(
+      patch.default_image_id?.trim()
+        ? `Default environment image set to ${patch.default_image_id.trim()}.`
+        : 'Default environment image reset to Platform Default.',
+    );
   };
 
   const handleUpdateTenant = async (patch: {
@@ -803,7 +838,11 @@ export const ConsoleShell: React.FC = () => {
         .snapshotAndSwitchAgent(workerId, existing.agent)
         .then((updated) => {
           setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
-          notify(`Resumed ${existing.name}.`);
+          notify(
+            updated.state === 'booting'
+              ? `Resuming ${existing.name} from snapshot...`
+              : `Resumed ${existing.name}.`,
+          );
         })
         .catch((err: unknown) => notify(err instanceof Error ? err.message : 'Resume failed'));
       return;
@@ -828,6 +867,83 @@ export const ConsoleShell: React.FC = () => {
       running_machines: Math.min(prev.max_concurrent_machines, prev.running_machines + 1),
     }));
     notify(`Resumed ${workerId}.`);
+  };
+
+  const handleDeleteWorker = async (workerId: string) => {
+    if (apiClient) {
+      try {
+        await apiClient.deleteWorker(workerId);
+        setWorkers((prev) => prev.filter((w) => w.worker_id !== workerId));
+        notify(`Deleted worker ${workerId}.`);
+      } catch (err: unknown) {
+        notify(err instanceof Error ? err.message : `Failed to delete ${workerId}`);
+      }
+      return;
+    }
+    setWorkers((prev) => prev.filter((w) => w.worker_id !== workerId));
+    notify(`Deleted worker ${workerId}.`);
+  };
+
+  const handleQuickWorkerPrompt = async (workerId: string, prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    const target = workers.find((w) => w.worker_id === workerId);
+    const agent = target?.agent ?? selectedAgent;
+    const workerName = target?.name ?? workerId;
+    const sessionId = target?.session_id ?? `sess-${workerId}`;
+
+    if (apiClient) {
+      await apiClient.sendPrompt(workerId, agent, trimmed);
+    }
+    setEvents((prev) => [
+      ...prev,
+      {
+        id: `evt-prompt-${Date.now()}`,
+        project_id: activeProject?.project_id,
+        worker_id: workerId,
+        worker_name: workerName,
+        session_id: sessionId,
+        timestamp: nowTimeLabel(),
+        agent,
+        kind: 'message',
+        title: `Follow-up prompt -> ${workerName}`,
+        body: trimmed,
+      },
+    ]);
+    notify(`Dispatched follow-up prompt to ${workerName}.`);
+  };
+
+  const handleListWorkerArtifacts = async (workerId: string): Promise<ListWorkerArtifactsResponse> => {
+    if (apiClient) {
+      return apiClient.listWorkerArtifacts(workerId);
+    }
+    return {
+      worker_id: workerId,
+      artifacts: [],
+    };
+  };
+
+  const handlePullWorkerArtifact = async (
+    workerId: string,
+    path: string,
+    filename?: string,
+  ): Promise<PullWorkerArtifactResponse> => {
+    if (apiClient) {
+      const pulled = await apiClient.pullWorkerArtifact(workerId, path, filename);
+      notify(`Pulled artifact ${pulled.filename} from ${workerId}.`);
+      return pulled;
+    }
+    const base = filename?.trim() || path.split('/').pop() || 'artifact.bin';
+    const pulled: PullWorkerArtifactResponse = {
+      worker_id: workerId,
+      key: `demo/${workerId}/${base}`,
+      filename: base,
+      size_bytes: 1024,
+      content_type: base.endsWith('.png') ? 'image/png' : 'application/octet-stream',
+      preview_url: `https://example.invalid/demo/${workerId}/${encodeURIComponent(base)}`,
+    };
+    notify(`Pulled artifact ${pulled.filename} from ${workerId}.`);
+    return pulled;
   };
 
   const handleEmergencyStopAll = () => {
@@ -1346,38 +1462,54 @@ export const ConsoleShell: React.FC = () => {
         {/* 4 Clean Views */}
         <main className="p-5 space-y-5 flex-1">
           {activeTab === 'studio' && (
-            <div className="grid grid-cols-1 2xl:grid-cols-12 gap-5">
-              <div className="2xl:col-span-7">
-                <AcpStreamPanel
-                  events={projectEvents}
-                  approvals={projectApprovals}
-                  workers={projectWorkers}
-                  selectedAgent={selectedAgent}
-                  onSelectAgent={setSelectedAgent}
-                  onSendPrompt={handleSendPrompt}
-                  onResolveApproval={handleResolveApproval}
-                  disabled={hardStopActive}
-                />
-              </div>
+            <div className="space-y-5">
+              <FleetSummaryBar
+                projectName={activeProject?.name}
+                workers={projectWorkers}
+                budget={budget}
+                hardStopActive={hardStopActive}
+                onNewAgent={() => setRequestSpawnOpen(true)}
+                onEmergencyStopAll={handleEmergencyStopAll}
+              />
 
-              <div className="2xl:col-span-5">
-                <WorkersGridPanel
-                  workers={projectWorkers}
-                  credentials={credentials}
-                  activeProjectId={activeProject?.project_id}
-                  defaultPreset={activeProject?.default_machine_preset}
-                  defaultAgent={activeProject?.default_agent}
-                  hardStopActive={hardStopActive}
-                  externalOpenSpawn={requestSpawnOpen}
-                  onExternalSpawnHandled={() => setRequestSpawnOpen(false)}
-                  onOpenDesktop={(w) => void handleOpenDesktop(w)}
-                  onSnapshotAndSwitch={handleSnapshotAndSwitch}
-                  onPushWorker={handlePushWorker}
-                  onFetchWorkerLogs={handleFetchWorkerLogs}
-                  onStopWorker={handleStopWorker}
-                  onResumeWorker={handleResumeWorker}
-                  onSpawnWorker={(inp) => void handleSpawnWorker(inp)}
-                />
+              <div className="grid grid-cols-1 2xl:grid-cols-12 gap-5">
+                <div className="2xl:col-span-7">
+                  <AcpStreamPanel
+                    events={projectEvents}
+                    approvals={projectApprovals}
+                    workers={projectWorkers}
+                    selectedAgent={selectedAgent}
+                    onSelectAgent={setSelectedAgent}
+                    onSendPrompt={handleSendPrompt}
+                    onResolveApproval={handleResolveApproval}
+                    disabled={hardStopActive}
+                  />
+                </div>
+
+                <div className="2xl:col-span-5">
+                  <WorkersGridPanel
+                    workers={projectWorkers}
+                    credentials={credentials}
+                    activeProjectId={activeProject?.project_id}
+                    projectDefaultImage={activeProject?.default_image_id}
+                    defaultPreset={activeProject?.default_machine_preset}
+                    defaultAgent={activeProject?.default_agent}
+                    hardStopActive={hardStopActive}
+                    externalOpenSpawn={requestSpawnOpen}
+                    onExternalSpawnHandled={() => setRequestSpawnOpen(false)}
+                    onOpenDesktop={(w) => void handleOpenDesktop(w)}
+                    onSnapshotAndSwitch={handleSnapshotAndSwitch}
+                    onPushWorker={handlePushWorker}
+                    onFetchWorkerLogs={handleFetchWorkerLogs}
+                    onSendPrompt={handleQuickWorkerPrompt}
+                    onListArtifacts={handleListWorkerArtifacts}
+                    onPullArtifact={handlePullWorkerArtifact}
+                    onStopWorker={handleStopWorker}
+                    onResumeWorker={handleResumeWorker}
+                    onDeleteWorker={handleDeleteWorker}
+                    onSpawnWorker={(inp) => void handleSpawnWorker(inp)}
+                  />
+                </div>
               </div>
             </div>
           )}
@@ -1400,6 +1532,7 @@ export const ConsoleShell: React.FC = () => {
               onSaveGitHubPat={handleSaveGitHubPat}
               onDeleteGitHubPat={handleDeleteGitHubPat}
               onCreateProjectClick={() => setNewProjectOpen(true)}
+              onUpdateProject={handleUpdateProject}
               onAddRepo={handleAddRepo}
               onDeleteRepo={handleDeleteRepo}
               onSyncRepos={handleSyncRepos}

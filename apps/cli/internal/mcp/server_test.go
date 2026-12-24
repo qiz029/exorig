@@ -156,6 +156,21 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workers/wrk-spawned/stop":
 			_ = json.NewEncoder(w).Encode(api.Worker{WorkerID: "wrk-spawned", State: "stopped"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-spawned/resume":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{"workerId": "wrk-spawned", "state": "running", "latestSnapshotSeq": 2},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/workers/wrk-spawned":
+			_ = json.NewEncoder(w).Encode(map[string]any{"destroyed": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-spawned/artifacts":
+			_ = json.NewEncoder(w).Encode(api.ListArtifactsResponse{
+				WorkerID:  "wrk-spawned",
+				Artifacts: []api.WorkerArtifact{{Key: "k", Filename: "out.png", ContentType: "image/png", SizeBytes: 128, PreviewURL: "https://s3.example/out.png"}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-spawned/artifacts/pull":
+			_ = json.NewEncoder(w).Encode(api.PullArtifactResponse{
+				WorkerID: "wrk-spawned", Key: "k2", Filename: "shot.png", SizeBytes: 512, ContentType: "image/png", PreviewURL: "https://s3.example/shot.png",
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-spawned/logs":
 			_ = json.NewEncoder(w).Encode(api.WorkerLogsResponse{
 				WorkerID:    "wrk-spawned",
@@ -315,6 +330,10 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 		"exorig_push_worker",
 		"exorig_worker_logs",
 		"exorig_stop_worker",
+		"exorig_resume_worker",
+		"exorig_delete_worker",
+		"exorig_list_artifacts",
+		"exorig_pull_artifact",
 		"exorig_list_checkpoints",
 		"exorig_export_checkpoint",
 	} {
@@ -442,6 +461,38 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 	}, true)
 	if !strings.Contains(logsResp, "MCP log line") || !strings.Contains(logsResp, `next_since`) {
 		t.Fatalf("unexpected worker_logs response: %s", logsResp)
+	}
+
+	resumeResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 223, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_resume_worker", "arguments": map[string]any{"worker_id": "wrk-spawned"}},
+	}, true)
+	if !strings.Contains(resumeResp, `"running"`) && !strings.Contains(resumeResp, `running`) {
+		t.Fatalf("unexpected resume_worker response: %s", resumeResp)
+	}
+
+	artListResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 224, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_list_artifacts", "arguments": map[string]any{"worker_id": "wrk-spawned"}},
+	}, true)
+	if !strings.Contains(artListResp, "out.png") {
+		t.Fatalf("unexpected list_artifacts response: %s", artListResp)
+	}
+
+	artPullResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 225, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_pull_artifact", "arguments": map[string]any{"worker_id": "wrk-spawned", "path": "/workspace/shot.png"}},
+	}, true)
+	if !strings.Contains(artPullResp, "shot.png") {
+		t.Fatalf("unexpected pull_artifact response: %s", artPullResp)
+	}
+
+	delResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 226, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_delete_worker", "arguments": map[string]any{"worker_id": "wrk-spawned"}},
+	}, true)
+	if !strings.Contains(delResp, `deleted`) {
+		t.Fatalf("unexpected delete_worker response: %s", delResp)
 	}
 
 	stopResp := send(map[string]any{

@@ -403,6 +403,54 @@ func (s *Server) listTools() []toolDefinition {
 			},
 		},
 		{
+			Name:        "exorig_resume_worker",
+			Description: "Resume a stopped worker from its latest S3 snapshot asynchronously and poll until running.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"agent":     map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
+					"wait":      map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_delete_worker",
+			Description: "Permanently delete a stopped worker record from the workspace.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_list_artifacts",
+			Description: "List S3 artifacts with preview URLs stored for a worker.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_pull_artifact",
+			Description: "Pull a file from a running worker's /workspace or /scratch into S3 artifacts and return its preview URL.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id", "path"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"path":      map[string]any{"type": "string"},
+					"filename":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
 			Name:        "exorig_list_checkpoints",
 			Description: "List saved semantic checkpoints (optionally filtered by project_id).",
 			InputSchema: map[string]any{
@@ -785,6 +833,80 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			return nil, errors.New("worker_id is required")
 		}
 		return client.StopWorker(ctx, workerID)
+
+	case "exorig_resume_worker":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		worker, err := client.ResumeWorker(ctx, workerID, strArg(args, "agent", ""))
+		if err != nil {
+			return nil, err
+		}
+		if boolArg(args, "wait", true) && worker.State == "booting" {
+			pollInterval := s.opts.PollInterval
+			if pollInterval <= 0 {
+				pollInterval = 3 * time.Second
+			}
+			waitTimeout := s.opts.WaitTimeout
+			if waitTimeout <= 0 {
+				waitTimeout = 180 * time.Second
+			}
+			deadline := time.Now().Add(waitTimeout)
+			for worker.State == "booting" {
+				if time.Now().After(deadline) {
+					return map[string]any{
+						"worker": worker,
+						"note":   "Worker is still resuming; do NOT re-run resume. Poll exorig_list_workers.",
+					}, nil
+				}
+				select {
+				case <-ctx.Done():
+					return map[string]any{
+						"worker": worker,
+						"note":   "Worker is still resuming; do NOT re-run resume. Poll exorig_list_workers.",
+					}, nil
+				case <-time.After(pollInterval):
+				}
+				polled, perr := client.GetWorker(ctx, worker.WorkerID)
+				if perr != nil {
+					continue
+				}
+				worker = polled
+				if worker.ErrorMessage != "" {
+					return nil, fmt.Errorf("worker %s failed to resume: %s", worker.WorkerID, worker.ErrorMessage)
+				}
+			}
+		}
+		return worker, nil
+
+	case "exorig_delete_worker":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		if err := client.DeleteWorker(ctx, workerID); err != nil {
+			return nil, err
+		}
+		return map[string]any{"worker_id": workerID, "deleted": true}, nil
+
+	case "exorig_list_artifacts":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		return client.ListWorkerArtifacts(ctx, workerID)
+
+	case "exorig_pull_artifact":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		containerPath := strings.TrimSpace(strArg(args, "path", ""))
+		if workerID == "" || containerPath == "" {
+			return nil, errors.New("worker_id and path are required")
+		}
+		return client.PullWorkerArtifact(ctx, workerID, api.PullArtifactRequest{
+			Path:     containerPath,
+			Filename: strArg(args, "filename", ""),
+		})
 
 	case "exorig_list_checkpoints":
 		cps, err := client.ListCheckpointsByProject(ctx, strArg(args, "project_id", ""))
