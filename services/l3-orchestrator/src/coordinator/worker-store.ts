@@ -1,0 +1,295 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  DeleteCommand,
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  ScanCommand,
+} from '@aws-sdk/lib-dynamodb';
+import type { WorkerRecord } from '../types.js';
+
+export interface PersistedWorkerState {
+  record: WorkerRecord;
+  cwd: string;
+  explicitCwd: boolean;
+  vcsRevision: string;
+  activeLeases: string[];
+  completedSteps: string[];
+  artifactUrls: string[];
+  sidecarHttpUrl?: string;
+  /**
+   * Internal-only sidecar Bearer token persisted in KMS-encrypted DynamoDB
+   * for Hub restart recovery. NEVER expose in public HTTP responses.
+   */
+  sidecarAuthToken?: string;
+  lastMeteredAt?: string;
+  totalCostUsd?: number;
+}
+
+/**
+ * Strips any internal/sensitive fields (such as sidecarAuthToken) and returns
+ * a clean, deep-cloned public WorkerRecord safe for HTTP/WS API responses.
+ */
+export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
+  const clean: WorkerRecord = {
+    workerId: record.workerId,
+    tenantId: record.tenantId,
+    ...(record.projectId ? { projectId: record.projectId } : {}),
+    ...(record.project_id ? { project_id: record.project_id } : {}),
+    ...(record.credentialId ? { credentialId: record.credentialId } : {}),
+    ...(record.credential_id ? { credential_id: record.credential_id } : {}),
+    ...(record.credential_label
+      ? { credential_label: record.credential_label }
+      : {}),
+    agentProfile: record.agentProfile,
+    machineSpec: structuredClone(record.machineSpec),
+    ...(record.machineId ? { machineId: record.machineId } : {}),
+    ...(record.actualProvider
+      ? { actualProvider: record.actualProvider }
+      : {}),
+    ...(record.actual_provider
+      ? { actual_provider: record.actual_provider }
+      : {}),
+    ...(record.routingReason ? { routingReason: record.routingReason } : {}),
+    ...(record.routing_reason ? { routing_reason: record.routing_reason } : {}),
+    state: record.state,
+    ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
+    ...(record.resumeMode ? { resumeMode: record.resumeMode } : {}),
+    latestSnapshotSeq: record.latestSnapshotSeq,
+    pendingApprovals: structuredClone(record.pendingApprovals ?? []),
+    objective: record.objective,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+  return clean;
+}
+
+export interface WorkerStore {
+  putWorker(state: PersistedWorkerState): Promise<void>;
+  getWorker(
+    tenantId: string,
+    workerId: string,
+  ): Promise<PersistedWorkerState | undefined>;
+  listWorkersByTenant(tenantId: string): Promise<PersistedWorkerState[]>;
+  listAllWorkers(): Promise<PersistedWorkerState[]>;
+  deleteWorker(tenantId: string, workerId: string): Promise<void>;
+}
+
+export class InMemoryWorkerStore implements WorkerStore {
+  private readonly items = new Map<string, PersistedWorkerState>();
+
+  private key(tenantId: string, workerId: string): string {
+    return `${tenantId}::${workerId}`;
+  }
+
+  async putWorker(state: PersistedWorkerState): Promise<void> {
+    this.items.set(
+      this.key(state.record.tenantId, state.record.workerId),
+      structuredClone(state),
+    );
+  }
+
+  async getWorker(
+    tenantId: string,
+    workerId: string,
+  ): Promise<PersistedWorkerState | undefined> {
+    const found = this.items.get(this.key(tenantId, workerId));
+    return found ? structuredClone(found) : undefined;
+  }
+
+  async listWorkersByTenant(tenantId: string): Promise<PersistedWorkerState[]> {
+    const result: PersistedWorkerState[] = [];
+    for (const item of this.items.values()) {
+      if (item.record.tenantId === tenantId) {
+        result.push(structuredClone(item));
+      }
+    }
+    return result;
+  }
+
+  async listAllWorkers(): Promise<PersistedWorkerState[]> {
+    return Array.from(this.items.values()).map((item) => structuredClone(item));
+  }
+
+  async deleteWorker(tenantId: string, workerId: string): Promise<void> {
+    this.items.delete(this.key(tenantId, workerId));
+  }
+}
+
+export interface DynamoDbWorkerStoreConfig {
+  tableName: string;
+  region: string;
+  docClient?: Pick<DynamoDBDocumentClient, 'send'>;
+}
+
+/**
+ * Persists logical worker records and internal runtime recovery metadata in
+ * DynamoDB table `exorig-workers` (PK `tenant_id`, SK `worker_id`, GSI `by-machine` on `machine_id`).
+ */
+export class DynamoDbWorkerStore implements WorkerStore {
+  private readonly tableName: string;
+  private readonly doc: Pick<DynamoDBDocumentClient, 'send'>;
+
+  constructor(config: DynamoDbWorkerStoreConfig) {
+    this.tableName = config.tableName;
+    this.doc =
+      config.docClient ??
+      DynamoDBDocumentClient.from(
+        new DynamoDBClient({ region: config.region }),
+        { marshallOptions: { removeUndefinedValues: true } },
+      );
+  }
+
+  async putWorker(state: PersistedWorkerState): Promise<void> {
+    const pub = toPublicWorkerRecord(state.record);
+    const item: Record<string, unknown> = {
+      tenant_id: pub.tenantId,
+      worker_id: pub.workerId,
+      state: pub.state,
+      updated_at: pub.updatedAt,
+      created_at: pub.createdAt,
+      record: pub,
+      cwd: state.cwd,
+      explicit_cwd: state.explicitCwd,
+      vcs_revision: state.vcsRevision,
+      active_leases: state.activeLeases,
+      completed_steps: state.completedSteps,
+      artifact_urls: state.artifactUrls,
+    };
+    if (pub.machineId && pub.machineId.trim().length > 0) {
+      item.machine_id = pub.machineId;
+    }
+    if (state.sidecarHttpUrl) {
+      item.sidecar_http_url = state.sidecarHttpUrl;
+    }
+    if (state.sidecarAuthToken) {
+      item.sidecar_auth_token = state.sidecarAuthToken;
+    }
+    if (state.lastMeteredAt) {
+      item.last_metered_at = state.lastMeteredAt;
+    }
+    if (typeof state.totalCostUsd === 'number') {
+      item.total_cost_usd = state.totalCostUsd;
+    }
+
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: item,
+      }),
+    );
+  }
+
+  async getWorker(
+    tenantId: string,
+    workerId: string,
+  ): Promise<PersistedWorkerState | undefined> {
+    const res = await this.doc.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { tenant_id: tenantId, worker_id: workerId },
+      }),
+    );
+    if (!res.Item) return undefined;
+    return this.fromItem(res.Item);
+  }
+
+  async listWorkersByTenant(tenantId: string): Promise<PersistedWorkerState[]> {
+    const items: PersistedWorkerState[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+
+    do {
+      const res = await this.doc.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: 'tenant_id = :tid',
+          ExpressionAttributeValues: { ':tid': tenantId },
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const raw of res.Items ?? []) {
+        const parsed = this.fromItem(raw);
+        if (parsed) items.push(parsed);
+      }
+      exclusiveStartKey = res.LastEvaluatedKey as
+        | Record<string, unknown>
+        | undefined;
+    } while (exclusiveStartKey);
+
+    return items;
+  }
+
+  async listAllWorkers(): Promise<PersistedWorkerState[]> {
+    const items: PersistedWorkerState[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+
+    do {
+      const res = await this.doc.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const raw of res.Items ?? []) {
+        const parsed = this.fromItem(raw);
+        if (parsed) items.push(parsed);
+      }
+      exclusiveStartKey = res.LastEvaluatedKey as
+        | Record<string, unknown>
+        | undefined;
+    } while (exclusiveStartKey);
+
+    return items;
+  }
+
+  async deleteWorker(tenantId: string, workerId: string): Promise<void> {
+    await this.doc.send(
+      new DeleteCommand({
+        TableName: this.tableName,
+        Key: { tenant_id: tenantId, worker_id: workerId },
+      }),
+    );
+  }
+
+  private fromItem(
+    raw: Record<string, unknown>,
+  ): PersistedWorkerState | undefined {
+    const rec = raw.record as WorkerRecord | undefined;
+    if (!rec || !rec.workerId || !rec.tenantId) {
+      return undefined;
+    }
+    return {
+      record: toPublicWorkerRecord(rec),
+      cwd: typeof raw.cwd === 'string' ? raw.cwd : '/workspace',
+      explicitCwd: Boolean(raw.explicit_cwd),
+      vcsRevision:
+        typeof raw.vcs_revision === 'string' ? raw.vcs_revision : 'rev-initial',
+      activeLeases: Array.isArray(raw.active_leases)
+        ? (raw.active_leases as string[])
+        : [],
+      completedSteps: Array.isArray(raw.completed_steps)
+        ? (raw.completed_steps as string[])
+        : [],
+      artifactUrls: Array.isArray(raw.artifact_urls)
+        ? (raw.artifact_urls as string[])
+        : [],
+      sidecarHttpUrl:
+        typeof raw.sidecar_http_url === 'string'
+          ? raw.sidecar_http_url
+          : undefined,
+      sidecarAuthToken:
+        typeof raw.sidecar_auth_token === 'string'
+          ? raw.sidecar_auth_token
+          : undefined,
+      lastMeteredAt:
+        typeof raw.last_metered_at === 'string'
+          ? raw.last_metered_at
+          : undefined,
+      totalCostUsd:
+        typeof raw.total_cost_usd === 'number'
+          ? raw.total_cost_usd
+          : undefined,
+    };
+  }
+}

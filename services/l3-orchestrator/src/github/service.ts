@@ -219,6 +219,53 @@ export class GitHubService {
   }
 
   /**
+   * Opens (or returns existing open) Pull Request on GitHub for a pushed worker
+   * branch using a freshly minted 1-hour installation token or PAT fallback.
+   * Returns `undefined` for non-GitHub remotes or when no GitHub auth is configured.
+   */
+  async createPullRequestForRepo(
+    tenantId: string,
+    params: {
+      gitUrl: string;
+      head: string;
+      base: string;
+      title: string;
+      body: string;
+      draft?: boolean;
+    },
+  ): Promise<{ pr_number: number; pr_url: string; title: string } | undefined> {
+    const parsed = parseGitHubOwnerRepo(params.gitUrl);
+    if (!parsed) {
+      return undefined;
+    }
+    const token = await this.resolveTransientGitToken(
+      tenantId,
+      parsed.owner,
+      parsed.repo,
+    );
+    if (!token) {
+      return undefined;
+    }
+    const created = await this.appClient.createPullRequest(
+      token,
+      parsed.owner,
+      parsed.repo,
+      {
+        title: params.title,
+        head: params.head,
+        base: params.base,
+        body: params.body,
+        draft: params.draft ?? true,
+      },
+    );
+    return {
+      pr_number: created.number,
+      pr_url: created.html_url,
+      title: created.title,
+    };
+  }
+
+  /**
    * Exports a multi-repo project checkpoint via L2 bridge (passing a short-lived
    * 1-hour installation token or PAT transiently) and opens real GitHub Pull
    * Requests for each modified repository.

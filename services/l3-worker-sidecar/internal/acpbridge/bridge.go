@@ -35,11 +35,15 @@ type Config struct {
 	Credential *creds.Payload
 	// WorkDir sets the working directory of the spawned adapter subprocess.
 	WorkDir string
+	// StateDir stores persistent native session mappings (e.g. <scratch>/state/agent-sessions.json).
+	StateDir string
 	// AuthToken, when non-empty, requires callers to present Bearer <AuthToken>
 	// via Authorization header or ?token=<AuthToken>.
 	AuthToken string
 	// MaxLineBytes bounds a single newline-delimited JSON-RPC frame (default 4 MiB).
 	MaxLineBytes int
+	// MaxBufferedEvents bounds the per-session ring buffer of session/update notifications.
+	MaxBufferedEvents int
 }
 
 // Bridge proxies newline-delimited JSON-RPC over stdio of an ACP adapter
@@ -49,6 +53,12 @@ type Bridge struct {
 	cfg             Config
 	explicitCommand bool
 	upgrader        websocket.Upgrader
+
+	serverCtx    context.Context
+	serverCancel context.CancelFunc
+	sessionsMu   sync.Mutex
+	sessions     map[string]*managedSession
+	store        *sessionStore
 }
 
 // New creates a new ACP WebSocket bridge.
@@ -65,9 +75,17 @@ func New(cfg Config) (*Bridge, error) {
 	if cfg.MaxLineBytes <= 0 {
 		cfg.MaxLineBytes = 4 * 1024 * 1024
 	}
-	return &Bridge{
+	if cfg.MaxBufferedEvents <= 0 {
+		cfg.MaxBufferedEvents = defaultMaxBufferedEvents
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	b := &Bridge{
 		cfg:             cfg,
 		explicitCommand: explicitCmd,
+		serverCtx:       srvCtx,
+		serverCancel:    srvCancel,
+		sessions:        make(map[string]*managedSession),
+		store:           newSessionStore(cfg.StateDir),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  64 * 1024,
 			WriteBufferSize: 64 * 1024,
@@ -75,7 +93,23 @@ func New(cfg Config) (*Bridge, error) {
 				return true
 			},
 		},
-	}, nil
+	}
+	// Pre-hydrate persisted sessions from disk if present.
+	if b.store != nil {
+		if all, err := b.store.LoadAll(); err == nil {
+			for id, rec := range all {
+				b.sessions[id] = newManagedSession(id, firstNonEmpty(rec.Profile, cfg.Profile, "claude-code"), firstNonEmpty(rec.Cwd, cfg.WorkDir), rec.NativeSessionID, cfg.MaxBufferedEvents)
+			}
+		}
+	}
+	return b, nil
+}
+
+// Close cancels all active background agent jobs cleanly on sidecar shutdown.
+func (b *Bridge) Close() {
+	if b.serverCancel != nil {
+		b.serverCancel()
+	}
 }
 
 // ServeHTTP authenticates incoming WebSocket upgrade requests and serves either

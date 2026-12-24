@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { ExoRigApiClient } from '../src/api/client';
 import { WorkersGridPanel } from '../src/components/WorkersGridPanel';
-import type { SpawnWorkerInput } from '../src/types/exorig';
+import type { PushWorkerResult, SpawnWorkerInput, WorkerRecord } from '../src/types/exorig';
 
 function mountComponent<P>(Component: React.FC<P>, initialProps: P) {
   const reactInternals = (
@@ -149,6 +149,18 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     const expandedHtml = renderToStaticMarkup(tree);
     expect(expandedHtml).toContain('Environment Image (optional)');
     expect(expandedHtml).toContain('Default cloud image (or custom ECR/registry tag)');
+    expect(expandedHtml).toContain('4 vCPU');
+    expect(expandedHtml).toContain('8 vCPU');
+    expect(expandedHtml).toContain('16 vCPU');
+
+    // Select 8 vCPU preset pill for Code CPU
+    const vcpu8Btn = findElements(
+      tree,
+      (el) => el.type === 'button' && textContentOf(el).trim() === '8 vCPU',
+    )[0];
+    expect(vcpu8Btn).toBeDefined();
+    (vcpu8Btn.props.onClick as () => void)();
+    tree = harness.render();
 
     const imgLabel = findElements(
       tree,
@@ -169,6 +181,80 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     expect(onSpawnWorker).toHaveBeenCalledTimes(1);
     const submitted = onSpawnWorker.mock.calls[0][0] as SpawnWorkerInput;
     expect(submitted.image_id).toBe(customTag);
+    expect(submitted.vcpu).toBe(8);
+    expect(submitted.memory_gb).toBe(16);
+  });
+
+  it('renders Push Branch / PR on running worker cards and displays pushed branch + clickable GitHub PR link', async () => {
+    const runningWorker: WorkerRecord = {
+      worker_id: 'wrk-run-01',
+      name: 'agent-01',
+      tenant_id: 'tenant-1',
+      agent: 'claude-code',
+      actual_provider: 'modal',
+      state: 'running',
+      instance_type: 'modal-cpu-8',
+      hourly_rate_usd: 0.36,
+      spec: {
+        os: 'linux',
+        compute: 'cpu-small',
+        display: 'headless',
+        scratch_nvme: false,
+        pricing: 'spot',
+        image_id: '',
+        vcpu: 8,
+        ttl_idle_minutes: 20,
+        ttl_max_minutes: 240,
+      },
+      session_id: 'ses-1',
+      load_session_supported: true,
+      snapshot_seq: 1,
+      current_task: 'Completed refactoring',
+      uptime_minutes: 12,
+      gpu_paused: false,
+      desktop_available: false,
+      region: 'us-east-2',
+    };
+
+    const onPushWorker = vi.fn(async (): Promise<PushWorkerResult> => ({
+      status: 'pushed',
+      branch: 'exorig/wrk-run-01',
+      commit_sha: 'abc1234567',
+      files_changed: 5,
+      pr_url: 'https://github.com/org/repo/pull/42',
+      pr_number: 42,
+    }));
+
+    const harness = mountComponent(WorkersGridPanel, {
+      workers: [runningWorker],
+      credentials: [],
+      activeProjectId: 'prj-1',
+      hardStopActive: false,
+      onOpenDesktop: () => {},
+      onSnapshotAndSwitch: () => {},
+      onPushWorker,
+      onStopWorker: () => {},
+      onResumeWorker: () => {},
+      onSpawnWorker: () => {},
+    });
+
+    let tree = harness.render();
+    const pushBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && textContentOf(el).includes('Push Branch / PR'),
+    )[0];
+    expect(pushBtn).toBeDefined();
+
+    await (pushBtn.props.onClick as () => Promise<void>)();
+    await new Promise((r) => setTimeout(r, 5));
+
+    tree = harness.render();
+    const html = renderToStaticMarkup(tree);
+    expect(onPushWorker).toHaveBeenCalledWith('wrk-run-01');
+    expect(html).toContain('exorig/wrk-run-01');
+    expect(html).toContain('abc1234');
+    expect(html).toContain('https://github.com/org/repo/pull/42');
+    expect(html).toContain('Open PR on GitHub #42');
   });
 
   it('ExoRigApiClient.spawnWorker sends machineSpec.imageId only when image_id is non-empty', async () => {
@@ -218,14 +304,44 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     expect(specDefault.ttlMaxMinutes).toBe(240);
     expect(specDefault.scratchNvme).toBe(true);
 
-    // 2. With custom image -> passes machineSpec.imageId & machineSpec.image_id
+    // 2. With custom image, vcpu, memory_gb -> passes machineSpec.imageId, vcpu, memoryGb
     const tag = '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest';
-    await client.spawnWorker({ ...baseInput, image_id: tag });
+    await client.spawnWorker({ ...baseInput, image_id: tag, vcpu: 8, memory_gb: 16 });
     const specCustom = bodies[1].machineSpec as Record<string, unknown>;
     expect(specCustom.imageId).toBe(tag);
     expect(specCustom.image_id).toBe(tag);
+    expect(specCustom.vcpu).toBe(8);
+    expect(specCustom.memoryGb).toBe(16);
     expect(specCustom.ttlIdleMinutes).toBe(20);
     expect(specCustom.ttlMaxMinutes).toBe(240);
     expect(specCustom.scratchNvme).toBe(true);
+  });
+
+  it('ExoRigApiClient.pushWorker calls POST /api/v1/workers/:id/push and returns branch + pr_url', async () => {
+    let calledUrl = '';
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      calledUrl = String(url);
+      return new Response(
+        JSON.stringify({
+          status: 'pushed',
+          branch: 'exorig/wrk-9',
+          commit_sha: 'f00ba44',
+          files_changed: 2,
+          pr_url: 'https://github.com/org/repo/pull/77',
+          pr_number: 77,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const client = new ExoRigApiClient({
+      baseUrl: 'https://api.exorig.dev',
+      accessToken: 'tok',
+      tenantId: 'tenant-1',
+    });
+    const res = await client.pushWorker('wrk-9', { branch: 'exorig/wrk-9' });
+    expect(calledUrl).toBe('https://api.exorig.dev/api/v1/workers/wrk-9/push');
+    expect(res.pr_url).toBe('https://github.com/org/repo/pull/77');
+    expect(res.pr_number).toBe(77);
   });
 });

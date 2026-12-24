@@ -45,6 +45,7 @@ export interface CreatePullRequestInput {
   head: string;
   base: string;
   body: string;
+  draft?: boolean;
 }
 
 export interface CreatedPullRequest {
@@ -477,6 +478,7 @@ export class GitHubAppClient {
           head: input.head,
           base: input.base,
           body: input.body,
+          ...(input.draft !== undefined ? { draft: input.draft } : {}),
         }),
       },
     );

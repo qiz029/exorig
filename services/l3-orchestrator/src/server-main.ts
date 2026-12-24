@@ -7,8 +7,11 @@ import {
 import {
   ControlPlaneServer,
   CoordinatorEngine,
+  DynamoDbWorkerStore,
   Hs256JwtVerifier,
+  InMemoryWorkerStore,
   type JwtVerifier,
+  type WorkerStore,
 } from './coordinator/index.js';
 import {
   GitHubAppClient,
@@ -229,6 +232,8 @@ async function main(): Promise<void> {
       artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
     });
 
+  const awsLinuxAmiReady = Boolean(process.env.EXORIG_LINUX_AMI_ID?.trim());
+
   let machineProvider: MachineProvider;
   switch (machineProviderMode) {
     case 'hybrid': {
@@ -237,6 +242,7 @@ async function main(): Promise<void> {
         modalProvider: buildModalProvider(),
         awsGpuQuotaVcpus,
         modalMaxConcurrentGpus: modalMaxGpus,
+        awsLinuxAmiReady,
       });
       break;
     }
@@ -314,11 +320,27 @@ async function main(): Promise<void> {
     bootstrapAdminEmail: process.env.EXORIG_BOOTSTRAP_ADMIN_EMAIL,
   });
 
+  const workersTable = process.env.EXORIG_WORKERS_TABLE;
+  const workerStore: WorkerStore = workersTable
+    ? new DynamoDbWorkerStore({ tableName: workersTable, region })
+    : new InMemoryWorkerStore();
+
+  const autoSnapshotMinutesRaw = Number(
+    process.env.EXORIG_AUTO_SNAPSHOT_MINUTES ?? '30',
+  );
+  const autoSnapshotIntervalMinutes =
+    Number.isFinite(autoSnapshotMinutesRaw) && autoSnapshotMinutesRaw >= 0
+      ? autoSnapshotMinutesRaw
+      : 30;
+
   const coordinator = new CoordinatorEngine({
     machineProvider,
     snapshotStore,
+    workerStore,
     snapshotBucket: stateBucket ?? 'exorig-state',
     sidecarAuthToken: process.env.EXORIG_SIDECAR_TOKEN,
+    autoSnapshotIntervalMinutes,
+    costMeterIntervalMs: 60_000,
     resolveCredentialPayload: (tenantId, agentProfile, credentialId) =>
       tenantService.resolveCredentialPayloadForWorker(
         tenantId,
@@ -361,7 +383,68 @@ async function main(): Promise<void> {
         git_user_email: 'agent@exorig.dev',
       };
     },
+    resolveWorkerPushTarget: async (tenantId, projectId, selector) => {
+      let matchedRepo:
+        | {
+            alias: string;
+            git_url: string;
+            default_branch: string;
+            mount_path: string;
+          }
+        | undefined;
+      if (projectId) {
+        try {
+          const project = await projectService.getProject(tenantId, projectId);
+          matchedRepo =
+            (selector.alias
+              ? project.repos.find((r) => r.alias === selector.alias)
+              : undefined) ??
+            (selector.mountPath
+              ? project.repos.find(
+                  (r) =>
+                    r.mount_path === selector.mountPath ||
+                    `/workspace/${r.mount_path.replace(/^\/+/, '')}` ===
+                      selector.mountPath,
+                )
+              : undefined) ??
+            project.repos[0];
+        } catch {
+          matchedRepo = undefined;
+        }
+      }
+      const parsed = matchedRepo
+        ? parseGitHubOwnerRepo(matchedRepo.git_url)
+        : undefined;
+      let authToken: string | undefined;
+      try {
+        authToken = await githubService.resolveTransientGitToken(
+          tenantId,
+          parsed?.owner,
+          parsed?.repo,
+        );
+      } catch {
+        authToken = undefined;
+      }
+      return {
+        alias: matchedRepo?.alias ?? selector.alias,
+        mountPath: matchedRepo
+          ? matchedRepo.mount_path.startsWith('/workspace/')
+            ? matchedRepo.mount_path
+            : `/workspace/${matchedRepo.mount_path.replace(/^\/+/, '')}`
+          : selector.mountPath,
+        gitUrl: matchedRepo?.git_url,
+        baseBranch: matchedRepo?.default_branch,
+        authToken,
+      };
+    },
+    createPullRequest: (tenantId, params) =>
+      githubService.createPullRequestForRepo(tenantId, params),
+    recordUsageUsd: (tenantId, deltaUsd) =>
+      tenantService.recordUsageUsd(tenantId, deltaUsd),
   });
+
+  const hydratedWorkers = await coordinator.hydrate();
+  coordinator.startBackgroundLoops();
 
   const firstConfiguredIssuer = oidcIssuerUrl
     ? oidcIssuerUrl
@@ -404,6 +487,10 @@ async function main(): Promise<void> {
       machineProvider: machineProviderMode,
       awsGpuQuotaVcpus,
       modalMaxGpus,
+      awsLinuxAmiReady,
+      workersTable: workersTable ?? 'in-memory',
+      hydratedWorkers,
+      autoSnapshotIntervalMinutes,
       region,
     }),
   );

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -86,12 +87,23 @@ type sidecarServer struct {
 	mux          *http.ServeMux
 }
 
+func (cfg serveConfig) resolvedStateDir() string {
+	if s := strings.TrimSpace(cfg.StateDir); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(cfg.ScratchDir); s != "" {
+		return filepath.Join(s, "state")
+	}
+	return ""
+}
+
 func newSidecarServer(cfg serveConfig, homeDirOverride string, httpClient *http.Client) (*sidecarServer, error) {
 	credState := newCredentialRuntimeState(homeDirOverride)
 	bridge, err := acpbridge.New(acpbridge.Config{
 		Profile:          cfg.Profile,
 		Command:          cfg.AdapterCmd,
 		WorkDir:          cfg.WorkspaceDir,
+		StateDir:         cfg.resolvedStateDir(),
 		AuthToken:        cfg.AuthToken,
 		ExtraEnvProvider: credState.Env,
 	})
@@ -117,6 +129,9 @@ func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *sidecarServer) Cleanup() {
+	if s.bridge != nil {
+		s.bridge.Close()
+	}
 	s.credState.Cleanup()
 }
 
@@ -139,8 +154,10 @@ func (s *sidecarServer) registerRoutes() {
 
 	// Bearer-protected endpoints.
 	s.mux.Handle("/acp", s.requireBearer(s.bridge, true))
+	s.mux.Handle("/sessions/", s.requireBearer(http.HandlerFunc(s.handleSessionGet), false))
 	s.mux.Handle("/credentials", s.requireBearer(http.HandlerFunc(s.handleCredentials), false))
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
+	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
 	s.mux.Handle("/snapshot/upload", s.requireBearer(http.HandlerFunc(s.handleSnapshotUpload), false))
 	s.mux.Handle("/snapshot/restore", s.requireBearer(http.HandlerFunc(s.handleSnapshotRestore), false))
 }
@@ -234,6 +251,47 @@ func (s *sidecarServer) handleWorkspaceBootstrap(w http.ResponseWriter, r *http.
 	writeJSONResponse(w, http.StatusOK, res)
 }
 
+func (s *sidecarServer) handleWorkspacePush(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req workspace.PushRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	res, err := s.bootstrapper.Push(r.Context(), req)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, workspace.ErrInvalidMountPath) || errors.Is(err, workspace.ErrInvalidRepo) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, res)
+}
+
+func (s *sidecarServer) handleSessionGet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	sessionID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/sessions/"))
+	if sessionID == "" || strings.Contains(sessionID, "/") {
+		writeJSONError(w, http.StatusBadRequest, "invalid session id")
+		return
+	}
+	snap, ok := s.bridge.GetSessionSnapshot(sessionID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, snap)
+}
+
 type snapshotUploadRequest struct {
 	UploadURL string `json:"upload_url"`
 	StateDir  string `json:"state_dir,omitempty"`
@@ -251,7 +309,7 @@ func (s *sidecarServer) handleSnapshotUpload(w http.ResponseWriter, r *http.Requ
 	}
 	stateDir := strings.TrimSpace(req.StateDir)
 	if stateDir == "" {
-		stateDir = s.cfg.StateDir
+		stateDir = s.cfg.resolvedStateDir()
 	}
 	if stateDir == "" {
 		stateDir = s.cfg.WorkspaceDir
@@ -289,7 +347,7 @@ func (s *sidecarServer) handleSnapshotRestore(w http.ResponseWriter, r *http.Req
 	}
 	targetDir := strings.TrimSpace(req.TargetDir)
 	if targetDir == "" {
-		targetDir = s.cfg.StateDir
+		targetDir = s.cfg.resolvedStateDir()
 	}
 	if targetDir == "" {
 		targetDir = s.cfg.WorkspaceDir

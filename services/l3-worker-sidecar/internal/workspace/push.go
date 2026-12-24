@@ -1,0 +1,241 @@
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	defaultGitUserName  = "ExoRig Worker"
+	defaultGitUserEmail = "worker@exorig.dev"
+)
+
+// PushRequest commits and pushes worker changes from a workspace repo back to a remote Git branch.
+type PushRequest struct {
+	Alias         string `json:"alias,omitempty"`
+	MountPath     string `json:"mount_path,omitempty"`
+	Branch        string `json:"branch"`
+	CommitMessage string `json:"commit_message,omitempty"`
+	AuthToken     string `json:"auth_token,omitempty"` // Transient HTTPS token; never written to .git/config or logs
+	Remote        string `json:"remote,omitempty"`
+	AllowEmpty    bool   `json:"allow_empty,omitempty"`
+	GitUserName   string `json:"git_user_name,omitempty"`
+	GitUserEmail  string `json:"git_user_email,omitempty"`
+}
+
+// PushResult reports the outcome of a workspace Git push operation.
+type PushResult struct {
+	Status       string `json:"status"` // "pushed" | "no_changes"
+	Branch       string `json:"branch"`
+	CommitSHA    string `json:"commit_sha"`
+	FilesChanged int    `json:"files_changed"`
+	RemoteURL    string `json:"remote_url"`
+}
+
+// Push stages, commits (when dirty or AllowEmpty), and pushes a workspace Git repository
+// to `HEAD:refs/heads/<branch>` with `--force-with-lease` using transient HTTPS auth.
+func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, error) {
+	branch := strings.TrimSpace(req.Branch)
+	if branch == "" {
+		return nil, fmt.Errorf("%w: branch is required", ErrInvalidRepo)
+	}
+	if strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") || strings.ContainsAny(branch, " \t\r\n") {
+		return nil, fmt.Errorf("%w: invalid branch name %q", ErrInvalidRepo, branch)
+	}
+
+	remote := strings.TrimSpace(req.Remote)
+	if remote == "" {
+		remote = "origin"
+	}
+	if strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, " \t\r\n") {
+		return nil, fmt.Errorf("%w: invalid remote name %q", ErrInvalidRepo, remote)
+	}
+
+	repoDir, err := b.resolvePushRepoDir(req.Alias, req.MountPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure repo-local git author identity is configured.
+	userName := strings.TrimSpace(req.GitUserName)
+	if userName == "" {
+		existingName, _ := b.runGit(ctx, repoDir, "config", "--get", "user.name")
+		if strings.TrimSpace(existingName) == "" {
+			userName = defaultGitUserName
+		}
+	}
+	if userName != "" {
+		if _, err := b.runGit(ctx, repoDir, "config", "user.name", userName); err != nil {
+			return nil, fmt.Errorf("set git user.name: %w", err)
+		}
+	}
+
+	userEmail := strings.TrimSpace(req.GitUserEmail)
+	if userEmail == "" {
+		existingEmail, _ := b.runGit(ctx, repoDir, "config", "--get", "user.email")
+		if strings.TrimSpace(existingEmail) == "" {
+			userEmail = defaultGitUserEmail
+		}
+	}
+	if userEmail != "" {
+		if _, err := b.runGit(ctx, repoDir, "config", "user.email", userEmail); err != nil {
+			return nil, fmt.Errorf("set git user.email: %w", err)
+		}
+	}
+
+	remoteURL, err := b.runGit(ctx, repoDir, "remote", "get-url", remote)
+	if err != nil {
+		return nil, fmt.Errorf("resolve git remote %q: %w", remote, err)
+	}
+	safeRemoteURL := redactURLUserinfo(remoteURL)
+
+	// Switch to or create target branch.
+	if _, err := b.runGit(ctx, repoDir, "checkout", "-B", branch); err != nil {
+		return nil, fmt.Errorf("checkout branch %q: %w", branch, err)
+	}
+
+	// Stage all workspace modifications (including untracked and deleted files).
+	if _, err := b.runGit(ctx, repoDir, "add", "-A"); err != nil {
+		return nil, fmt.Errorf("git add -A: %w", err)
+	}
+
+	porcelain, err := b.runGit(ctx, repoDir, "status", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	filesChanged := countNonEmptyLines(porcelain)
+
+	didCommit := false
+	if filesChanged > 0 || req.AllowEmpty {
+		msg := strings.TrimSpace(req.CommitMessage)
+		if msg == "" {
+			msg = fmt.Sprintf("exorig: worker changes on %s", branch)
+		}
+		commitArgs := []string{"commit", "-m", msg}
+		if req.AllowEmpty {
+			commitArgs = append(commitArgs, "--allow-empty")
+		}
+		if _, err := b.runGit(ctx, repoDir, commitArgs...); err != nil {
+			return nil, fmt.Errorf("git commit: %w", err)
+		}
+		didCommit = true
+	}
+
+	headSHA, err := b.runGit(ctx, repoDir, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("resolve HEAD: %w", err)
+	}
+
+	// If working tree was clean (no new commit made by Push), check whether the agent already
+	// created local unpushed commits relative to the remote branch or default remote HEAD.
+	if !didCommit {
+		hasUnpushed, unpushedFiles := b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
+		if !hasUnpushed {
+			return &PushResult{
+				Status:       "no_changes",
+				Branch:       branch,
+				CommitSHA:    headSHA,
+				FilesChanged: 0,
+				RemoteURL:    safeRemoteURL,
+			}, nil
+		}
+		filesChanged = unpushedFiles
+	}
+
+	refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
+	if _, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec); err != nil {
+		return nil, fmt.Errorf("push branch %q: %w", branch, err)
+	}
+
+	return &PushResult{
+		Status:       "pushed",
+		Branch:       branch,
+		CommitSHA:    headSHA,
+		FilesChanged: filesChanged,
+		RemoteURL:    safeRemoteURL,
+	}, nil
+}
+
+func (b *Bootstrapper) resolvePushRepoDir(alias, mountPath string) (string, error) {
+	absRoot, err := filepath.Abs(filepath.Clean(b.WorkspaceRoot))
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve workspace root: %v", ErrInvalidMountPath, err)
+	}
+
+	if strings.TrimSpace(mountPath) != "" || strings.TrimSpace(alias) != "" {
+		target, err := ResolveMountPath(absRoot, alias, mountPath)
+		if err != nil {
+			return "", err
+		}
+		if !isGitRepoDir(target) {
+			return "", fmt.Errorf("%w: target path %q is not a git repository", ErrInvalidRepo, target)
+		}
+		return target, nil
+	}
+
+	// Auto-detect a single git repo directly inside WorkspaceRoot.
+	entries, err := os.ReadDir(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("%w: read workspace root: %v", ErrInvalidRepo, err)
+	}
+	var found []string
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		candidate := filepath.Join(absRoot, entry.Name())
+		if isGitRepoDir(candidate) {
+			found = append(found, candidate)
+		}
+	}
+	if len(found) == 1 {
+		return found[0], nil
+	}
+	if len(found) == 0 {
+		return "", fmt.Errorf("%w: no git repository found in workspace %q", ErrInvalidRepo, absRoot)
+	}
+	return "", fmt.Errorf("%w: multiple git repositories found in workspace; specify alias or mount_path", ErrInvalidRepo)
+}
+
+func (b *Bootstrapper) detectUnpushedCommits(ctx context.Context, repoDir, remote, branch, headSHA string) (bool, int) {
+	// Compare against remote/<branch> if tracked locally; otherwise compare against remote/HEAD or remote/main.
+	candidates := []string{
+		fmt.Sprintf("refs/remotes/%s/%s", remote, branch),
+		fmt.Sprintf("refs/remotes/%s/HEAD", remote),
+		fmt.Sprintf("refs/remotes/%s/main", remote),
+		fmt.Sprintf("refs/remotes/%s/master", remote),
+	}
+	for _, ref := range candidates {
+		baseSHA, err := b.runGit(ctx, repoDir, "rev-parse", "--verify", ref)
+		if err != nil || strings.TrimSpace(baseSHA) == "" {
+			continue
+		}
+		if strings.TrimSpace(baseSHA) == headSHA {
+			return false, 0
+		}
+		diffOut, diffErr := b.runGit(ctx, repoDir, "diff", "--name-only", baseSHA+".."+headSHA)
+		if diffErr != nil {
+			return true, 0
+		}
+		return true, countNonEmptyLines(diffOut)
+	}
+	return false, 0
+}
+
+func isGitRepoDir(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil && (info.IsDir() || info.Mode().IsRegular())
+}
+
+func countNonEmptyLines(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}

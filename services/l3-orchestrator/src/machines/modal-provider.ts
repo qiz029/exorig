@@ -42,6 +42,74 @@ export function estimateModalHourlyUsd(compute: ComputeClass): number {
   return MODAL_COMPUTE_PROFILES[compute]?.hourlyUsd ?? 0.14;
 }
 
+const MODAL_CPU_HOURLY_USD_PER_VCPU = 0.047;
+const MODAL_MEM_HOURLY_USD_PER_GIB = 0.008;
+const MODAL_GPU_HOURLY_USD: Readonly<Record<string, number>> = {
+  L4: 0.8,
+  A10G: 1.1,
+  T4: 0.59,
+};
+
+export function resolveModalResources(spec: MachineSpec): {
+  cpu: number;
+  memoryMiB: number;
+  gpu?: string;
+} {
+  const profile = MODAL_COMPUTE_PROFILES[spec.compute] ?? MODAL_COMPUTE_PROFILES['cpu-small'];
+  const hasExplicitVcpu =
+    typeof spec.vcpu === 'number' && Number.isFinite(spec.vcpu) && spec.vcpu > 0;
+  const hasExplicitMem =
+    typeof spec.memoryGb === 'number' &&
+    Number.isFinite(spec.memoryGb) &&
+    spec.memoryGb > 0;
+
+  const cpu = hasExplicitVcpu
+    ? Math.min(16, Math.max(1, Math.round(spec.vcpu!)))
+    : profile.cpu;
+
+  let memoryMiB: number;
+  if (hasExplicitMem) {
+    memoryMiB = Math.min(64, Math.max(1, Math.round(spec.memoryGb!))) * 1024;
+  } else if (hasExplicitVcpu) {
+    const defaultGb = Math.max(Math.round(profile.memoryMiB / 1024), cpu * 2);
+    memoryMiB = Math.min(64, Math.max(1, defaultGb)) * 1024;
+  } else {
+    memoryMiB = profile.memoryMiB;
+  }
+
+  return {
+    cpu,
+    memoryMiB,
+    ...(profile.gpu ? { gpu: profile.gpu } : {}),
+  };
+}
+
+/**
+ * Deterministic Modal hourly cost calculator matching CPU/RAM/GPU configuration.
+ * Preserves canonical tier rates when no custom vcpu/memoryGb overrides are set,
+ * and scales cleanly for custom multi-core CPU/RAM specs.
+ */
+export function modalHourlyRateUsd(spec: MachineSpec): number {
+  const hasOverride =
+    (typeof spec.vcpu === 'number' && Number.isFinite(spec.vcpu) && spec.vcpu > 0) ||
+    (typeof spec.memoryGb === 'number' &&
+      Number.isFinite(spec.memoryGb) &&
+      spec.memoryGb > 0);
+  if (!hasOverride) {
+    return estimateModalHourlyUsd(spec.compute);
+  }
+  const res = resolveModalResources(spec);
+  const memGiB = res.memoryMiB / 1024;
+  const gpuRate = res.gpu ? (MODAL_GPU_HOURLY_USD[res.gpu] ?? 0.8) : 0;
+  return Number(
+    (
+      res.cpu * MODAL_CPU_HOURLY_USD_PER_VCPU +
+      memGiB * MODAL_MEM_HOURLY_USD_PER_GIB +
+      gpuRate
+    ).toFixed(4),
+  );
+}
+
 const ECR_REGISTRY_PATTERN =
   /^(\d{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com\/.+$/i;
 
@@ -133,6 +201,10 @@ export interface ModalMachineProviderConfig {
   healthzPollIntervalMs?: number;
   /** Optional injectable fetch implementation for /healthz polling in unit tests. */
   fetchFn?: typeof fetch;
+  /** Ordered GPU fallback list for GPU sandboxes (env EXORIG_MODAL_GPU_FALLBACK, default ['A10G', 'L4', 'T4']). */
+  gpuFallbackOrder?: string[];
+  /** Bounded per-attempt timeout for sandboxes.create after image.build(app) completes (default 25000ms). */
+  createTimeoutMs?: number;
   /** Artifacts S3 bucket for screen recordings. */
   artifactsBucket?: string;
   /** Optional injectable Modal client factory for deterministic unit tests. */
@@ -165,6 +237,8 @@ export class ModalMachineProvider implements MachineProvider {
   private readonly bootSidecar: boolean;
   private readonly healthzTimeoutMs: number;
   private readonly healthzPollIntervalMs: number;
+  private readonly createTimeoutMs: number;
+  private readonly gpuFallbackOrder?: string[];
   private readonly fetchFn: typeof fetch;
   private readonly secretId: string;
   private readonly region: string;
@@ -184,6 +258,22 @@ export class ModalMachineProvider implements MachineProvider {
     this.bootSidecar = config.bootSidecar ?? true;
     this.healthzTimeoutMs = config.healthzTimeoutMs ?? 60_000;
     this.healthzPollIntervalMs = config.healthzPollIntervalMs ?? 500;
+    const envCreateTimeout = Number(process.env.EXORIG_MODAL_CREATE_TIMEOUT_MS);
+    this.createTimeoutMs =
+      config.createTimeoutMs ??
+      (Number.isFinite(envCreateTimeout) && envCreateTimeout > 0
+        ? envCreateTimeout
+        : 25_000);
+    const envGpuFallback = process.env.EXORIG_MODAL_GPU_FALLBACK
+      ?.split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    this.gpuFallbackOrder =
+      config.gpuFallbackOrder && config.gpuFallbackOrder.length > 0
+        ? config.gpuFallbackOrder
+        : envGpuFallback && envGpuFallback.length > 0
+          ? envGpuFallback
+          : undefined;
     this.fetchFn = config.fetchFn ?? fetch;
     this.secretId = config.secretId ?? 'exorig/platform/modal';
     this.region = config.region ?? 'us-east-2';
@@ -314,7 +404,7 @@ export class ModalMachineProvider implements MachineProvider {
     // Enforce L0 realtime budget gate BEFORE launching compute
     await this.config.budgetGate.assertCanSpawn(tenantId, spec);
 
-    const profile = MODAL_COMPUTE_PROFILES[spec.compute];
+    const resources = resolveModalResources(spec);
     const client = await this.getClient();
     const app = await client.apps.fromName(this.appName, {
       createIfMissing: true,
@@ -334,6 +424,11 @@ export class ModalMachineProvider implements MachineProvider {
       image = client.images.fromRegistry(imageTag, registrySecret);
     } else {
       image = client.images.fromRegistry(imageTag);
+    }
+
+    // Pre-build/ingest private registry image once before applying bounded per-attempt sandbox scheduling timeouts
+    if (typeof (image as { build?: (a: App) => Promise<Image> }).build === 'function') {
+      image = await (image as { build: (a: App) => Promise<Image> }).build(app);
     }
 
     const ttlMaxMinutes =
@@ -366,36 +461,64 @@ export class ModalMachineProvider implements MachineProvider {
       sandboxSecrets.push(await client.secrets.fromObject(runtimeEntries));
     }
 
-    const sandbox = await client.sandboxes.create(app, image, {
-      cpu: profile.cpu,
-      memoryMiB: profile.memoryMiB,
-      ...(profile.gpu ? { gpu: profile.gpu } : {}),
-      ...(this.bootSidecar
-        ? {
-            command: [
-              'exorig-sidecar',
-              'serve',
-              '--port',
-              String(this.sidecarPort),
-              '--workspace',
-              '/workspace',
-              '--scratch',
-              '/scratch',
-            ],
-            secrets: sandboxSecrets,
-          }
-        : {}),
-      timeoutMs,
-      idleTimeoutMs,
-      encryptedPorts: [this.sidecarPort],
-      tags: {
-        Project: 'exorig',
-        TenantId: tenantId,
-        Role: 'exorig-worker',
-        ComputeClass: spec.compute,
-        DisplayMode: spec.display,
-      },
-    });
+    const gpuCandidates: Array<string | undefined> = resources.gpu
+      ? this.resolveGpuCandidates(resources.gpu)
+      : [undefined];
+
+    let sandbox: ModalSandboxLike | undefined;
+    let selectedGpu: string | undefined;
+    const attemptErrors: string[] = [];
+
+    for (const candidateGpu of gpuCandidates) {
+      try {
+        sandbox = await this.createSandboxWithTimeout(
+          () =>
+            client.sandboxes.create(app, image, {
+              cpu: resources.cpu,
+              memoryMiB: resources.memoryMiB,
+              ...(candidateGpu ? { gpu: candidateGpu } : {}),
+              ...(this.bootSidecar
+                ? {
+                    command: [
+                      'exorig-sidecar',
+                      'serve',
+                      '--port',
+                      String(this.sidecarPort),
+                      '--workspace',
+                      '/workspace',
+                      '--scratch',
+                      '/scratch',
+                    ],
+                    secrets: sandboxSecrets,
+                  }
+                : {}),
+              timeoutMs,
+              idleTimeoutMs,
+              encryptedPorts: [this.sidecarPort],
+              tags: {
+                Project: 'exorig',
+                TenantId: tenantId,
+                Role: 'exorig-worker',
+                ComputeClass: spec.compute,
+                DisplayMode: spec.display,
+              },
+            }),
+          this.createTimeoutMs,
+          candidateGpu ?? 'CPU',
+        );
+        selectedGpu = candidateGpu;
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        attemptErrors.push(`${candidateGpu ?? 'CPU'}: ${msg}`);
+      }
+    }
+
+    if (!sandbox) {
+      throw new Error(
+        `Modal Sandbox creation failed across all candidates (${attemptErrors.join('; ')})`,
+      );
+    }
 
     let sidecarHttpUrl: string | undefined;
     let sidecarWsUrl: string | undefined;
@@ -427,6 +550,11 @@ export class ModalMachineProvider implements MachineProvider {
       }
     }
 
+    const routingReason =
+      selectedGpu && resources.gpu && selectedGpu !== resources.gpu
+        ? `modal_gpu_fallback_${selectedGpu.toLowerCase()}`
+        : 'explicit_modal';
+
     const handle: MachineHandle = {
       machineId: sandbox.sandboxId,
       tenantId,
@@ -434,8 +562,8 @@ export class ModalMachineProvider implements MachineProvider {
       status: 'running',
       actualProvider: 'modal',
       actual_provider: 'modal',
-      routingReason: 'explicit_modal',
-      routing_reason: 'explicit_modal',
+      routingReason,
+      routing_reason: routingReason,
       sidecarHttpUrl,
       sidecarWsUrl,
       sidecarAuthToken,
@@ -445,6 +573,55 @@ export class ModalMachineProvider implements MachineProvider {
     this.sandboxes.set(sandbox.sandboxId, sandbox);
     this.handles.set(sandbox.sandboxId, handle);
     return { ...handle };
+  }
+
+  private resolveGpuCandidates(requestedGpu: string): string[] {
+    if (this.gpuFallbackOrder && this.gpuFallbackOrder.length > 0) {
+      return [...this.gpuFallbackOrder];
+    }
+    // Prefer A10G first (24GB VRAM, <1s boot) when L4 is requested due to Modal L4 pool starvation
+    if (requestedGpu === 'L4' || requestedGpu === 'A10G') {
+      return ['A10G', 'L4', 'T4'];
+    }
+    return [requestedGpu, 'A10G', 'T4'];
+  }
+
+  private async createSandboxWithTimeout(
+    createFn: () => Promise<ModalSandboxLike>,
+    timeoutMs: number,
+    label: string,
+  ): Promise<ModalSandboxLike> {
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
+    const createPromise = createFn();
+
+    // Ensure any late-resolving sandbox after timeout is terminated immediately so zero GPUs leak
+    createPromise
+      .then((lateSandbox) => {
+        if (timedOut) {
+          void lateSandbox.terminate().catch(() => undefined);
+        }
+      })
+      .catch(() => undefined);
+
+    try {
+      return await Promise.race([
+        createPromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            reject(
+              new Error(
+                `Modal sandboxes.create(${label}) timed out after ${timeoutMs}ms`,
+              ),
+            );
+          }, timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async waitForSidecarHealth(sidecarHttpUrl: string): Promise<void> {

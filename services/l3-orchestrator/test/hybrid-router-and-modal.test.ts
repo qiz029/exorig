@@ -191,10 +191,8 @@ describe('Wave 9: ModalMachineProvider & HybridMachineRouter', () => {
       'wss://fake-modal-tunnel.modal.run/acp',
     );
     assert.equal(fakeModal.createdParams[0].imageTag, 'debian:bookworm-slim');
-    assert.equal(
-      fakeModal.createdParams[0].params.gpu,
-      MODAL_COMPUTE_PROFILES['gpu-l4'].gpu,
-    );
+    // Wave 14: GPU fallback prefers A10G first when L4 is requested (overridable via gpuFallbackOrder/EXORIG_MODAL_GPU_FALLBACK)
+    assert.equal(fakeModal.createdParams[0].params.gpu, 'A10G');
     assert.equal(
       fakeModal.createdParams[0].params.cpu,
       MODAL_COMPUTE_PROFILES['gpu-l4'].cpu,

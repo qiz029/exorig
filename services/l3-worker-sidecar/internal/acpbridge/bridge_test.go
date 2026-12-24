@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +113,386 @@ func TestBuildAgentCommandProfiles(t *testing.T) {
 	})
 	if err != nil || agSpec.Executable != "/opt/bin/antigravity" || len(agSpec.Args) != 2 || agSpec.Args[0] != "--headless" || agSpec.Args[1] != "fix tests" {
 		t.Fatalf("unexpected antigravity command: %+v err=%v", agSpec, err)
+	}
+}
+
+func TestBuildAgentCommandWithResume(t *testing.T) {
+	noEnv := func(string) string { return "" }
+
+	claudeSpec, err := BuildAgentCommandWithResume("claude-code", "continue work", "sess-claude-42", noEnv)
+	if err != nil {
+		t.Fatalf("claude resume failed: %v", err)
+	}
+	wantClaude := []string{"-p", "continue work", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions", "--resume", "sess-claude-42"}
+	if claudeSpec.Executable != "claude" || !reflect.DeepEqual(claudeSpec.Args, wantClaude) {
+		t.Fatalf("unexpected claude resume spec: %+v want args=%v", claudeSpec, wantClaude)
+	}
+
+	codexSpec, err := BuildAgentCommandWithResume("codex", "continue work", "thread-codex-99", noEnv)
+	if err != nil {
+		t.Fatalf("codex resume failed: %v", err)
+	}
+	wantCodex := []string{"exec", "resume", "thread-codex-99", "--json", "--full-auto", "continue work"}
+	if codexSpec.Executable != "codex" || !reflect.DeepEqual(codexSpec.Args, wantCodex) {
+		t.Fatalf("unexpected codex resume spec: %+v want args=%v", codexSpec, wantCodex)
+	}
+
+	agSpec, err := BuildAgentCommandWithResume("antigravity", "continue work", "ag-77", noEnv)
+	if err != nil {
+		t.Fatalf("antigravity resume failed: %v", err)
+	}
+	wantAG := []string{"--resume", "ag-77", "continue work"}
+	if agSpec.Executable != "antigravity" || !reflect.DeepEqual(agSpec.Args, wantAG) {
+		t.Fatalf("unexpected antigravity resume spec: %+v want args=%v", agSpec, wantAG)
+	}
+}
+
+func TestDecoupledSubprocessSurvivesWSDisconnectAndReplaysOnReconnect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake CLI test runs on unix")
+	}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	markerFile := filepath.Join(workDir, "completed.marker")
+	fakeClaude := filepath.Join(t.TempDir(), "slow-claude.sh")
+	script := fmt.Sprintf(`#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"claude-decoupled-1"}'
+sleep 0.35
+echo '{"type":"result","subtype":"success","result":"finished after disconnect"}'
+echo "done" > %q
+`, markerFile)
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXORIG_CLAUDE_CMD", fakeClaude)
+
+	bridge, err := New(Config{
+		Profile:  "claude-code",
+		WorkDir:  workDir,
+		StateDir: stateDir,
+	})
+	if err != nil {
+		t.Fatalf("New bridge failed: %v", err)
+	}
+	defer bridge.Close()
+
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// Connection #1: create session, start prompt, wait for first streamed chunk, then abruptly close WS!
+	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial 1 failed: %v", err)
+	}
+	if err := conn1.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"profile":"claude-code"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, rawNew, err := conn1.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newResp struct {
+		Result struct {
+			SessionID string `json:"sessionId"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(rawNew, &newResp)
+	sessID := newResp.Result.SessionID
+	if sessID == "" {
+		t.Fatalf("missing sessionId: %s", string(rawNew))
+	}
+
+	promptReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "session/prompt",
+		"params": map[string]any{
+			"sessionId": sessID,
+			"prompt":    "long running job",
+		},
+	})
+	if err := conn1.WriteMessage(websocket.TextMessage, promptReq); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read the first session/update frame to confirm subprocess started, then disconnect immediately.
+	_, firstFrame, err := conn1.ReadMessage()
+	if err != nil {
+		t.Fatalf("read first update failed: %v", err)
+	}
+	if !strings.Contains(string(firstFrame), "claude-decoupled-1") {
+		t.Fatalf("expected init frame before disconnect, got %s", string(firstFrame))
+	}
+	_ = conn1.Close()
+
+	// Wait until the decoupled subprocess finishes and writes markerFile despite WS disconnect.
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, ok := bridge.GetSessionSnapshot(sessID)
+		if ok && !snap.Running && snap.LastResult != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if _, err := os.Stat(markerFile); err != nil {
+		t.Fatalf("expected decoupled subprocess to complete and write marker file after WS disconnect: %v", err)
+	}
+
+	snap, ok := bridge.GetSessionSnapshot(sessID)
+	if !ok {
+		t.Fatalf("expected session snapshot for %s", sessID)
+	}
+	if snap.Running || snap.ExitCode != 0 || snap.NativeSessionID != "claude-decoupled-1" {
+		t.Fatalf("unexpected completed snapshot: %+v", snap)
+	}
+	if len(snap.Events) < 2 {
+		t.Fatalf("expected at least 2 buffered events, got %d", len(snap.Events))
+	}
+
+	// Connection #2: reconnect with session/load and confirm buffered session/update events are replayed!
+	conn2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial 2 failed: %v", err)
+	}
+	defer conn2.Close()
+
+	loadReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      10,
+		"method":  "session/load",
+		"params":  map[string]any{"sessionId": sessID},
+	})
+	if err := conn2.WriteMessage(websocket.TextMessage, loadReq); err != nil {
+		t.Fatal(err)
+	}
+	_, loadRaw, err := conn2.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(loadRaw), `"loaded":true`) || !strings.Contains(string(loadRaw), `"claude-decoupled-1"`) {
+		t.Fatalf("unexpected session/load response: %s", string(loadRaw))
+	}
+
+	var replayed []string
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for len(replayed) < 2 {
+		_, ev, err := conn2.ReadMessage()
+		if err != nil {
+			t.Fatalf("expected replayed buffered events, got %v err=%v", replayed, err)
+		}
+		replayed = append(replayed, string(ev))
+	}
+	joined := strings.Join(replayed, "\n")
+	if !strings.Contains(joined, "claude-decoupled-1") || !strings.Contains(joined, "finished after disconnect") {
+		t.Fatalf("unexpected replayed frames:\n%s", joined)
+	}
+}
+
+func TestSessionCancelStopsRunningSubprocess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake CLI test runs on unix")
+	}
+
+	fakeClaude := filepath.Join(t.TempDir(), "sleep-claude.sh")
+	script := "#!/bin/sh\necho 'started'\nsleep 30\n"
+	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXORIG_CLAUDE_CMD", fakeClaude)
+
+	bridge, err := New(Config{Profile: "claude-code", WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}`))
+	_, rawNew, _ := conn.ReadMessage()
+	var newResp struct {
+		Result struct {
+			SessionID string `json:"sessionId"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(rawNew, &newResp)
+	sessID := newResp.Result.SessionID
+
+	promptReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "session/prompt",
+		"params":  map[string]any{"sessionId": sessID, "prompt": "sleep forever"},
+	})
+	_ = conn.WriteMessage(websocket.TextMessage, promptReq)
+
+	// Wait for initial 'started' chunk so subprocess is running.
+	_, _, err = conn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancelReq, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "session/cancel",
+		"params":  map[string]any{"sessionId": sessID},
+	})
+	_ = conn.WriteMessage(websocket.TextMessage, cancelReq)
+
+	var sawCancelAck, sawCancelledPrompt bool
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for !sawCancelAck || !sawCancelledPrompt {
+		_, frame, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read after session/cancel failed: %v", err)
+		}
+		s := string(frame)
+		if strings.Contains(s, `"cancelled":true`) {
+			sawCancelAck = true
+		}
+		if strings.Contains(s, `"stopReason":"cancelled"`) {
+			sawCancelledPrompt = true
+		}
+	}
+}
+
+func TestNativeSessionPersistenceAndAutoResumeAcrossRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake CLI test runs on unix")
+	}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	argsLog := filepath.Join(t.TempDir(), "args.log")
+
+	fakeClaude := filepath.Join(t.TempDir(), "claude-resume.sh")
+	claudeScript := fmt.Sprintf(`#!/bin/sh
+echo "CLAUDE_ARGS:$*" >> %q
+echo '{"type":"system","subtype":"init","session_id":"claude-native-777"}'
+echo '{"type":"result","subtype":"success","result":"ok"}'
+`, argsLog)
+	if err := os.WriteFile(fakeClaude, []byte(claudeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXORIG_CLAUDE_CMD", fakeClaude)
+
+	fakeCodex := filepath.Join(t.TempDir(), "codex-resume.sh")
+	codexScript := fmt.Sprintf(`#!/bin/sh
+echo "CODEX_ARGS:$*" >> %q
+echo '{"type":"thread.started","thread_id":"codex-thread-888"}'
+echo '{"type":"turn.completed"}'
+`, argsLog)
+	if err := os.WriteFile(fakeCodex, []byte(codexScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXORIG_CODEX_CMD", fakeCodex)
+
+	runPrompt := func(b *Bridge, sessID, profile, prompt string) string {
+		t.Helper()
+		srv := httptest.NewServer(b)
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+
+		if sessID == "" {
+			newReq, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"method":  "session/new",
+				"params":  map[string]any{"profile": profile},
+			})
+			_ = conn.WriteMessage(websocket.TextMessage, newReq)
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r struct {
+				Result struct {
+					SessionID string `json:"sessionId"`
+				} `json:"result"`
+			}
+			_ = json.Unmarshal(raw, &r)
+			sessID = r.Result.SessionID
+		}
+
+		pReq, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "session/prompt",
+			"params":  map[string]any{"sessionId": sessID, "profile": profile, "prompt": prompt},
+		})
+		_ = conn.WriteMessage(websocket.TextMessage, pReq)
+		for {
+			_, frame, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("read prompt frame failed: %v", err)
+			}
+			var m map[string]any
+			_ = json.Unmarshal(frame, &m)
+			if m["method"] == "session/update" {
+				continue
+			}
+			break
+		}
+		return sessID
+	}
+
+	// Bridge #1 (original container): Turn 1 captures Claude session_id and Codex thread_id.
+	bridge1, err := New(Config{Profile: "claude-code", WorkDir: workDir, StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claudeSessID := runPrompt(bridge1, "", "claude-code", "turn one")
+	codexSessID := runPrompt(bridge1, "", "codex", "codex turn one")
+	bridge1.Close()
+
+	// Verify agent-sessions.json exists on disk with both native IDs.
+	persistedPath := filepath.Join(stateDir, agentSessionsFilename)
+	persistedBytes, err := os.ReadFile(persistedPath)
+	if err != nil {
+		t.Fatalf("expected persisted %s: %v", persistedPath, err)
+	}
+	if !strings.Contains(string(persistedBytes), "claude-native-777") || !strings.Contains(string(persistedBytes), "codex-thread-888") {
+		t.Fatalf("unexpected agent-sessions.json content:\n%s", string(persistedBytes))
+	}
+
+	// Bridge #2 (simulating a brand-new container after tar.zst snapshot restore!):
+	// Turn 2 must automatically pass `--resume claude-native-777` and `exec resume codex-thread-888`.
+	bridge2, err := New(Config{Profile: "claude-code", WorkDir: workDir, StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge2.Close()
+
+	runPrompt(bridge2, claudeSessID, "claude-code", "turn two")
+	runPrompt(bridge2, codexSessID, "codex", "codex turn two")
+
+	loggedArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logStr := string(loggedArgs)
+	if !strings.Contains(logStr, "CLAUDE_ARGS:-p turn two --output-format stream-json --verbose --dangerously-skip-permissions --resume claude-native-777") {
+		t.Fatalf("expected Claude turn 2 to auto-pass --resume claude-native-777, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, "CODEX_ARGS:exec resume codex-thread-888 --json --full-auto codex turn two") {
+		t.Fatalf("expected Codex turn 2 to auto-pass exec resume codex-thread-888, got:\n%s", logStr)
 	}
 }
 

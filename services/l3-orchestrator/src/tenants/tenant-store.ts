@@ -37,6 +37,11 @@ export interface TenantStore {
     patch: TenantUpdatePatch,
     updatedAt: string,
   ): Promise<TenantRecord>;
+  incrementTenantSpentUsd(
+    tenantId: string,
+    deltaUsd: number,
+    updatedAt: string,
+  ): Promise<TenantRecord | undefined>;
   createInvite(invite: InviteRecord): Promise<void>;
   getInvite(code: string): Promise<InviteRecord | undefined>;
   /**
@@ -128,6 +133,25 @@ export class InMemoryTenantStore implements TenantStore {
       ...(patch.max_concurrent_machines !== undefined
         ? { max_concurrent_machines: patch.max_concurrent_machines }
         : {}),
+      updated_at: updatedAt,
+    };
+    this.tenants.set(tenantId, structuredClone(updated));
+    return structuredClone(updated);
+  }
+
+  async incrementTenantSpentUsd(
+    tenantId: string,
+    deltaUsd: number,
+    updatedAt: string,
+  ): Promise<TenantRecord | undefined> {
+    const existing = this.tenants.get(tenantId);
+    if (!existing) return undefined;
+    const nextSpent = Number(
+      ((existing.spent_usd_current_month ?? 0) + deltaUsd).toFixed(6),
+    );
+    const updated: TenantRecord = {
+      ...existing,
+      spent_usd_current_month: nextSpent,
       updated_at: updatedAt,
     };
     this.tenants.set(tenantId, structuredClone(updated));
@@ -366,6 +390,36 @@ export class DynamoDbTenantStore implements TenantStore {
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
         throw new InviteError(`Tenant "${tenantId}" not found`, 404);
+      }
+      throw err;
+    }
+  }
+
+  async incrementTenantSpentUsd(
+    tenantId: string,
+    deltaUsd: number,
+    updatedAt: string,
+  ): Promise<TenantRecord | undefined> {
+    try {
+      const res = await this.doc.send(
+        new UpdateCommand({
+          TableName: this.tableName,
+          Key: { tenant_id: tenantId },
+          ConditionExpression: 'attribute_exists(tenant_id)',
+          UpdateExpression:
+            'SET spent_usd_current_month = if_not_exists(spent_usd_current_month, :zero) + :delta, updated_at = :now',
+          ExpressionAttributeValues: {
+            ':zero': 0,
+            ':delta': deltaUsd,
+            ':now': updatedAt,
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return res.Attributes as TenantRecord | undefined;
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'ConditionalCheckFailedException') {
+        return undefined;
       }
       throw err;
     }

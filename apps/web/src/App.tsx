@@ -51,6 +51,7 @@ import type {
   LargeFilePolicy,
   Project,
   ProjectRepoMount,
+  PushWorkerResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
   TenantInvite,
@@ -666,6 +667,34 @@ export const ConsoleShell: React.FC = () => {
     }, 600);
   };
 
+  const handlePushWorker = async (workerId: string): Promise<PushWorkerResult> => {
+    if (apiClient) {
+      const res = await apiClient.pushWorker(workerId, { create_pr: true });
+      if (res.status === 'no_changes') {
+        notify(`Worker ${workerId} has no uncommitted changes to push.`);
+      } else {
+        notify(
+          res.pr_url
+            ? `Pushed ${res.branch ?? 'branch'} and opened PR #${res.pr_number ?? ''}.`
+            : `Pushed ${res.branch ?? 'branch'} (${res.commit_sha?.slice(0, 7) ?? 'ok'}).`,
+        );
+      }
+      return res;
+    }
+
+    const demoBranch = `exorig/${workerId}`;
+    const demoResult: PushWorkerResult = {
+      status: 'pushed',
+      branch: demoBranch,
+      commit_sha: 'a1b2c3d',
+      files_changed: 3,
+      pr_url: 'https://github.com/org/repo/pull/101',
+      pr_number: 101,
+    };
+    notify(`Pushed ${demoBranch} and opened PR #101.`);
+    return demoResult;
+  };
+
   const handleStopWorker = (workerId: string) => {
     setWorkers((prev) =>
       prev.map((w) =>
@@ -815,6 +844,8 @@ export const ConsoleShell: React.FC = () => {
         scratch_nvme: input.scratch_nvme,
         pricing: input.pricing,
         image_id: input.image_id?.trim() || '',
+        vcpu: input.vcpu,
+        memory_gb: input.memory_gb,
         ttl_idle_minutes: input.ttl_idle_minutes,
         ttl_max_minutes: input.ttl_max_minutes,
       },
@@ -1263,6 +1294,7 @@ export const ConsoleShell: React.FC = () => {
                   onExternalSpawnHandled={() => setRequestSpawnOpen(false)}
                   onOpenDesktop={(w) => void handleOpenDesktop(w)}
                   onSnapshotAndSwitch={handleSnapshotAndSwitch}
+                  onPushWorker={handlePushWorker}
                   onStopWorker={handleStopWorker}
                   onResumeWorker={handleResumeWorker}
                   onSpawnWorker={(inp) => void handleSpawnWorker(inp)}

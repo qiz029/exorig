@@ -337,6 +337,8 @@ func (s *Server) listTools() []toolDefinition {
 					"provider":      map[string]any{"type": "string", "enum": []string{"auto", "aws-ec2", "modal"}},
 					"credential_id": map[string]any{"type": "string"},
 					"image_id":      map[string]any{"type": "string", "description": "Optional custom environment container/AMI image reference"},
+					"vcpu":          map[string]any{"type": "integer", "description": "Optional CPU core count (e.g. 4, 8, or 16)"},
+					"memory_gb":     map[string]any{"type": "integer", "description": "Optional RAM allocation in GiB (1..64)"},
 					"objective":     map[string]any{"type": "string", "description": "Optional initial task prompt for the worker"},
 				},
 			},
@@ -350,6 +352,24 @@ func (s *Server) listTools() []toolDefinition {
 				"properties": map[string]any{
 					"worker_id": map[string]any{"type": "string"},
 					"prompt":    map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_push_worker",
+			Description: "Commit and push a worker's workspace changes to a Git branch and optionally open a GitHub Pull Request.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id":      map[string]any{"type": "string"},
+					"alias":          map[string]any{"type": "string"},
+					"branch":         map[string]any{"type": "string"},
+					"commit_message": map[string]any{"type": "string"},
+					"create_pr":      map[string]any{"type": "boolean"},
+					"pr_title":       map[string]any{"type": "string"},
+					"pr_body":        map[string]any{"type": "string"},
+					"base_branch":    map[string]any{"type": "string"},
 				},
 			},
 		},
@@ -660,6 +680,8 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Display:        display,
 			Pricing:        "spot",
 			ImageID:        strArg(args, "image_id", ""),
+			VCPU:           intArg(args, "vcpu", 0),
+			MemoryGB:       intArg(args, "memory_gb", 0),
 			ScratchNVMe:    scratchNVMe,
 			TTLIdleMinutes: 20,
 			TTLMaxMinutes:  240,
@@ -672,6 +694,22 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			return nil, errors.New("worker_id and prompt are required")
 		}
 		return client.PromptWorker(ctx, workerID, prompt)
+
+	case "exorig_push_worker":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		createPR := boolArg(args, "create_pr", true)
+		return client.PushWorker(ctx, workerID, api.PushWorkerRequest{
+			Alias:         strArg(args, "alias", ""),
+			Branch:        strArg(args, "branch", ""),
+			CommitMessage: strArg(args, "commit_message", ""),
+			CreatePR:      &createPR,
+			PRTitle:       strArg(args, "pr_title", ""),
+			PRBody:        strArg(args, "pr_body", ""),
+			BaseBranch:    strArg(args, "base_branch", ""),
+		})
 
 	case "exorig_stop_worker":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))

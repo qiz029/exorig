@@ -762,3 +762,55 @@ describe('Wave 13: Worker Linux & Packs ECR Repositories + Hub ECR Token/Pull IA
     hubTemplate.hasOutput('PacksRepoUri', {});
   });
 });
+
+describe('Wave 14: Hub DynamoDB exorig-workers IAM & Environment Wiring', () => {
+  it('defines exorig-workers table (PK tenant_id, SK worker_id, GSI by-machine), grants HubRole read/write, and exports EXORIG_WORKERS_TABLE into Hub .env', () => {
+    const { l0Template, hubTemplate } = synthWave3Stacks(true);
+
+    // L0 defines exorig-workers with tenant_id PK, worker_id SK, and by-machine GSI
+    l0Template.hasResourceProperties('AWS::DynamoDB::Table', {
+      TableName: 'exorig-workers',
+      KeySchema: [
+        { AttributeName: 'tenant_id', KeyType: 'HASH' },
+        { AttributeName: 'worker_id', KeyType: 'RANGE' },
+      ],
+      GlobalSecondaryIndexes: Match.arrayWith([
+        Match.objectLike({
+          IndexName: 'by-machine',
+          KeySchema: [{ AttributeName: 'machine_id', KeyType: 'HASH' }],
+        }),
+      ]),
+    });
+
+    // HubRole default policy grants DynamoDB read/write on exorig-workers table + indexes
+    const hubPolicies = hubTemplate.findResources('AWS::IAM::Policy');
+    const grantsWorkersTable = Object.values(hubPolicies).some((policy) => {
+      const statements = policy.Properties.PolicyDocument.Statement as Array<{
+        Effect: string;
+        Action: string | string[];
+        Resource: unknown;
+      }>;
+      return statements.some((stmt) => {
+        if (stmt.Effect !== 'Allow') return false;
+        const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+        const hasRw =
+          actions.includes('dynamodb:GetItem') &&
+          actions.includes('dynamodb:PutItem') &&
+          actions.includes('dynamodb:Query') &&
+          actions.includes('dynamodb:UpdateItem') &&
+          actions.includes('dynamodb:DeleteItem');
+        return hasRw && JSON.stringify(stmt.Resource).includes('StorageWorkersTable');
+      });
+    });
+    expect(grantsWorkersTable).toBe(true);
+
+    // Hub UserData writes EXORIG_WORKERS_TABLE into /opt/exorig-hub/.env
+    const lts = hubTemplate.findResources('AWS::EC2::LaunchTemplate');
+    const hubLt = Object.values(lts).find(
+      (lt) => lt.Properties.LaunchTemplateName === 'exorig-hub-runtime-x86-64',
+    );
+    expect(hubLt).toBeDefined();
+    const userDataText = JSON.stringify(hubLt!.Properties.LaunchTemplateData.UserData);
+    expect(userDataText).toContain('EXORIG_WORKERS_TABLE=');
+  });
+});

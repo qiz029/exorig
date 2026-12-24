@@ -136,11 +136,31 @@ RUN set -eux; \
     chmod 0644 /etc/profile.d/exorig-pack-path.sh; \
     sh -lc 'go version && initdb --version && pg_ctl --version && test -n "${GODOT_BIN}" && test -n "${BLENDER_BIN}" && python3 -c "import numpy, PIL; print(\"LOGIN_SHELL_OK\", numpy.__version__, PIL.__version__)"'
 
+# 8. Configure non-root runtime user `exorig` (UID 1000, inherited from exorig/worker-linux:latest)
+#    with Godot export templates symlinked under /home/exorig and writable /workspace & /scratch.
+RUN set -eux; \
+    if ! id -u exorig >/dev/null 2>&1; then \
+      groupadd -g 1000 exorig; \
+      useradd -u 1000 -g 1000 -m -s /bin/bash exorig; \
+    fi; \
+    mkdir -p /home/exorig/.local/share/godot/export_templates /workspace /scratch; \
+    ln -sfn "/opt/godot/export_templates/${GODOT_TEMPLATE_DIR}" "/home/exorig/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"; \
+    chown -R exorig:exorig /home/exorig /workspace /scratch
+
 ENV PATH="/opt/mythics-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}" \
+    HOME="/home/exorig" \
     GODOT_BIN="/usr/local/bin/godot" \
     BLENDER_BIN="/usr/local/bin/blender" \
     GODOT_EXPORT_TEMPLATES_DIR="/opt/godot/export_templates/4.8.stable" \
     EXORIG_PACK_ID="env-godot-blender-linux"
+
+USER exorig
+WORKDIR /workspace
+
+# 9. In-build non-root login-shell smoke verification as `exorig` (UID 1000)
+RUN set -eux; \
+    test "$(id -u)" = "1000"; \
+    sh -lc 'test "$(id -u)" = "1000" && initdb --version && pg_ctl --version && go version && godot --version && blender --version && test -L "${HOME}/.local/share/godot/export_templates/4.8.stable" && python3 -c "import numpy, PIL; print(\"PY_OK\", numpy.__version__, PIL.__version__)"'
 
 LABEL org.opencontainers.image.title="ExoRig L4 env-godot-blender-linux" \
       org.opencontainers.image.description="Godot 4.8-stable + Blender 5.2.1 + Go + PostgreSQL + Python(numpy/pillow) + Xvfb/Vulkan Linux GPU pack for mythics" \

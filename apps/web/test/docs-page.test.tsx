@@ -88,6 +88,9 @@ describe('Public /docs route & agent-native install entry points', () => {
     expect(html).toContain('href="/skill.md"');
     expect(html).toContain('&quot;mcpServers&quot;');
     expect(html).toContain('exorig_sync_credential');
+    expect(html).toContain('exorig_push_worker');
+    expect(html).toContain('exorig worker push');
+    expect(html).toContain('--vcpu 8');
     expect(html).toContain('exorig upgrade');
   });
 
@@ -184,6 +187,9 @@ describe('Public /docs route & agent-native install entry points', () => {
     expect(content).toContain('https://app.exorig.dev/releases/latest.json');
     expect(content).toContain('https://app.exorig.dev/docs');
     expect(content).toContain('"mcpServers"');
+    expect(content).toContain('exorig_push_worker');
+    expect(content).toContain('exorig worker push');
+    expect(content).toContain('--vcpu 8');
     expect(content).not.toMatch(/\bL[0-3]\b|JSON-RPC|NICE DCV|\bACP\b/);
   });
 });

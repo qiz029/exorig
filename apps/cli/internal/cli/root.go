@@ -180,9 +180,10 @@ Commands:
   byok list                            List legacy default BYOK LLM providers (masked last4 only)
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
-  worker spawn [flags]                 Provision a cloud worker machine (supports --image <ref>, --objective <text>)
+  worker spawn [flags]                 Provision a cloud worker machine (--vcpu 4|8|16, --memory-gb, --image <ref>, --objective <text>)
   worker list                          List tenant workers and their compute state
   worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt "...")
+  worker push <worker-id> [flags]      Commit & push worker branch and open a GitHub PR (--branch, --message, --no-pr, --base)
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
   worker resume <worker-id> [flags]    Restore worker from S3 snapshot (optionally switching --agent)
   dcv <worker-id>                      Fetch NICE DCV stream ticket URL and open browser
@@ -213,7 +214,8 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	apiURL := fs.String("api-url", envAPIURL, "ExoRig Control Plane API base URL (default https://api.exorig.dev)")
 	webURL := fs.String("web-url", envWebURL, "Optional Web Console URL for /cli-auth approval (auto-discovered if omitted)")
 	scopes := fs.String("scopes", "openid profile email", "OAuth2 scopes")
-	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow (native RFC 8628 for WorkOS)")
+	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow (default for WorkOS)")
+	usePKCE := fs.Bool("pkce", false, "Force localhost PKCE callback flow instead of Device Flow")
 	noBrowser := fs.Bool("no-browser", false, "Do not attempt to open system browser automatically")
 
 	if err := fs.Parse(args); err != nil {
@@ -258,6 +260,10 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 
 	resolvedProvider := config.ResolveAuthProvider(provVal, authVal)
 
+	// Default to WorkOS Device Flow unless --pkce is explicitly requested, avoiding
+	// localhost redirect_uri mismatches on bare `exorig login`.
+	effectiveDeviceFlow := *deviceFlow || (resolvedProvider == config.AuthProviderWorkOS && !*usePKCE)
+
 	workosAPI := strings.TrimSpace(deps.WorkOSAPIBaseURL)
 	if workosAPI == "" {
 		workosAPI = strings.TrimSpace(deps.Getenv("EXORIG_WORKOS_API_URL"))
@@ -271,7 +277,7 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 		WebConsoleURL:    webVal,
 		WorkOSAPIBaseURL: workosAPI,
 		Scopes:           *scopes,
-		UseDeviceFlow:    *deviceFlow,
+		UseDeviceFlow:    effectiveDeviceFlow,
 		NoBrowser:        *noBrowser,
 		HTTPClient:       deps.HTTPClient,
 		OpenBrowser:      deps.OpenBrowser,
@@ -732,7 +738,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | prompt | stop | resume")
+		return errors.New("worker requires a subcommand: spawn | list | prompt | push | stop | resume")
 	}
 	switch args[0] {
 	case "spawn":
@@ -741,12 +747,14 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerList(ctx, args[1:], deps)
 	case "prompt":
 		return runWorkerPrompt(ctx, args[1:], deps)
+	case "push":
+		return runWorkerPush(ctx, args[1:], deps)
 	case "stop":
 		return runWorkerStop(ctx, args[1:], deps)
 	case "resume":
 		return runWorkerResume(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, stop, or resume)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, push, stop, or resume)", args[0])
 	}
 }
 
@@ -767,6 +775,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	name := fs.String("name", "", "Optional worker name")
 	imageRef := fs.String("image", "", "Optional custom container/environment image reference (e.g. ECR or registry tag)")
 	imageID := fs.String("image-id", "", "Alias for --image (optional container/AMI image reference)")
+	vcpu := fs.Int("vcpu", 4, "CPU core count for cloud worker (default 4; supports 4/8/16, range 1..16)")
+	memoryGB := fs.Int("memory-gb", 0, "Optional RAM allocation in GiB (range 1..64)")
 	scratchNVMe := fs.Bool("scratch-nvme", false, "Attach local NVMe scratch disk")
 	ttlIdle := fs.Int("ttl-idle", 20, "Idle timeout in minutes")
 	ttlMax := fs.Int("ttl-max", 240, "Max lifetime in minutes")
@@ -847,6 +857,12 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if err := validateEnum("--provider", *provider, validProviders); err != nil {
 		return err
 	}
+	if *vcpu < 1 || *vcpu > 16 {
+		return fmt.Errorf("invalid value %d for --vcpu (allowed range: 1..16, recommended: 4, 8, or 16)", *vcpu)
+	}
+	if *memoryGB < 0 || *memoryGB > 64 {
+		return fmt.Errorf("invalid value %d for --memory-gb (allowed range: 1..64)", *memoryGB)
+	}
 
 	client, _, err := loadAuthenticatedClient(deps)
 	if err != nil {
@@ -870,6 +886,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Display:        resolvedDisplay,
 		Pricing:        *pricing,
 		ImageID:        resolvedImage,
+		VCPU:           *vcpu,
+		MemoryGB:       *memoryGB,
 		ScratchNVMe:    resolvedScratch,
 		TTLIdleMinutes: *ttlIdle,
 		TTLMaxMinutes:  *ttlMax,
@@ -950,6 +968,57 @@ func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) erro
 		fmt.Fprintln(deps.Out, res.Output)
 	} else if res.Summary != "" {
 		fmt.Fprintln(deps.Out, res.Summary)
+	}
+	return nil
+}
+
+func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker push", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	branch := fs.String("branch", "", "Target Git branch name (auto-generated if omitted)")
+	message := fs.String("message", "", "Optional commit message for uncommitted changes")
+	noPR := fs.Bool("no-pr", false, "Push branch without opening a GitHub Pull Request")
+	baseBranch := fs.String("base", "", "Optional PR base branch (defaults to repository default branch)")
+	alias := fs.String("alias", "", "Optional repository alias in a multi-repo workspace")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New(`usage: exorig worker push <worker-id> [--branch <name>] [--message "<msg>"] [--no-pr] [--base <branch>] [--json]`)
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	createPR := !*noPR
+	res, err := client.PushWorker(ctx, workerID, api.PushWorkerRequest{
+		Alias:         strings.TrimSpace(*alias),
+		Branch:        strings.TrimSpace(*branch),
+		CommitMessage: strings.TrimSpace(*message),
+		CreatePR:      &createPR,
+		BaseBranch:    strings.TrimSpace(*baseBranch),
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	if res.Status == "no_changes" {
+		fmt.Fprintf(deps.Out, "Worker %s has no uncommitted changes to push (branch=%s)\n", workerID, fallbackStr(res.Branch, "-"))
+		return nil
+	}
+	fmt.Fprintf(deps.Out, "Pushed worker %s -> branch %s (commit=%s, files=%d)\n",
+		workerID, fallbackStr(res.Branch, "-"), fallbackStr(res.CommitSHA, "-"), res.FilesChanged)
+	if res.PRURL != "" {
+		fmt.Fprintf(deps.Out, "Pull Request: %s\n", res.PRURL)
 	}
 	return nil
 }

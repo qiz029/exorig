@@ -121,6 +121,39 @@ func TestCLIBareLoginDeviceFlowAutoDiscoversWorkOS(t *testing.T) {
 	if sess.AuthProvider != config.AuthProviderWorkOS || sess.ClientID != "client_01DISCOVERED" || sess.Authority != "https://demo.authkit.app" {
 		t.Fatalf("unexpected saved session: %+v", sess)
 	}
+
+	// Bare `exorig login --no-browser` (WITHOUT --device) MUST ALSO default to WorkOS Device Flow!
+	sessionPath2 := filepath.Join(t.TempDir(), "session2.json")
+	outBuf.Reset()
+	errBuf.Reset()
+	err = Execute(context.Background(), []string{"login", "--no-browser"}, Dependencies{
+		Out:              &outBuf,
+		ErrOut:           &errBuf,
+		SessionPath:      sessionPath2,
+		HTTPClient:       cpSrv.Client(),
+		WorkOSAPIBaseURL: workosSrv.URL,
+		PollInterval:     5 * time.Millisecond,
+		Getenv: func(k string) string {
+			switch k {
+			case "EXORIG_API_URL":
+				return cpSrv.URL
+			case "EXORIG_NO_UPDATE_CHECK":
+				return "1"
+			default:
+				return ""
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("bare exorig login (no --device) failed: %v\nstdout=%s\nstderr=%s", err, outBuf.String(), errBuf.String())
+	}
+	sess2, err := config.LoadSession(sessionPath2)
+	if err != nil {
+		t.Fatalf("LoadSession(2) failed: %v", err)
+	}
+	if sess2.AuthFlow != "workos-device-flow" {
+		t.Fatalf("expected bare WorkOS login to default to workos-device-flow, got %q", sess2.AuthFlow)
+	}
 }
 
 func TestCLILoginExplicitFlagsOverrideDiscoveryAndFailureErrorsCleanly(t *testing.T) {

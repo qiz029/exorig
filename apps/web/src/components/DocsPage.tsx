@@ -54,7 +54,7 @@ const AGENT_SETUP_PROMPT = [
   'Walk me through these steps:',
   '1. Install the ExoRig CLI (`curl -fsSL https://app.exorig.dev/install.sh | sh` on macOS/Linux or `irm https://app.exorig.dev/install.ps1 | iex` on Windows), which also installs the local `exorig-setup` skill.',
   '2. Optionally register the built-in MCP server (`exorig mcp`).',
-  '3. Run `exorig login --device` so I can approve sign-in in my browser, then verify `exorig whoami --json`.',
+  '3. Run `exorig login` (auto Device Flow on WorkOS) so I can approve sign-in in my browser, then verify `exorig whoami --json`.',
   '4. Complete workspace setup (`exorig tenant bootstrap` or `exorig tenant redeem <code>`).',
   '5. Ask which local AI subscriptions (Claude Code, Codex, Antigravity) I want to sync via `exorig credentials sync <claude|codex|antigravity> --label "..."` (never read or print plaintext secrets into chat).',
   '6. Connect GitHub (`exorig git connect` or `exorig git sync --from-gh`), create a project, mount my repositories, and help me launch my first cloud agent.',
@@ -95,7 +95,7 @@ claude mcp add exorig -- exorig mcp
 
 ## 3. Core CLI Commands (all support \`--json\`)
 
-- \`exorig login --device\` — Sign in via browser device approval
+- \`exorig login\` — Sign in via browser device approval (auto Device Flow on WorkOS; pass \`--pkce\` to force localhost PKCE)
 - \`exorig whoami --json\` — Inspect signed-in identity, workspace, and onboarding status
 - \`exorig tenant bootstrap --name "My Workspace" --budget 150 --max-workers 4\`
 - \`exorig tenant redeem <invite-code>\`
@@ -103,7 +103,8 @@ claude mcp add exorig -- exorig mcp
 - \`exorig credentials list --json\`
 - \`exorig git status --json\` / \`exorig git connect\` / \`exorig git repos --json\` / \`exorig git sync --from-gh\`
 - \`exorig project list --json\` / \`exorig project create "<name>"\` / \`exorig project repo add <project-id> ...\`
-- \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu\`
+- \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu --vcpu 8 --image <ref>\`
+- \`exorig worker prompt <worker-id> --prompt "<instruction>"\` / \`exorig worker push <worker-id> --branch <name>\`
 - \`exorig worker list --json\` / \`exorig worker stop <worker-id>\`
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
 - \`exorig skill status --json\` / \`exorig skill install --json\`
@@ -128,14 +129,16 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_create_project', purpose: 'Create a logical project container for repos, activity stream, and checkpoints' },
   { name: 'exorig_add_project_repo', purpose: 'Mount an external Git repository into a project at /workspace/<path>' },
   { name: 'exorig_list_workers', purpose: 'List cloud agents and machine states (optionally filtered by project_id)' },
-  { name: 'exorig_spawn_worker', purpose: 'Launch a cloud agent with preset (code-cpu, gpu-render, desktop-gpu) and provider routing' },
+  { name: 'exorig_spawn_worker', purpose: 'Launch a cloud agent with preset (code-cpu, gpu-render, desktop-gpu), vCPU/memory, custom image_id, and provider routing' },
+  { name: 'exorig_prompt_worker', purpose: 'Send a follow-up prompt instruction to a running cloud agent and return its output' },
+  { name: 'exorig_push_worker', purpose: 'Commit and push a worker branch to GitHub and open a Pull Request' },
   { name: 'exorig_stop_worker', purpose: 'Snapshot workspace state and stop the underlying cloud machine' },
   { name: 'exorig_list_checkpoints', purpose: 'List verified semantic checkpoints for a project' },
   { name: 'exorig_export_checkpoint', purpose: 'Export a checkpoint to a dedicated exorig/cp-* GitHub Pull Request branch' },
 ];
 
 const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
-  { cmd: 'exorig login --device', description: 'Authenticate via browser device approval flow' },
+  { cmd: 'exorig login [--pkce]', description: 'Authenticate via browser approval (auto Device Flow on WorkOS)' },
   { cmd: 'exorig whoami --json', description: 'Show authenticated user, workspace ID, and onboarding state' },
   { cmd: 'exorig tenant bootstrap [flags]', description: 'Provision the initial workspace (owner only)' },
   { cmd: 'exorig tenant redeem <code>', description: 'Redeem an invite code to join a workspace' },
@@ -144,7 +147,10 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig git status / connect / repos', description: 'Manage GitHub App installations and list accessible repositories' },
   { cmd: 'exorig git sync --from-gh', description: 'Upload a Fine-Grained GitHub PAT directly from gh CLI without printing plaintext' },
   { cmd: 'exorig project list / create / repo add', description: 'Manage projects and multi-repository workspace mounts' },
-  { cmd: 'exorig worker spawn / list / stop / resume', description: 'Launch, inspect, pause, and resume cloud agent machines' },
+  { cmd: 'exorig worker spawn --vcpu 8 --image <ref>', description: 'Launch cloud agents with 4/8/16 vCPU, GPU presets, or custom container images' },
+  { cmd: 'exorig worker prompt <id> --prompt "..."', description: 'Send a follow-up task prompt to an active cloud worker' },
+  { cmd: 'exorig worker push <id> [--branch] [--no-pr]', description: 'Commit & push worker changes to GitHub and open a Pull Request' },
+  { cmd: 'exorig worker list / stop / resume', description: 'Inspect, snapshot-stop, and resume cloud agent machines' },
   { cmd: 'exorig checkpoint list / export', description: 'Inspect checkpoints and open GitHub Pull Requests on exorig/cp-* branches' },
   { cmd: 'exorig skill status / install', description: 'Verify or reinstall the embedded exorig-setup agent skill across local editors' },
   { cmd: 'exorig upgrade [--check]', description: 'SHA256-verified atomic self-upgrade with automatic embedded skill sync' },
@@ -383,15 +389,15 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="rounded-lg border border-slate-800/80 bg-[#0a0d14] p-3 space-y-1">
                   <div className="font-mono text-cyan-300">1. Authenticate</div>
-                  <div className="font-mono text-[11px] text-slate-300">exorig login --device</div>
+                  <div className="font-mono text-[11px] text-slate-300">exorig login</div>
                 </div>
                 <div className="rounded-lg border border-slate-800/80 bg-[#0a0d14] p-3 space-y-1">
                   <div className="font-mono text-cyan-300">2. Sync Subscription</div>
                   <div className="font-mono text-[11px] text-slate-300">exorig credentials sync claude</div>
                 </div>
                 <div className="rounded-lg border border-slate-800/80 bg-[#0a0d14] p-3 space-y-1">
-                  <div className="font-mono text-cyan-300">3. Launch Agent</div>
-                  <div className="font-mono text-[11px] text-slate-300">exorig worker spawn --preset code-cpu</div>
+                  <div className="font-mono text-cyan-300">3. Launch &amp; Push PR</div>
+                  <div className="font-mono text-[11px] text-slate-300">exorig worker spawn --vcpu 8</div>
                 </div>
               </div>
 

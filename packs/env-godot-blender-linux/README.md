@@ -5,7 +5,8 @@ Fast-boot Linux `amd64` container environment pack built strictly at **Layer 4**
 ## Pre-Installed Toolchain
 
 - **Godot `4.8-stable` (Linux x86_64)** at `/usr/local/bin/godot` (`GODOT_BIN=/usr/local/bin/godot`)
-  - Official `4.8.stable` export templates extracted to `/opt/godot/export_templates/4.8.stable` and symlinked to `/root/.local/share/godot/export_templates/4.8.stable`.
+  - Official `4.8.stable` export templates extracted to `/opt/godot/export_templates/4.8.stable` and symlinked to `/home/exorig/.local/share/godot/export_templates/4.8.stable` (and `/root/.local/share/godot/export_templates/4.8.stable`).
+- **Non-Root Runtime User**: Runs as `USER exorig` (UID 1000, `HOME=/home/exorig`, `WORKDIR=/workspace`) inherited from `exorig/worker-linux:latest`, so Claude Code `--dangerously-skip-permissions` and PostgreSQL `initdb`/`pg_ctl` run natively without root restrictions.
 - **Blender `5.2.1` (Linux x64)** at `/opt/blender` symlinked to `/usr/local/bin/blender` (`BLENDER_BIN=/usr/local/bin/blender`).
   - Downloaded from official Blender mirrors (`mirrors.ocf.berkeley.edu` with automatic fallback to `ftp.nluug.nl` and `mirror.clarkson.edu`, since `download.blender.org` returns HTTP 403 to non-browser `curl`).
 - **Headless GPU / Virtual Display / Media**: `xvfb`, `xauth`, `libvulkan1`, `mesa-vulkan-drivers`, `vulkan-tools`, `libgl1`, `libglu1-mesa`, `libxi6`, `libxcursor1`, `libxinerama1`, `libxrandr2`, `libxrender1`, `libasound2`, `libfontconfig1`, `libdbus-1-3`, `ffmpeg`, plus `/usr/local/bin/mythics-xvfb` (`xvfb-run -a -s "-screen 0 1280x720x24" "$@"`) for graphical Godot tests.
@@ -52,7 +53,7 @@ exorig worker spawn \
 
 1. **`scripts/godot.sh` export-templates path on Linux**:
    `mythics/scripts/godot.sh` sets `export HOME="$ROOT/.local"` and symlinks templates into `$ROOT/.local/Library/Application Support/Godot/export_templates/4.8.stable` (the macOS path). On Linux, Godot reads export templates from **`$HOME/.local/share/godot/export_templates/4.8.stable`**.
-   - When running `godot` directly (`HOME=/root`), `/root/.local/share/godot/export_templates/4.8.stable` is already pre-symlinked to `/opt/godot/export_templates/4.8.stable`.
+   - When running `godot` directly (`HOME=/home/exorig`), `/home/exorig/.local/share/godot/export_templates/4.8.stable` is already pre-symlinked to `/opt/godot/export_templates/4.8.stable`.
    - When running export tasks through `scripts/godot.sh` (which overrides `HOME="$ROOT/.local"`), create a one-time symlink inside the workspace before exporting:
      ```bash
      mkdir -p "$ROOT/.local/.local/share/godot/export_templates"
@@ -64,7 +65,4 @@ exorig worker spawn \
    mythics-xvfb scripts/godot.sh --audio-driver Dummy --script res://tests/closing.gd -- --fight
    ```
 3. **Backend tests (`scripts/test_backend.sh`) & PostgreSQL `initdb`**:
-   PostgreSQL's `initdb` refuses to run as UID 0 (`root`). If your container executes as `root`, run the backend test suite as the `postgres` user:
-   ```bash
-   runuser -u postgres -- env PATH="$PATH" bash scripts/test_backend.sh
-   ```
+   Because this image runs as non-root `USER exorig` (UID 1000) with `/opt/postgresql-bin/*` symlinked into `/usr/local/bin/`, `bash scripts/test_backend.sh` runs directly out of the box (no `runuser -u postgres` wrapper needed).

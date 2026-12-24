@@ -13,6 +13,8 @@ export interface MachineSpec {
   pricing: PricingMode;
   provider?: MachineProviderKind;
   imageId: string;
+  vcpu?: number;
+  memoryGb?: number;
   ttlIdleMinutes: number;
   ttlMaxMinutes: number;
   workerId?: string;

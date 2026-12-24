@@ -62,6 +62,8 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 					Provider: req.Provider,
 					Pricing:  req.Pricing,
 					ImageID:  req.ImageID,
+					VCPU:     req.VCPU,
+					MemoryGB: req.MemoryGB,
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-new-99/prompt":
@@ -72,6 +74,25 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 					"stopReason": "end_turn",
 					"output":     "Executed: " + req.Prompt,
 				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-new-99/push":
+			var req api.PushWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			br := req.Branch
+			if br == "" {
+				br = "exorig/worker-wrk-new-99"
+			}
+			prURL := ""
+			if req.CreatePR == nil || *req.CreatePR {
+				prURL = "https://github.com/org/repo/pull/314"
+			}
+			_ = json.NewEncoder(w).Encode(api.PushWorkerResult{
+				Status:       "pushed",
+				Branch:       br,
+				CommitSHA:    "deadbeef",
+				FilesChanged: 4,
+				PRURL:        prURL,
+				PRNumber:     314,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":
 			_ = json.NewEncoder(w).Encode([]api.Worker{
@@ -408,15 +429,25 @@ func TestCLIEndToEndCommands(t *testing.T) {
 		t.Fatal("expected error for invalid --agent enum")
 	}
 
-	// worker spawn with custom --image & follow-up worker prompt
-	out, err = run("--json", "worker", "spawn", "--agent", "claude-code", "--preset", "gpu-render", "--provider", "modal", "--image", "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest")
-	if err != nil || !strings.Contains(out, `"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"`) {
-		t.Fatalf("worker spawn --image failed: err=%v out=%q", err, out)
+	// worker spawn with custom --image, --vcpu, --memory-gb & follow-up worker prompt + worker push
+	out, err = run("--json", "worker", "spawn", "--agent", "claude-code", "--preset", "code-cpu", "--vcpu", "8", "--memory-gb", "16", "--provider", "modal", "--image", "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest")
+	if err != nil || !strings.Contains(out, `"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"`) || !strings.Contains(out, `"vcpu": 8`) || !strings.Contains(out, `"memory_gb": 16`) {
+		t.Fatalf("worker spawn --image --vcpu failed: err=%v out=%q", err, out)
 	}
 
 	out, err = run("worker", "prompt", "wrk-new-99", "--prompt", "Verify workspace build")
 	if err != nil || !strings.Contains(out, "Executed: Verify workspace build") {
 		t.Fatalf("worker prompt failed: err=%v out=%q", err, out)
+	}
+
+	out, err = run("worker", "push", "wrk-new-99", "--branch", "exorig/fix-build", "--message", "Fix build", "--base", "main")
+	if err != nil || !strings.Contains(out, "exorig/fix-build") || !strings.Contains(out, "deadbeef") || !strings.Contains(out, "https://github.com/org/repo/pull/314") {
+		t.Fatalf("worker push failed: err=%v out=%q", err, out)
+	}
+
+	out, err = run("--json", "worker", "push", "wrk-new-99", "--branch", "exorig/no-pr-branch", "--no-pr")
+	if err != nil || !strings.Contains(out, `"branch": "exorig/no-pr-branch"`) || strings.Contains(out, `"pr_url": "https://`) {
+		t.Fatalf("worker push --no-pr failed: err=%v out=%q", err, out)
 	}
 
 	// worker list

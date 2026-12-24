@@ -7,7 +7,7 @@ import {
   type GitHubCallbackRequest,
   type GitHubService,
 } from '../github/index.js';
-import { BudgetExceededError, estimateModalHourlyUsd } from '../machines/index.js';
+import { BudgetExceededError, modalHourlyRateUsd } from '../machines/index.js';
 import {
   ProjectError,
   type AddProjectRepoInput,
@@ -84,6 +84,7 @@ type RawMachineSpecInput = Partial<MachineSpec> & {
   image_id?: string;
   ttl_idle_minutes?: number;
   ttl_max_minutes?: number;
+  memory_gb?: number;
   worker_id?: string;
 };
 
@@ -102,6 +103,16 @@ function normalizeMachineSpec(
     typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0
       ? rawMax
       : 240;
+  const rawVcpu = input.vcpu;
+  const vcpu =
+    typeof rawVcpu === 'number' && Number.isFinite(rawVcpu) && rawVcpu > 0
+      ? Math.min(16, Math.max(1, Math.round(rawVcpu)))
+      : undefined;
+  const rawMemGb = input.memoryGb ?? input.memory_gb;
+  const memoryGb =
+    typeof rawMemGb === 'number' && Number.isFinite(rawMemGb) && rawMemGb > 0
+      ? Math.min(64, Math.max(1, Math.round(rawMemGb)))
+      : undefined;
   const rawImageId = (
     overrides?.imageId ??
     input.imageId ??
@@ -119,6 +130,8 @@ function normalizeMachineSpec(
     pricing: input.pricing ?? 'on-demand',
     ...(provider ? { provider } : {}),
     imageId: rawImageId,
+    ...(vcpu !== undefined ? { vcpu } : {}),
+    ...(memoryGb !== undefined ? { memoryGb } : {}),
     ...(workerId ? { workerId } : {}),
     ttlIdleMinutes,
     ttlMaxMinutes,
@@ -130,7 +143,7 @@ function estimateWorkerHourlyUsd(
   actualProvider?: ActualMachineProvider,
 ): number {
   if (actualProvider === 'modal') {
-    return estimateModalHourlyUsd(spec.compute);
+    return modalHourlyRateUsd(spec);
   }
   const base = ESTIMATED_HOURLY_USD[spec.compute] ?? 0.18;
   const compute = spec.pricing === 'spot' ? base * 0.4 : base;
@@ -217,6 +230,7 @@ export class ControlPlaneServer {
   }
 
   async close(): Promise<void> {
+    this.coordinator.stopBackgroundLoops();
     for (const c of this.clients) {
       c.ws.close();
     }
@@ -816,6 +830,37 @@ export class ControlPlaneServer {
             body.prompt,
           );
           sendJson(res, 200, { result }, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/push') {
+          const body = await readJsonBody<{
+            alias?: string;
+            mount_path?: string;
+            mountPath?: string;
+            branch?: string;
+            commit_message?: string;
+            commitMessage?: string;
+            create_pr?: boolean;
+            createPr?: boolean;
+            pr_title?: string;
+            prTitle?: string;
+            pr_body?: string;
+            prBody?: string;
+            base_branch?: string;
+            baseBranch?: string;
+          }>(req);
+          const result = await this.coordinator.pushWorker(tenantId, workerId, {
+            alias: body.alias,
+            mount_path: body.mount_path ?? body.mountPath,
+            branch: body.branch,
+            commit_message: body.commit_message ?? body.commitMessage,
+            create_pr: body.create_pr ?? body.createPr,
+            pr_title: body.pr_title ?? body.prTitle,
+            pr_body: body.pr_body ?? body.prBody,
+            base_branch: body.base_branch ?? body.baseBranch,
+          });
+          sendJson(res, 200, result, cors);
           return;
         }
 

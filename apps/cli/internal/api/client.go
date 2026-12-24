@@ -67,6 +67,8 @@ type MachineSpec struct {
 	ScratchNVMe    bool   `json:"scratch_nvme"`
 	Pricing        string `json:"pricing"`
 	ImageID        string `json:"image_id,omitempty"`
+	VCPU           int    `json:"vcpu,omitempty"`
+	MemoryGB       int    `json:"memory_gb,omitempty"`
 	TTLIdleMinutes int    `json:"ttl_idle_minutes"`
 	TTLMaxMinutes  int    `json:"ttl_max_minutes"`
 }
@@ -106,9 +108,32 @@ type SpawnWorkerRequest struct {
 	Display        string `json:"display"`
 	Pricing        string `json:"pricing"`
 	ImageID        string `json:"image_id,omitempty"`
+	VCPU           int    `json:"vcpu,omitempty"`
+	MemoryGB       int    `json:"memory_gb,omitempty"`
 	ScratchNVMe    bool   `json:"scratch_nvme"`
 	TTLIdleMinutes int    `json:"ttl_idle_minutes"`
 	TTLMaxMinutes  int    `json:"ttl_max_minutes"`
+}
+
+type PushWorkerRequest struct {
+	Alias         string `json:"alias,omitempty"`
+	MountPath     string `json:"mount_path,omitempty"`
+	Branch        string `json:"branch,omitempty"`
+	CommitMessage string `json:"commit_message,omitempty"`
+	CreatePR      *bool  `json:"create_pr,omitempty"`
+	PRTitle       string `json:"pr_title,omitempty"`
+	PRBody        string `json:"pr_body,omitempty"`
+	BaseBranch    string `json:"base_branch,omitempty"`
+}
+
+type PushWorkerResult struct {
+	Status       string `json:"status"`
+	Branch       string `json:"branch,omitempty"`
+	CommitSHA    string `json:"commit_sha,omitempty"`
+	FilesChanged int    `json:"files_changed,omitempty"`
+	PRURL        string `json:"pr_url,omitempty"`
+	PRNumber     int    `json:"pr_number,omitempty"`
+	RemoteURL    string `json:"remote_url,omitempty"`
 }
 
 type PromptWorkerRequest struct {
@@ -449,6 +474,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 			Pricing        string `json:"pricing"`
 			ImageID        string `json:"imageId"`
 			ImageIDSnake   string `json:"image_id"`
+			VCPU           int    `json:"vcpu"`
+			MemoryGB       int    `json:"memoryGb"`
+			MemoryGBSnake  int    `json:"memory_gb"`
 			ScratchNVMe    bool   `json:"scratchNvme"`
 			ScratchSnake   bool   `json:"scratch_nvme"`
 			TTLIdleMinutes int    `json:"ttlIdleMinutes"`
@@ -513,6 +541,16 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 					w.Spec.ImageID = ms.ImageIDSnake
 				}
 			}
+			if w.Spec.VCPU == 0 && ms.VCPU > 0 {
+				w.Spec.VCPU = ms.VCPU
+			}
+			if w.Spec.MemoryGB == 0 {
+				if ms.MemoryGB > 0 {
+					w.Spec.MemoryGB = ms.MemoryGB
+				} else if ms.MemoryGBSnake > 0 {
+					w.Spec.MemoryGB = ms.MemoryGBSnake
+				}
+			}
 			if !w.Spec.ScratchNVMe {
 				w.Spec.ScratchNVMe = ms.ScratchNVMe || ms.ScratchSnake
 			}
@@ -547,6 +585,13 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 		machineSpec["imageId"] = img
 		machineSpec["image_id"] = img
 	}
+	if req.VCPU > 0 {
+		machineSpec["vcpu"] = req.VCPU
+	}
+	if req.MemoryGB > 0 {
+		machineSpec["memoryGb"] = req.MemoryGB
+		machineSpec["memory_gb"] = req.MemoryGB
+	}
 
 	payload := map[string]any{
 		"agent":            req.Agent,
@@ -577,6 +622,12 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	}
 	if img := strings.TrimSpace(req.ImageID); img != "" {
 		payload["image_id"] = img
+	}
+	if req.VCPU > 0 {
+		payload["vcpu"] = req.VCPU
+	}
+	if req.MemoryGB > 0 {
+		payload["memory_gb"] = req.MemoryGB
 	}
 
 	var raw json.RawMessage
@@ -634,6 +685,33 @@ func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*Pr
 		res.Raw = rawMap
 	}
 	return res, nil
+}
+
+func (c *Client) PushWorker(ctx context.Context, workerID string, req PushWorkerRequest) (*PushWorkerResult, error) {
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/push", url.PathEscape(workerID))
+	err := c.doJSON(ctx, http.MethodPost, apiPath, req, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s/push", url.PathEscape(workerID))
+		err = c.doJSON(ctx, http.MethodPost, legacyPath, req, &raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var wrapper struct {
+		Result json.RawMessage `json:"result"`
+	}
+	payload := raw
+	if uerr := json.Unmarshal(raw, &wrapper); uerr == nil && len(wrapper.Result) > 0 && string(wrapper.Result) != "null" {
+		payload = wrapper.Result
+	}
+
+	var res PushWorkerResult
+	if err := json.Unmarshal(payload, &res); err != nil {
+		return nil, fmt.Errorf("decode worker push result: %w", err)
+	}
+	return &res, nil
 }
 
 func (c *Client) ListWorkers(ctx context.Context) ([]Worker, error) {

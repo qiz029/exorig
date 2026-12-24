@@ -21,6 +21,8 @@ import type {
   MeResponse,
   Project,
   ProjectRepoMount,
+  PushWorkerInput,
+  PushWorkerResult,
   RedeemInviteResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
@@ -426,6 +428,11 @@ export class ExoRigApiClient {
         scratch_nvme: Boolean(specRaw.scratch_nvme ?? specRaw.scratchNvme ?? false),
         pricing: String(specRaw.pricing ?? 'spot') as WorkerRecord['spec']['pricing'],
         image_id: String(specRaw.image_id ?? specRaw.imageId ?? ''),
+        vcpu: specRaw.vcpu !== undefined ? Number(specRaw.vcpu) : undefined,
+        memory_gb:
+          specRaw.memory_gb !== undefined || specRaw.memoryGb !== undefined
+            ? Number(specRaw.memory_gb ?? specRaw.memoryGb)
+            : undefined,
         ttl_idle_minutes: Number(specRaw.ttl_idle_minutes ?? specRaw.ttlIdleMinutes ?? 20),
         ttl_max_minutes: Number(specRaw.ttl_max_minutes ?? specRaw.ttlMaxMinutes ?? 240),
       },
@@ -470,6 +477,8 @@ export class ExoRigApiClient {
           scratch_nvme: input.scratch_nvme,
           pricing: input.pricing,
           ...(customImage ? { imageId: customImage, image_id: customImage } : {}),
+          ...(input.vcpu ? { vcpu: input.vcpu } : {}),
+          ...(input.memory_gb ? { memoryGb: input.memory_gb, memory_gb: input.memory_gb } : {}),
           ttlIdleMinutes: input.ttl_idle_minutes,
           ttl_idle_minutes: input.ttl_idle_minutes,
           ttlMaxMinutes: input.ttl_max_minutes,
@@ -487,6 +496,29 @@ export class ExoRigApiClient {
       { method: 'POST', body: JSON.stringify({}) },
     );
     return this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
+  }
+
+  async pushWorker(workerId: string, input: PushWorkerInput = {}): Promise<PushWorkerResult> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/push`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          create_pr: true,
+          ...input,
+        }),
+      },
+    );
+    const payload = (raw.result as Record<string, unknown> | undefined) ?? raw;
+    return {
+      status: String(payload.status ?? 'pushed'),
+      branch: payload.branch ? String(payload.branch) : undefined,
+      commit_sha: payload.commit_sha ? String(payload.commit_sha) : undefined,
+      files_changed: payload.files_changed !== undefined ? Number(payload.files_changed) : undefined,
+      pr_url: payload.pr_url ? String(payload.pr_url) : undefined,
+      pr_number: payload.pr_number !== undefined ? Number(payload.pr_number) : undefined,
+      remote_url: payload.remote_url ? String(payload.remote_url) : undefined,
+    };
   }
 
   async snapshotAndSwitchAgent(workerId: string, targetAgent: AgentType): Promise<WorkerRecord> {

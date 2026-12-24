@@ -187,3 +187,54 @@ func TestInjectAuthBundleFilePermissionsAndCleanup(t *testing.T) {
 		t.Fatal("expected invalid JSON auth_bundle to fail")
 	}
 }
+
+func TestInjectUsesNonRootHomeDirFromEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX HOME env behavior verified on unix")
+	}
+	nonRootHome := filepath.Join(t.TempDir(), "home", "exorig")
+	if err := os.MkdirAll(nonRootHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", nonRootHome)
+
+	// OpenAI bundle without explicit HomeDir must resolve to $HOME/.codex/auth.json (never /root).
+	codexInj, err := Inject(Payload{
+		Provider:       ProviderOpenAI,
+		AuthMode:       AuthModeAuthBundle,
+		AuthBundleJSON: `{"access_token":"nonroot-codex"}`,
+	})
+	if err != nil {
+		t.Fatalf("Inject openai under non-root HOME failed: %v", err)
+	}
+	defer codexInj.Cleanup()
+
+	codexPath := filepath.Join(nonRootHome, ".codex", "auth.json")
+	info, err := os.Stat(codexPath)
+	if err != nil {
+		t.Fatalf("expected %s to exist: %v", codexPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perms on %s, got %o", codexPath, info.Mode().Perm())
+	}
+
+	// Google bundle without explicit HomeDir must resolve to $HOME/.gemini/oauth_creds.json.
+	googleInj, err := Inject(Payload{
+		Provider:       ProviderGoogle,
+		AuthMode:       AuthModeAuthBundle,
+		AuthBundleJSON: `{"access_token":"nonroot-gemini"}`,
+	})
+	if err != nil {
+		t.Fatalf("Inject google under non-root HOME failed: %v", err)
+	}
+	defer googleInj.Cleanup()
+
+	googlePath := filepath.Join(nonRootHome, ".gemini", "oauth_creds.json")
+	gInfo, err := os.Stat(googlePath)
+	if err != nil {
+		t.Fatalf("expected %s to exist: %v", googlePath, err)
+	}
+	if gInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 perms on %s, got %o", googlePath, gInfo.Mode().Perm())
+	}
+}

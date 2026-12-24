@@ -106,11 +106,19 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 	resp.Body.Close()
 
 	// 2. All protected endpoints MUST return 401 without valid Bearer token.
-	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/snapshot/upload", "/snapshot/restore"} {
+	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/workspace/push", "/snapshot/upload", "/snapshot/restore"} {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+ep, strings.NewReader(`{}`))
 		r, err := srv.Client().Do(req)
 		if err != nil || r.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("expected 401 without bearer on %s, got resp=%v err=%v", ep, r, err)
+		}
+		r.Body.Close()
+	}
+	{
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/sessions/missing", nil)
+		r, err := srv.Client().Do(req)
+		if err != nil || r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without bearer on GET /sessions/missing, got resp=%v err=%v", r, err)
 		}
 		r.Body.Close()
 	}
@@ -195,6 +203,7 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 	if runtime.GOOS != "windows" {
 		fakeClaude := filepath.Join(t.TempDir(), "fake-claude.sh")
 		script := "#!/bin/sh\n" +
+			"echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-e2e-101\"}'\n" +
 			"echo \"chunk-1: cwd=$(pwd)\"\n" +
 			"if [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then echo \"chunk-2: oauth=present\"; else echo \"chunk-2: oauth=missing\"; fi\n" +
 			"echo \"stderr-note\" >&2\n"
@@ -282,6 +291,64 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 		if resMap["stopReason"] != "end_turn" {
 			t.Fatalf("expected stopReason=end_turn, got %+v", finalResp)
 		}
+
+		// GET /sessions/{id} returns buffered events, last_result, exit_code=0, and captured native_session_id.
+		sessReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/sessions/"+newResp.Result.SessionID, nil)
+		sessReq.Header.Set("Authorization", "Bearer "+token)
+		sessResp, err := srv.Client().Do(sessReq)
+		if err != nil {
+			t.Fatalf("GET /sessions/{id} failed: %v", err)
+		}
+		sessRaw, _ := io.ReadAll(sessResp.Body)
+		sessResp.Body.Close()
+		if sessResp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 on GET /sessions/{id}, got %d %s", sessResp.StatusCode, string(sessRaw))
+		}
+		if !strings.Contains(string(sessRaw), `"native_session_id":"claude-e2e-101"`) || !strings.Contains(string(sessRaw), `"running":false`) {
+			t.Fatalf("unexpected GET /sessions/{id} body: %s", string(sessRaw))
+		}
+
+		// GET /sessions/does-not-exist returns 404.
+		missReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/sessions/does-not-exist", nil)
+		missReq.Header.Set("Authorization", "Bearer "+token)
+		missResp, err := srv.Client().Do(missReq)
+		if err != nil || missResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 on missing session, got resp=%v err=%v", missResp, err)
+		}
+		missResp.Body.Close()
+	}
+
+	// 5b. POST /workspace/push: reject traversal with 400, push dirty commit to feature branch, then no_changes.
+	r, raw = authedPost("/workspace/push", map[string]any{
+		"mount_path": "../escape",
+		"branch":     "exorig/bad",
+	})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on traversal /workspace/push, got %d %s", r.StatusCode, string(raw))
+	}
+
+	if err := os.WriteFile(filepath.Join(wsDir, "demo", "wave14.txt"), []byte("delivered by agent\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, raw = authedPost("/workspace/push", map[string]any{
+		"branch":         "exorig/task-wave14",
+		"commit_message": "feat: wave14 push endpoint",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /workspace/push failed: %d %s", r.StatusCode, string(raw))
+	}
+	var pushResp map[string]any
+	_ = json.Unmarshal(raw, &pushResp)
+	if pushResp["status"] != "pushed" || pushResp["branch"] != "exorig/task-wave14" || pushResp["commit_sha"] == "" {
+		t.Fatalf("unexpected /workspace/push response: %s", string(raw))
+	}
+
+	// Second push with clean working tree on same branch -> no_changes.
+	r, raw = authedPost("/workspace/push", map[string]any{
+		"branch": "exorig/task-wave14",
+	})
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"status":"no_changes"`) {
+		t.Fatalf("expected no_changes on clean /workspace/push, got %d %s", r.StatusCode, string(raw))
 	}
 
 	// 6. POST /snapshot/upload and POST /snapshot/restore against mock presigned server.
@@ -306,6 +373,12 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 	restoredBytes, err := os.ReadFile(filepath.Join(restoreDir, "agent-state.json"))
 	if err != nil || string(restoredBytes) != `{"turn":7}` {
 		t.Fatalf("unexpected restored state: %q err=%v", string(restoredBytes), err)
+	}
+	if runtime.GOOS != "windows" {
+		restoredSessions, err := os.ReadFile(filepath.Join(restoreDir, "agent-sessions.json"))
+		if err != nil || !strings.Contains(string(restoredSessions), "claude-e2e-101") {
+			t.Fatalf("expected agent-sessions.json captured & restored in snapshot, got %q err=%v", string(restoredSessions), err)
+		}
 	}
 
 	// 7. Cleanup zeroes and removes injected 0600 credential files.

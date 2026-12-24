@@ -19,6 +19,8 @@ export interface HybridMachineRouterConfig {
   modalMaxConcurrentGpus?: number;
   /** Tasks with ttlMaxMinutes <= this threshold prefer fast-boot Modal sandboxes (default 20). */
   shortBurstMaxMinutes?: number;
+  /** Whether an AWS Linux worker AMI is configured (env EXORIG_LINUX_AMI_ID). When false, headless Linux CPU routes to Modal. */
+  awsLinuxAmiReady?: boolean;
 }
 
 export interface RoutingDecision {
@@ -71,6 +73,7 @@ export class HybridMachineRouter implements MachineProvider {
   private readonly awsGpuQuotaVcpus: number;
   private readonly modalMaxConcurrentGpus: number;
   private readonly shortBurstMaxMinutes: number;
+  private readonly awsLinuxAmiReady: boolean;
   private readonly tracked = new Map<string, TrackedMachine>();
 
   constructor(config: HybridMachineRouterConfig) {
@@ -87,6 +90,7 @@ export class HybridMachineRouter implements MachineProvider {
       config.modalMaxConcurrentGpus ?? 10,
     );
     this.shortBurstMaxMinutes = config.shortBurstMaxMinutes ?? 20;
+    this.awsLinuxAmiReady = config.awsLinuxAmiReady ?? true;
   }
 
   getActiveAwsGpuVcpus(): number {
@@ -203,6 +207,18 @@ export class HybridMachineRouter implements MachineProvider {
 
       // Both pools saturated -> still try AWS EC2 (or surface quota error)
       return { target: 'aws-ec2', reason: 'both_gpu_pools_at_capacity' };
+    }
+
+    // Linux headless CPU tasks: if AWS Linux AMI is not configured, keep on Modal regardless of TTL
+    if (
+      !this.awsLinuxAmiReady &&
+      spec.os === 'linux' &&
+      spec.display === 'headless'
+    ) {
+      return {
+        target: 'modal',
+        reason: 'aws_linux_ami_not_configured_use_modal',
+      };
     }
 
     // Linux CPU tasks: short burst -> Modal; long-running -> AWS EC2

@@ -61,7 +61,9 @@ claude mcp add exorig -- exorig mcp
 - `exorig_create_project` — Create a project container
 - `exorig_add_project_repo` — Mount a Git repository into a project
 - `exorig_list_workers` — List cloud agents and machine states
-- `exorig_spawn_worker` — Launch a cloud agent with preset (`code-cpu`, `gpu-render`, `desktop-gpu`), provider (`auto`, `aws-ec2`, `modal`), and credential profile
+- `exorig_spawn_worker` — Launch a cloud agent with preset (`code-cpu`, `gpu-render`, `desktop-gpu`), `vcpu` (4/8/16), `memory_gb`, custom `image_id`, provider (`auto`, `aws-ec2`, `modal`), and credential profile
+- `exorig_prompt_worker` — Send a follow-up prompt instruction to a running cloud agent
+- `exorig_push_worker` — Commit & push a worker's branch to GitHub and open a Pull Request
 - `exorig_stop_worker` — Snapshot state and stop a cloud machine
 - `exorig_list_checkpoints` — List verified workspace checkpoints
 - `exorig_export_checkpoint` — Export a checkpoint to a dedicated `exorig/cp-*` GitHub Pull Request branch
@@ -71,8 +73,8 @@ claude mcp add exorig -- exorig mcp
 All commands support `--json` for deterministic machine-readable output.
 
 ```sh
-# Authenticate (browser device approval) & inspect status
-exorig login --device
+# Authenticate (auto Device Flow on WorkOS; pass --pkce to force localhost PKCE) & inspect status
+exorig login
 exorig whoami --json
 exorig status --json
 
@@ -97,8 +99,10 @@ exorig project list --json
 exorig project create "Core Platform"
 exorig project repo add <project-id> --alias app --url https://github.com/org/app.git --mount app
 
-# Cloud agents & checkpoints
-exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu
+# Cloud agents, multi-core CPU, branch push/PR & checkpoints
+exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --image <custom-image-ref>
+exorig worker prompt <worker-id> --prompt "Run test suite and fix failures"
+exorig worker push <worker-id> --branch exorig/feature-work --message "Implement changes"
 exorig worker list --json
 exorig worker stop <worker-id>
 exorig checkpoint list --json

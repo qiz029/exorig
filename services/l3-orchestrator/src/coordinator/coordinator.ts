@@ -11,7 +11,7 @@ import {
   type AdapterRegistry,
   type McpServerConfig,
 } from '../acp/index.js';
-import type { MachineProvider } from '../machines/index.js';
+import { modalHourlyRateUsd, type MachineProvider } from '../machines/index.js';
 import {
   buildSnapshotUris,
   type SnapshotIndexStore,
@@ -29,6 +29,12 @@ import type {
   WorkerState,
 } from '../types.js';
 import { assertTransition, type StateTransitionEvent } from './state-machine.js';
+import {
+  InMemoryWorkerStore,
+  toPublicWorkerRecord,
+  type PersistedWorkerState,
+  type WorkerStore,
+} from './worker-store.js';
 
 export interface CreateWorkerInput {
   workerId?: string;
@@ -76,14 +82,48 @@ export interface WorkspaceBootstrapPayload {
   git_user_email?: string;
 }
 
+export interface WorkerPushInput {
+  alias?: string;
+  mount_path?: string;
+  branch?: string;
+  commit_message?: string;
+  create_pr?: boolean;
+  pr_title?: string;
+  pr_body?: string;
+  base_branch?: string;
+}
+
+export interface WorkerPushResult {
+  status: 'pushed' | 'no_changes';
+  branch: string;
+  commit_sha: string;
+  files_changed: number;
+  remote_url?: string;
+  pr_url?: string;
+  pr_number?: number;
+}
+
+export interface WorkerPushTarget {
+  alias?: string;
+  mountPath?: string;
+  gitUrl?: string;
+  baseBranch?: string;
+  authToken?: string;
+}
+
 export interface CoordinatorConfig {
   machineProvider: MachineProvider;
   snapshotStore: SnapshotIndexStore;
+  workerStore?: WorkerStore;
   adapterRegistry?: AdapterRegistry;
   snapshotBucket?: string;
   stopGpuOnApproval?: boolean;
   defaultCwd?: string;
   sidecarAuthToken?: string;
+  /** Periodic snapshot interval in minutes while running (0 = disabled; default 0 for unit tests). */
+  autoSnapshotIntervalMinutes?: number;
+  /** Modal cost metering loop interval in ms (0 = disabled; default 0 for unit tests). */
+  costMeterIntervalMs?: number;
   acpClientFactory?: (url: string, authToken?: string) => AcpClient;
   resolveCredentialPayload?: (
     tenantId: string,
@@ -94,6 +134,28 @@ export interface CoordinatorConfig {
     tenantId: string,
     projectId: string,
   ) => Promise<WorkspaceBootstrapPayload | undefined>;
+  resolveWorkerPushTarget?: (
+    tenantId: string,
+    projectId: string | undefined,
+    selector: { alias?: string; mountPath?: string },
+  ) => Promise<WorkerPushTarget | undefined>;
+  createPullRequest?: (
+    tenantId: string,
+    params: {
+      gitUrl: string;
+      head: string;
+      base: string;
+      title: string;
+      body: string;
+      draft?: boolean;
+    },
+  ) => Promise<{ pr_number: number; pr_url: string; title?: string } | undefined>;
+  recordUsageUsd?: (
+    tenantId: string,
+    deltaUsd: number,
+  ) => Promise<
+    { spent_usd_current_month: number; budget_usd_monthly: number } | undefined
+  >;
   fetchFn?: typeof fetch;
 }
 
@@ -136,6 +198,8 @@ interface WorkerRuntime {
   injectedHandoff?: HandoffDocument;
   sidecarHttpUrl?: string;
   sidecarAuthToken?: string;
+  lastMeteredAtMs?: number;
+  totalCostUsd?: number;
 }
 
 export function isGpuCompute(compute: MachineSpec['compute']): boolean {
@@ -153,35 +217,146 @@ export function formatHandoffInjectionPrompt(handoff: HandoffDocument): string {
 export class CoordinatorEngine extends EventEmitter {
   private readonly machineProvider: MachineProvider;
   private readonly snapshotStore: SnapshotIndexStore;
+  private readonly workerStore: WorkerStore;
   private readonly adapterRegistry: AdapterRegistry;
   private readonly snapshotBucket: string;
   private readonly stopGpuOnApproval: boolean;
   private readonly defaultCwd: string;
   private readonly sidecarAuthToken?: string;
+  private readonly autoSnapshotIntervalMinutes: number;
+  private readonly costMeterIntervalMs: number;
   private readonly acpClientFactory: (
     url: string,
     authToken?: string,
   ) => AcpClient;
   private readonly resolveCredentialPayload?: CoordinatorConfig['resolveCredentialPayload'];
   private readonly resolveProjectBootstrap?: CoordinatorConfig['resolveProjectBootstrap'];
+  private readonly resolveWorkerPushTarget?: CoordinatorConfig['resolveWorkerPushTarget'];
+  private readonly createPullRequest?: CoordinatorConfig['createPullRequest'];
+  private readonly recordUsageUsd?: CoordinatorConfig['recordUsageUsd'];
   private readonly fetchFn: typeof fetch;
   private readonly workers = new Map<string, WorkerRuntime>();
+  private readonly snapshottingWorkers = new Set<string>();
+  private readonly hardStoppingTenants = new Set<string>();
+  private snapshotTimer?: NodeJS.Timeout;
+  private costMeterTimer?: NodeJS.Timeout;
 
   constructor(config: CoordinatorConfig) {
     super();
     this.machineProvider = config.machineProvider;
     this.snapshotStore = config.snapshotStore;
+    this.workerStore = config.workerStore ?? new InMemoryWorkerStore();
     this.adapterRegistry = config.adapterRegistry ?? defaultAdapterRegistry;
     this.snapshotBucket = config.snapshotBucket ?? 'exorig-state';
     this.stopGpuOnApproval = config.stopGpuOnApproval ?? true;
     this.defaultCwd = config.defaultCwd ?? '/workspace';
     this.sidecarAuthToken = config.sidecarAuthToken;
+    this.autoSnapshotIntervalMinutes = Math.max(
+      0,
+      config.autoSnapshotIntervalMinutes ?? 0,
+    );
+    this.costMeterIntervalMs = Math.max(0, config.costMeterIntervalMs ?? 0);
     this.acpClientFactory =
       config.acpClientFactory ??
       ((url, authToken) => new AcpClient({ url, authToken }));
     this.resolveCredentialPayload = config.resolveCredentialPayload;
     this.resolveProjectBootstrap = config.resolveProjectBootstrap;
+    this.resolveWorkerPushTarget = config.resolveWorkerPushTarget;
+    this.createPullRequest = config.createPullRequest;
+    this.recordUsageUsd = config.recordUsageUsd;
     this.fetchFn = config.fetchFn ?? fetch;
+  }
+
+  /**
+   * Hydrates persisted worker records from WorkerStore (e.g. DynamoDB `exorig-workers`)
+   * so Hub restarts never lose worker history, sidecar URLs, or push capability.
+   */
+  async hydrate(): Promise<number> {
+    const persisted = await this.workerStore.listAllWorkers();
+    let loaded = 0;
+    for (const item of persisted) {
+      if (this.workers.has(item.record.workerId)) continue;
+      const record = toPublicWorkerRecord(item.record);
+      const lastMeteredAtMs = item.lastMeteredAt
+        ? Date.parse(item.lastMeteredAt)
+        : undefined;
+      const rt: WorkerRuntime = {
+        record,
+        cwd: item.cwd || this.defaultCwd,
+        explicitCwd: Boolean(item.explicitCwd),
+        mcpServers: [],
+        vcsRevision: item.vcsRevision || 'rev-initial',
+        activeLeases: [...(item.activeLeases ?? [])],
+        completedSteps: [...(item.completedSteps ?? [])],
+        artifactUrls: [...(item.artifactUrls ?? [])],
+        pendingDeferreds: new Map(),
+        sidecarHttpUrl: item.sidecarHttpUrl,
+        sidecarAuthToken: item.sidecarAuthToken,
+        lastMeteredAtMs:
+          lastMeteredAtMs && Number.isFinite(lastMeteredAtMs)
+            ? lastMeteredAtMs
+            : undefined,
+        totalCostUsd: item.totalCostUsd,
+      };
+      this.workers.set(record.workerId, rt);
+      loaded++;
+    }
+    return loaded;
+  }
+
+  startBackgroundLoops(): void {
+    if (this.autoSnapshotIntervalMinutes > 0 && !this.snapshotTimer) {
+      const intervalMs = Math.max(
+        1_000,
+        Math.round(this.autoSnapshotIntervalMinutes * 60_000),
+      );
+      this.snapshotTimer = setInterval(() => {
+        void this.runPeriodicSnapshotSweep().catch(() => undefined);
+      }, intervalMs);
+      this.snapshotTimer.unref?.();
+    }
+
+    if (this.costMeterIntervalMs > 0 && !this.costMeterTimer) {
+      const intervalMs = Math.max(1_000, Math.round(this.costMeterIntervalMs));
+      this.costMeterTimer = setInterval(() => {
+        void this.runCostMeteringTick().catch(() => undefined);
+      }, intervalMs);
+      this.costMeterTimer.unref?.();
+    }
+  }
+
+  stopBackgroundLoops(): void {
+    if (this.snapshotTimer) {
+      clearInterval(this.snapshotTimer);
+      this.snapshotTimer = undefined;
+    }
+    if (this.costMeterTimer) {
+      clearInterval(this.costMeterTimer);
+      this.costMeterTimer = undefined;
+    }
+  }
+
+  async runPeriodicSnapshotSweep(): Promise<number> {
+    let captured = 0;
+    for (const rt of this.workers.values()) {
+      if (rt.record.state !== 'running') continue;
+      if (this.snapshottingWorkers.has(rt.record.workerId)) continue;
+      try {
+        await this.captureSnapshot(rt, 'periodic_heartbeat');
+        captured++;
+      } catch {
+        // Keep sweep resilient across workers
+      }
+    }
+    return captured;
+  }
+
+  async runCostMeteringTick(nowMs = Date.now()): Promise<void> {
+    if (!this.recordUsageUsd) return;
+    for (const rt of this.workers.values()) {
+      if (rt.record.state !== 'running') continue;
+      await this.meterWorkerUsage(rt, nowMs, false);
+    }
   }
 
   listWorkers(tenantId: string, projectId?: string): WorkerRecord[] {
@@ -189,7 +364,7 @@ export class CoordinatorEngine extends EventEmitter {
     for (const rt of this.workers.values()) {
       if (rt.record.tenantId !== tenantId) continue;
       if (projectId && rt.record.projectId !== projectId) continue;
-      result.push(structuredClone(rt.record));
+      result.push(toPublicWorkerRecord(rt.record));
     }
     return result;
   }
@@ -221,7 +396,7 @@ export class CoordinatorEngine extends EventEmitter {
   getWorker(tenantId: string, workerId: string): WorkerRecord | undefined {
     const rt = this.workers.get(workerId);
     if (!rt || rt.record.tenantId !== tenantId) return undefined;
-    return structuredClone(rt.record);
+    return toPublicWorkerRecord(rt.record);
   }
 
   getInjectedHandoff(
@@ -279,12 +454,13 @@ export class CoordinatorEngine extends EventEmitter {
       sidecarAuthToken: input.sidecarAuthToken ?? this.sidecarAuthToken,
     };
     this.workers.set(workerId, rt);
+    await this.persistWorker(rt);
 
     await this.bootAndAttachSession(rt, {
       spawnNewMachine: true,
       dispatchInitialObjective: true,
     });
-    return structuredClone(rt.record);
+    return toPublicWorkerRecord(rt.record);
   }
 
   async resumeWorker(input: ResumeWorkerInput): Promise<WorkerRecord> {
@@ -319,7 +495,7 @@ export class CoordinatorEngine extends EventEmitter {
     // Resume on a fresh or restarted machine
     const spawnNew = !rt.record.machineId || Boolean(input.machineSpec);
     await this.bootAndAttachSession(rt, { spawnNewMachine: spawnNew });
-    return structuredClone(rt.record);
+    return toPublicWorkerRecord(rt.record);
   }
 
   async promptWorker(
@@ -344,8 +520,115 @@ export class CoordinatorEngine extends EventEmitter {
     });
 
     rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
-    await this.captureSnapshot(rt, 'post_prompt');
+    await this.captureSnapshot(rt, 'turn_completed');
     return res;
+  }
+
+  async pushWorker(
+    tenantId: string,
+    workerId: string,
+    input: WorkerPushInput = {},
+  ): Promise<WorkerPushResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (!rt.sidecarHttpUrl) {
+      throw new Error(
+        `Worker "${workerId}" does not have an active sidecar HTTP endpoint for git push`,
+      );
+    }
+
+    const target = this.resolveWorkerPushTarget
+      ? await this.resolveWorkerPushTarget(
+          tenantId,
+          rt.record.project_id ?? rt.record.projectId,
+          { alias: input.alias, mountPath: input.mount_path },
+        )
+      : undefined;
+
+    const branch = (input.branch ?? '').trim() || `exorig/${workerId}`;
+    const objectiveSnippet = (rt.record.objective || workerId)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 72);
+    const commitMessage =
+      (input.commit_message ?? '').trim() || `exorig: ${objectiveSnippet}`;
+
+    const sidecarPayload: Record<string, unknown> = {
+      branch,
+      commit_message: commitMessage,
+    };
+    const resolvedAlias = (input.alias ?? target?.alias)?.trim();
+    const resolvedMount = (input.mount_path ?? target?.mountPath)?.trim();
+    if (resolvedAlias) sidecarPayload.alias = resolvedAlias;
+    if (resolvedMount) sidecarPayload.mount_path = resolvedMount;
+    if (target?.authToken) sidecarPayload.auth_token = target.authToken;
+
+    const pushResp = await this.postSidecarJsonResponse<{
+      status?: 'pushed' | 'no_changes';
+      branch?: string;
+      commit_sha?: string;
+      files_changed?: number;
+      remote_url?: string;
+    }>(
+      rt.sidecarHttpUrl,
+      '/workspace/push',
+      rt.sidecarAuthToken,
+      sidecarPayload,
+      target?.authToken ? [target.authToken] : undefined,
+    );
+
+    const status: 'pushed' | 'no_changes' =
+      pushResp.status === 'no_changes' ? 'no_changes' : 'pushed';
+    const pushedBranch = pushResp.branch || branch;
+    const commitSha = pushResp.commit_sha ?? '';
+    const filesChanged = Number(pushResp.files_changed ?? 0);
+    const remoteUrl = pushResp.remote_url;
+
+    if (commitSha) {
+      rt.vcsRevision = commitSha;
+    }
+    rt.completedSteps.push(`push:${pushedBranch} (${status})`);
+    rt.record.updatedAt = new Date().toISOString();
+    await this.persistWorker(rt);
+
+    const result: WorkerPushResult = {
+      status,
+      branch: pushedBranch,
+      commit_sha: commitSha,
+      files_changed: filesChanged,
+      ...(remoteUrl ? { remote_url: remoteUrl } : {}),
+    };
+
+    if (
+      status === 'pushed' &&
+      input.create_pr !== false &&
+      this.createPullRequest
+    ) {
+      const gitUrl = target?.gitUrl ?? remoteUrl;
+      if (gitUrl) {
+        const baseBranch =
+          (input.base_branch ?? '').trim() || target?.baseBranch || 'main';
+        const prTitle =
+          (input.pr_title ?? '').trim() || `[ExoRig] ${objectiveSnippet}`;
+        const prBody =
+          (input.pr_body ?? '').trim() ||
+          `Automated pull request from ExoRig worker \`${workerId}\` (${rt.record.agentProfile}).\n\nObjective: ${rt.record.objective || 'N/A'}\nCommit: \`${commitSha || 'n/a'}\`\nFiles changed: ${filesChanged}`;
+
+        const pr = await this.createPullRequest(tenantId, {
+          gitUrl,
+          head: pushedBranch,
+          base: baseBranch,
+          title: prTitle,
+          body: prBody,
+          draft: true,
+        });
+        if (pr) {
+          result.pr_url = pr.pr_url;
+          result.pr_number = pr.pr_number;
+        }
+      }
+    }
+
+    return result;
   }
 
   async resolveApproval(
@@ -413,7 +696,8 @@ export class CoordinatorEngine extends EventEmitter {
       timestamp: new Date().toISOString(),
     } satisfies ApprovalEvent);
 
-    return structuredClone(rt.record);
+    await this.persistWorker(rt);
+    return toPublicWorkerRecord(rt.record);
   }
 
   async stopWorker(
@@ -423,8 +707,11 @@ export class CoordinatorEngine extends EventEmitter {
   ): Promise<WorkerRecord> {
     const rt = this.requireWorker(tenantId, workerId);
     if (rt.record.state === 'stopped') {
-      return structuredClone(rt.record);
+      return toPublicWorkerRecord(rt.record);
     }
+
+    // Final exact Modal usage accrual before tearing down compute
+    await this.meterWorkerUsage(rt, Date.now(), true);
 
     // Cancel any open permission deferreds cleanly
     for (const [id, deferred] of rt.pendingDeferreds.entries()) {
@@ -456,7 +743,8 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     this.transition(rt, 'stopped', options?.reason ?? 'stopped');
-    return structuredClone(rt.record);
+    await this.persistWorker(rt);
+    return toPublicWorkerRecord(rt.record);
   }
 
   async destroyWorker(tenantId: string, workerId: string): Promise<void> {
@@ -465,6 +753,7 @@ export class CoordinatorEngine extends EventEmitter {
       reason: 'destroy_requested',
     });
     this.workers.delete(workerId);
+    await this.workerStore.deleteWorker(tenantId, workerId);
   }
 
   async getDisplayStreamUrl(
@@ -708,8 +997,13 @@ export class CoordinatorEngine extends EventEmitter {
       }
 
       this.transition(rt, 'running', `session_ready:${resumeMode}`);
+      if ((rt.record.actualProvider ?? rt.record.actual_provider) === 'modal') {
+        rt.lastMeteredAtMs = Date.now();
+      }
+      await this.persistWorker(rt);
 
       // Dispatch initial objective automatically on live sidecar workers when non-empty
+      // and immediately auto-snapshot after the turn completes.
       if (
         opts.dispatchInitialObjective &&
         rt.sidecarHttpUrl &&
@@ -723,6 +1017,7 @@ export class CoordinatorEngine extends EventEmitter {
         rt.completedSteps.push(
           `objective:${rt.record.objective.slice(0, 80)} (${res.stopReason})`,
         );
+        await this.captureSnapshot(rt, 'turn_completed');
       }
     } catch (err) {
       if (rt.client) {
@@ -732,6 +1027,7 @@ export class CoordinatorEngine extends EventEmitter {
       if (rt.record.state !== 'stopped') {
         this.transition(rt, 'stopped', 'boot_failed');
       }
+      await this.persistWorker(rt).catch(() => undefined);
       throw err;
     }
   }
@@ -742,6 +1038,16 @@ export class CoordinatorEngine extends EventEmitter {
     authToken: string | undefined,
     body: unknown,
   ): Promise<void> {
+    await this.postSidecarJsonResponse(sidecarHttpUrl, path, authToken, body);
+  }
+
+  private async postSidecarJsonResponse<T = Record<string, unknown>>(
+    sidecarHttpUrl: string,
+    path: string,
+    authToken: string | undefined,
+    body: unknown,
+    redactSecrets?: string[],
+  ): Promise<T> {
     const res = await this.fetchFn(
       `${sidecarHttpUrl.replace(/\/+$/, '')}${path}`,
       {
@@ -753,8 +1059,25 @@ export class CoordinatorEngine extends EventEmitter {
         body: JSON.stringify(body),
       },
     );
+    const rawText = await res.text().catch(() => '');
     if (!res.ok) {
-      throw new Error(`Sidecar ${path} failed (HTTP ${res.status})`);
+      let safeErr = rawText;
+      const toScrub = [
+        ...(authToken ? [authToken] : []),
+        ...(redactSecrets ?? []),
+      ].filter((s) => s.length > 0);
+      for (const secret of toScrub) {
+        safeErr = safeErr.replaceAll(secret, '[REDACTED]');
+      }
+      throw new Error(
+        `Sidecar ${path} failed (HTTP ${res.status})${safeErr ? `: ${safeErr.slice(0, 300)}` : ''}`,
+      );
+    }
+    if (!rawText.trim()) return {} as T;
+    try {
+      return JSON.parse(rawText) as T;
+    } catch {
+      return {} as T;
     }
   }
 
@@ -810,64 +1133,136 @@ export class CoordinatorEngine extends EventEmitter {
     rt: WorkerRuntime,
     reason: string,
   ): Promise<SnapshotManifest> {
-    const nextSeq = rt.record.latestSnapshotSeq + 1;
-    const now = new Date().toISOString();
-    const uris = buildSnapshotUris(
-      this.snapshotBucket,
-      rt.record.tenantId,
-      rt.record.workerId,
-      nextSeq,
-    );
-
-    const handoff: HandoffDocument = {
-      schemaVersion: '1.0',
-      workerId: rt.record.workerId,
-      tenantId: rt.record.tenantId,
-      sourceAgent: rt.record.agentProfile,
-      objective: rt.record.objective,
-      vcsRevision: rt.vcsRevision,
-      activeLeases: [...rt.activeLeases],
-      completedSteps: [...rt.completedSteps, `snapshot:${reason}`],
-      pendingActions: rt.record.pendingApprovals.map(
-        (a) => `awaiting_approval:${a.toolCall.title}`,
-      ),
-      artifactUrls: [...rt.artifactUrls],
-      updatedAt: now,
-    };
-
-    const manifest: SnapshotManifest = {
-      seq: nextSeq,
-      workerId: rt.record.workerId,
-      tenantId: rt.record.tenantId,
-      agentProfile: rt.record.agentProfile,
-      acpSessionId: rt.record.acpSessionId ?? '',
-      nativeArchiveUri: uris.nativeArchiveUri,
-      handoffUri: uris.handoffUri,
-      handoff,
-      createdAt: now,
-    };
-
-    // Upload native tar.zst via presigned S3 URL when live HTTP sidecar is connected
-    if (rt.sidecarHttpUrl && this.snapshotStore.createUploadUrl) {
-      const uploadUrl = await this.snapshotStore.createUploadUrl(
+    this.snapshottingWorkers.add(rt.record.workerId);
+    try {
+      const nextSeq = rt.record.latestSnapshotSeq + 1;
+      const now = new Date().toISOString();
+      const uris = buildSnapshotUris(
+        this.snapshotBucket,
         rt.record.tenantId,
         rt.record.workerId,
         nextSeq,
       );
-      if (uploadUrl) {
-        await this.postSidecarJson(
-          rt.sidecarHttpUrl,
-          '/snapshot/upload',
-          rt.sidecarAuthToken,
-          { upload_url: uploadUrl },
+
+      const handoff: HandoffDocument = {
+        schemaVersion: '1.0',
+        workerId: rt.record.workerId,
+        tenantId: rt.record.tenantId,
+        sourceAgent: rt.record.agentProfile,
+        objective: rt.record.objective,
+        vcsRevision: rt.vcsRevision,
+        activeLeases: [...rt.activeLeases],
+        completedSteps: [...rt.completedSteps, `snapshot:${reason}`],
+        pendingActions: rt.record.pendingApprovals.map(
+          (a) => `awaiting_approval:${a.toolCall.title}`,
+        ),
+        artifactUrls: [...rt.artifactUrls],
+        updatedAt: now,
+      };
+
+      const manifest: SnapshotManifest = {
+        seq: nextSeq,
+        workerId: rt.record.workerId,
+        tenantId: rt.record.tenantId,
+        agentProfile: rt.record.agentProfile,
+        acpSessionId: rt.record.acpSessionId ?? '',
+        nativeArchiveUri: uris.nativeArchiveUri,
+        handoffUri: uris.handoffUri,
+        handoff,
+        createdAt: now,
+      };
+
+      // Upload native tar.zst via presigned S3 URL when live HTTP sidecar is connected
+      if (rt.sidecarHttpUrl && this.snapshotStore.createUploadUrl) {
+        const uploadUrl = await this.snapshotStore.createUploadUrl(
+          rt.record.tenantId,
+          rt.record.workerId,
+          nextSeq,
         );
+        if (uploadUrl) {
+          await this.postSidecarJson(
+            rt.sidecarHttpUrl,
+            '/snapshot/upload',
+            rt.sidecarAuthToken,
+            { upload_url: uploadUrl },
+          );
+        }
       }
+
+      await this.snapshotStore.saveManifest(manifest);
+      rt.record.latestSnapshotSeq = nextSeq;
+      rt.record.updatedAt = now;
+      await this.persistWorker(rt);
+      return manifest;
+    } finally {
+      this.snapshottingWorkers.delete(rt.record.workerId);
+    }
+  }
+
+  private async meterWorkerUsage(
+    rt: WorkerRuntime,
+    nowMs: number,
+    stopping: boolean,
+  ): Promise<boolean> {
+    if (!this.recordUsageUsd) return false;
+    const provider = rt.record.actualProvider ?? rt.record.actual_provider;
+    if (provider !== 'modal') return false;
+    if (!rt.lastMeteredAtMs) {
+      if (!stopping) rt.lastMeteredAtMs = nowMs;
+      return false;
     }
 
-    await this.snapshotStore.saveManifest(manifest);
-    rt.record.latestSnapshotSeq = nextSeq;
-    rt.record.updatedAt = now;
-    return manifest;
+    const elapsedMs = Math.max(0, nowMs - rt.lastMeteredAtMs);
+    rt.lastMeteredAtMs = stopping ? undefined : nowMs;
+    if (elapsedMs <= 0) return false;
+
+    const hourlyRate = modalHourlyRateUsd(rt.record.machineSpec);
+    const deltaUsd = Number(
+      (hourlyRate * (elapsedMs / 3_600_000)).toFixed(6),
+    );
+    if (deltaUsd <= 0) return false;
+
+    rt.totalCostUsd = Number(((rt.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
+    const updated = await this.recordUsageUsd(rt.record.tenantId, deltaUsd);
+    await this.persistWorker(rt);
+
+    if (
+      !stopping &&
+      updated &&
+      updated.budget_usd_monthly > 0 &&
+      updated.spent_usd_current_month >= updated.budget_usd_monthly &&
+      !this.hardStoppingTenants.has(rt.record.tenantId)
+    ) {
+      this.hardStoppingTenants.add(rt.record.tenantId);
+      try {
+        await this.emergencyStopAll(rt.record.tenantId);
+      } finally {
+        this.hardStoppingTenants.delete(rt.record.tenantId);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private async persistWorker(rt: WorkerRuntime): Promise<void> {
+    const snapshot: PersistedWorkerState = {
+      record: toPublicWorkerRecord(rt.record),
+      cwd: rt.cwd,
+      explicitCwd: rt.explicitCwd,
+      vcsRevision: rt.vcsRevision,
+      activeLeases: [...rt.activeLeases],
+      completedSteps: [...rt.completedSteps],
+      artifactUrls: [...rt.artifactUrls],
+      ...(rt.sidecarHttpUrl ? { sidecarHttpUrl: rt.sidecarHttpUrl } : {}),
+      ...(rt.sidecarAuthToken ? { sidecarAuthToken: rt.sidecarAuthToken } : {}),
+      ...(rt.lastMeteredAtMs
+        ? { lastMeteredAt: new Date(rt.lastMeteredAtMs).toISOString() }
+        : {}),
+      ...(typeof rt.totalCostUsd === 'number'
+        ? { totalCostUsd: rt.totalCostUsd }
+        : {}),
+    };
+    await this.workerStore.putWorker(snapshot);
   }
 
   private transition(
@@ -888,6 +1283,7 @@ export class CoordinatorEngine extends EventEmitter {
         reason,
         timestamp: rt.record.updatedAt,
       } satisfies StateTransitionEvent);
+      void this.persistWorker(rt).catch(() => undefined);
     }
   }
 

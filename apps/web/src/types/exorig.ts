@@ -27,6 +27,8 @@ export interface MachineSpec {
   scratch_nvme: boolean;
   pricing: PricingMode;
   image_id: string;
+  vcpu?: number;
+  memory_gb?: number;
   ttl_idle_minutes: number;
   ttl_max_minutes: number;
 }
@@ -384,7 +386,30 @@ export interface SpawnWorkerInput {
   display: DisplayMode;
   pricing: PricingMode;
   image_id?: string;
+  vcpu?: number;
+  memory_gb?: number;
   scratch_nvme: boolean;
   ttl_idle_minutes: number;
   ttl_max_minutes: number;
+}
+
+export interface PushWorkerInput {
+  alias?: string;
+  mount_path?: string;
+  branch?: string;
+  commit_message?: string;
+  create_pr?: boolean;
+  pr_title?: string;
+  pr_body?: string;
+  base_branch?: string;
+}
+
+export interface PushWorkerResult {
+  status: 'pushed' | 'no_changes' | string;
+  branch?: string;
+  commit_sha?: string;
+  files_changed?: number;
+  pr_url?: string;
+  pr_number?: number;
+  remote_url?: string;
 }

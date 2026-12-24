@@ -172,7 +172,10 @@ func TestWrappedL3EnvelopesAlignment(t *testing.T) {
 
 func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 	var capturedImageID string
+	var capturedVCPU int
+	var capturedMemoryGB int
 	var capturedPrompt string
+	var capturedPushBranch string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -181,12 +184,16 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 				AgentProfile string `json:"agentProfile"`
 				Objective    string `json:"objective"`
 				MachineSpec  struct {
-					ImageID string `json:"imageId"`
-					Compute string `json:"compute"`
+					ImageID  string `json:"imageId"`
+					Compute  string `json:"compute"`
+					VCPU     int    `json:"vcpu"`
+					MemoryGB int    `json:"memoryGb"`
 				} `json:"machineSpec"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			capturedImageID = body.MachineSpec.ImageID
+			capturedVCPU = body.MachineSpec.VCPU
+			capturedMemoryGB = body.MachineSpec.MemoryGB
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"worker": map[string]any{
@@ -195,10 +202,12 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 					"actualProvider": "modal",
 					"state":          "running",
 					"machineSpec": map[string]any{
-						"os":      "linux",
-						"compute": body.MachineSpec.Compute,
-						"display": "headless",
-						"imageId": body.MachineSpec.ImageID,
+						"os":       "linux",
+						"compute":  body.MachineSpec.Compute,
+						"display":  "headless",
+						"imageId":  body.MachineSpec.ImageID,
+						"vcpu":     body.MachineSpec.VCPU,
+						"memoryGb": body.MachineSpec.MemoryGB,
 					},
 				},
 			})
@@ -211,6 +220,18 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 					"stopReason": "end_turn",
 					"output":     "All checks passed.",
 				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-custom-img/push":
+			var body PushWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			capturedPushBranch = body.Branch
+			_ = json.NewEncoder(w).Encode(PushWorkerResult{
+				Status:       "pushed",
+				Branch:       body.Branch,
+				CommitSHA:    "abc1234",
+				FilesChanged: 3,
+				PRURL:        "https://github.com/org/repo/pull/88",
+				PRNumber:     88,
 			})
 		default:
 			http.NotFound(w, r)
@@ -226,19 +247,21 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 		Agent:     "claude-code",
 		Provider:  "modal",
 		OS:        "linux",
-		Compute:   "gpu-l4",
+		Compute:   "cpu-small",
 		Display:   "headless",
 		Pricing:   "spot",
 		ImageID:   imageTag,
+		VCPU:      8,
+		MemoryGB:  16,
 		Objective: "Inspect repository",
 	})
 	if err != nil {
 		t.Fatalf("SpawnWorker failed: %v", err)
 	}
-	if capturedImageID != imageTag {
-		t.Fatalf("expected machineSpec.imageId=%q, got %q", imageTag, capturedImageID)
+	if capturedImageID != imageTag || capturedVCPU != 8 || capturedMemoryGB != 16 {
+		t.Fatalf("expected imageId=%q vcpu=8 memoryGb=16, got %q %d %d", imageTag, capturedImageID, capturedVCPU, capturedMemoryGB)
 	}
-	if worker.WorkerID != "wrk-custom-img" || worker.Spec.ImageID != imageTag {
+	if worker.WorkerID != "wrk-custom-img" || worker.Spec.ImageID != imageTag || worker.Spec.VCPU != 8 || worker.Spec.MemoryGB != 16 {
 		t.Fatalf("unexpected decoded worker: %+v", worker)
 	}
 
@@ -251,5 +274,19 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 	}
 	if res.StopReason != "end_turn" || res.Output != "All checks passed." {
 		t.Fatalf("unexpected prompt result: %+v", res)
+	}
+
+	tr := true
+	pushRes, err := c.PushWorker(context.Background(), "wrk-custom-img", PushWorkerRequest{
+		Branch:        "exorig/feature-fast-cpu",
+		CommitMessage: "Optimize build pipeline",
+		CreatePR:      &tr,
+		BaseBranch:    "main",
+	})
+	if err != nil {
+		t.Fatalf("PushWorker failed: %v", err)
+	}
+	if capturedPushBranch != "exorig/feature-fast-cpu" || pushRes.PRURL != "https://github.com/org/repo/pull/88" || pushRes.CommitSHA != "abc1234" {
+		t.Fatalf("unexpected push result: %+v", pushRes)
 	}
 }

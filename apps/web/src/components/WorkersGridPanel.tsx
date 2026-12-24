@@ -4,6 +4,9 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  ExternalLink,
+  GitPullRequest,
+  Loader2,
   Monitor,
   Play,
   Plus,
@@ -24,6 +27,7 @@ import type {
   MachinePreset,
   MachineProviderKind,
   PricingMode,
+  PushWorkerResult,
   SpawnWorkerInput,
   WorkerRecord,
   WorkerState,
@@ -44,6 +48,7 @@ interface WorkersGridPanelProps {
   onExternalSpawnHandled?: () => void;
   onOpenDesktop: (worker: WorkerRecord) => void;
   onSnapshotAndSwitch: (workerId: string, nextAgent: AgentType) => void;
+  onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
   onSpawnWorker: (input: SpawnWorkerInput) => void;
@@ -151,6 +156,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onExternalSpawnHandled,
   onOpenDesktop,
   onSnapshotAndSwitch,
+  onPushWorker,
   onStopWorker,
   onResumeWorker,
   onSpawnWorker,
@@ -159,6 +165,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [targetAgent, setTargetAgent] = useState<AgentType>('codex');
   const [spawnModalOpen, setSpawnModalOpen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [pushingWorkerId, setPushingWorkerId] = useState<string | null>(null);
+  const [pushResults, setPushResults] = useState<Record<string, PushWorkerResult>>({});
+  const [pushErrors, setPushErrors] = useState<Record<string, string>>({});
 
   const initialPreset = PRESET_CARDS.find((p) => p.id === defaultPreset) ?? PRESET_CARDS[0];
   const [spawnForm, setSpawnForm] = useState<SpawnWorkerInput>({
@@ -173,6 +182,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     display: initialPreset.display,
     pricing: 'spot',
     image_id: '',
+    vcpu: 4,
+    memory_gb: 8,
     scratch_nvme: initialPreset.scratch_nvme,
     ttl_idle_minutes: 20,
     ttl_max_minutes: 240,
@@ -210,6 +221,27 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     if (!switchModalWorker) return;
     onSnapshotAndSwitch(switchModalWorker.worker_id, targetAgent);
     setSwitchModalWorker(null);
+  };
+
+  const handlePushBranch = async (workerId: string) => {
+    if (!onPushWorker) return;
+    setPushingWorkerId(workerId);
+    setPushErrors((prev) => {
+      const next = { ...prev };
+      delete next[workerId];
+      return next;
+    });
+    try {
+      const res = await onPushWorker(workerId);
+      setPushResults((prev) => ({ ...prev, [workerId]: res }));
+    } catch (err: unknown) {
+      setPushErrors((prev) => ({
+        ...prev,
+        [workerId]: err instanceof Error ? err.message : 'Failed to push worker branch',
+      }));
+    } finally {
+      setPushingWorkerId((curr) => (curr === workerId ? null : curr));
+    }
   };
 
   const handleSpawnSubmit = (e: React.FormEvent) => {
@@ -379,6 +411,22 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     Switch Agent
                   </button>
 
+                  {worker.state !== 'stopped' && onPushWorker && (
+                    <button
+                      type="button"
+                      disabled={pushingWorkerId === worker.worker_id}
+                      onClick={() => void handlePushBranch(worker.worker_id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
+                    >
+                      {pushingWorkerId === worker.worker_id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <GitPullRequest className="w-3.5 h-3.5 text-emerald-300" />
+                      )}
+                      {pushingWorkerId === worker.worker_id ? 'Pushing...' : 'Push Branch / PR'}
+                    </button>
+                  )}
+
                   {worker.state === 'stopped' ? (
                     <button
                       type="button"
@@ -400,6 +448,40 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
                 </div>
+
+                {pushErrors[worker.worker_id] && (
+                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                    {pushErrors[worker.worker_id]}
+                  </div>
+                )}
+
+                {pushResults[worker.worker_id] && (
+                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-emerald-200">
+                      {pushResults[worker.worker_id].status === 'no_changes'
+                        ? `No uncommitted changes on ${pushResults[worker.worker_id].branch ?? 'workspace'}`
+                        : `Pushed ${pushResults[worker.worker_id].branch ?? 'branch'}${
+                            pushResults[worker.worker_id].commit_sha
+                              ? ` (${pushResults[worker.worker_id].commit_sha!.slice(0, 7)})`
+                              : ''
+                          }`}
+                    </span>
+                    {pushResults[worker.worker_id].pr_url && (
+                      <a
+                        href={pushResults[worker.worker_id].pr_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 font-medium text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
+                      >
+                        Open PR on GitHub
+                        {pushResults[worker.worker_id].pr_number
+                          ? ` #${pushResults[worker.worker_id].pr_number}`
+                          : ''}
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })
@@ -651,6 +733,38 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       />
                       Fast NVMe Scratch
                     </label>
+
+                    {spawnForm.preset === 'code-cpu' && (
+                      <div className="space-y-1.5 col-span-2 sm:col-span-5">
+                        <span className="text-slate-400 block">CPU Cores (Code CPU)</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {([4, 8, 16] as const).map((cores) => {
+                            const active = (spawnForm.vcpu ?? 4) === cores;
+                            return (
+                              <button
+                                key={cores}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setSpawnForm({
+                                    ...spawnForm,
+                                    vcpu: cores,
+                                    memory_gb: cores * 2,
+                                  })
+                                }
+                                className={`px-3 py-1.5 rounded-lg border font-mono text-xs transition cursor-pointer ${
+                                  active
+                                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                    : 'bg-[#090b10] border-slate-700 text-slate-300 hover:border-slate-500'
+                                }`}
+                              >
+                                {cores} vCPU
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     <label className="space-y-1 col-span-2 sm:col-span-5">
                       <span className="text-slate-400">Environment Image (optional)</span>

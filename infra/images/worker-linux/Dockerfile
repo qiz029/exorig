@@ -14,7 +14,7 @@ ENV CGO_ENABLED=0 \
     GOOS=linux \
     GOARCH=amd64
 
-ARG EXORIG_CLI_VERSION=0.1.1
+ARG EXORIG_CLI_VERSION=0.1.2
 ARG EXORIG_CLI_COMMIT=none
 ARG EXORIG_CLI_BUILT_AT=unknown
 
@@ -77,9 +77,17 @@ RUN apt-get update && \
 COPY --from=go-builder --chmod=0755 /out/exorig-sidecar /usr/local/bin/exorig-sidecar
 COPY --from=go-builder --chmod=0755 /out/exorig /usr/local/bin/exorig
 
-# Create standard workspace and scratch mount points
-RUN mkdir -p /workspace /scratch && chmod 0755 /workspace /scratch
+# Create non-root runtime user exorig (UID/GID 1000) and writable workspace/scratch dirs
+RUN groupadd --gid 1000 exorig && \
+    useradd --uid 1000 --gid 1000 --home-dir /home/exorig --create-home --shell /bin/bash exorig && \
+    mkdir -p /workspace /scratch /home/exorig/.config /home/exorig/.local/share && \
+    chown -R exorig:exorig /workspace /scratch /home/exorig && \
+    chmod 0755 /workspace /scratch
 
+ENV HOME=/home/exorig \
+    USER=exorig
+
+USER exorig
 WORKDIR /workspace
 
 EXPOSE 9443

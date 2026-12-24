@@ -12,9 +12,10 @@ Domain-agnostic `linux/amd64` base worker container image for cloud compute runt
 - **Node.js 22 LTS & Coding Agent CLIs**:
   - `@anthropic-ai/claude-code` (`claude`)
   - `@openai/codex` (`codex`)
-- **Directories**:
-  - `/workspace`: mounted repository workspace root
-  - `/scratch`: ephemeral fast scratch directory
+- **Runtime User & Directories**:
+  - Non-root `USER exorig` (`uid=1000`, `gid=1000`, `HOME=/home/exorig`, shell `/bin/bash`)
+  - `/workspace`: mounted repository workspace root (owned by `exorig:exorig`)
+  - `/scratch`: ephemeral fast scratch directory (owned by `exorig:exorig`)
 
 ## Build Locally (`linux/amd64`)
 
@@ -65,9 +66,17 @@ docker stop worker-smoke
 
 ## Layering Custom Environment Packs
 
-Higher-level workload images can extend this base image via:
+Higher-level workload images can extend this base image by switching to `USER root` for OS package installation and switching back to `USER exorig` before the final runtime layer:
 
 ```dockerfile
 ARG BASE_IMAGE=908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest
 FROM ${BASE_IMAGE}
+
+USER root
+# Install additional packages and toolchains here, then restore ownership if needed
+RUN chown -R exorig:exorig /home/exorig /workspace /scratch
+
+USER exorig
+ENV HOME=/home/exorig
+WORKDIR /workspace
 ```

@@ -513,6 +513,25 @@ export class TenantService {
     return this.store.updateTenant(tenantId, patch, new Date().toISOString());
   }
 
+  /**
+   * Atomically accrues real-time compute usage (e.g., Modal per-second billing)
+   * onto `spent_usd_current_month` in `exorig-tenants` and returns the updated
+   * tenant record so callers can enforce the 100% monthly budget hard-stop.
+   */
+  async recordUsageUsd(
+    tenantId: string,
+    deltaUsd: number,
+  ): Promise<TenantRecord | undefined> {
+    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) {
+      return this.store.getTenant(tenantId);
+    }
+    return this.store.incrementTenantSpentUsd(
+      tenantId,
+      Number(deltaUsd.toFixed(6)),
+      new Date().toISOString(),
+    );
+  }
+
   // --- Multi-Account Credential Pool ---
 
   async listCredentials(

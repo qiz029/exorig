@@ -126,10 +126,12 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 				ActualProvider: req.Provider,
 				State:          "provisioning",
 				Spec: api.MachineSpec{
-					OS:      req.OS,
-					Compute: req.Compute,
-					Display: req.Display,
-					ImageID: req.ImageID,
+					OS:       req.OS,
+					Compute:  req.Compute,
+					Display:  req.Display,
+					ImageID:  req.ImageID,
+					VCPU:     req.VCPU,
+					MemoryGB: req.MemoryGB,
 				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-spawned/prompt":
@@ -140,6 +142,17 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 					"stopReason": "end_turn",
 					"output":     "MCP ran: " + req.Prompt,
 				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-spawned/push":
+			var req api.PushWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(api.PushWorkerResult{
+				Status:       "pushed",
+				Branch:       req.Branch,
+				CommitSHA:    "cafe0123",
+				FilesChanged: 2,
+				PRURL:        "https://github.com/org/repo/pull/55",
+				PRNumber:     55,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workers/wrk-spawned/stop":
 			_ = json.NewEncoder(w).Encode(api.Worker{WorkerID: "wrk-spawned", State: "stopped"})
@@ -288,6 +301,7 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 		"exorig_list_workers",
 		"exorig_spawn_worker",
 		"exorig_prompt_worker",
+		"exorig_push_worker",
 		"exorig_stop_worker",
 		"exorig_list_checkpoints",
 		"exorig_export_checkpoint",
@@ -369,10 +383,11 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 				"project_id": "prj-created", "agent": "claude-code",
 				"preset": "gpu-render", "provider": "modal", "credential_id": "auto",
 				"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest",
+				"vcpu": 8, "memory_gb": 16,
 			},
 		},
 	}, true)
-	if !strings.Contains(spawnResp, "wrk-spawned") || !strings.Contains(spawnResp, "custom-env:latest") {
+	if !strings.Contains(spawnResp, "wrk-spawned") || !strings.Contains(spawnResp, "custom-env:latest") || !strings.Contains(spawnResp, `\"vcpu\": 8`) {
 		t.Fatalf("unexpected spawn_worker response: %s", spawnResp)
 	}
 
@@ -388,6 +403,22 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 	}, true)
 	if !strings.Contains(promptResp, "MCP ran: Run verification suite") {
 		t.Fatalf("unexpected prompt_worker response: %s", promptResp)
+	}
+
+	pushResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 221, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_push_worker",
+			"arguments": map[string]any{
+				"worker_id":      "wrk-spawned",
+				"branch":         "exorig/mcp-deliver",
+				"commit_message": "Deliver feature",
+				"create_pr":      true,
+			},
+		},
+	}, true)
+	if !strings.Contains(pushResp, "exorig/mcp-deliver") || !strings.Contains(pushResp, "https://github.com/org/repo/pull/55") {
+		t.Fatalf("unexpected push_worker response: %s", pushResp)
 	}
 
 	stopResp := send(map[string]any{
