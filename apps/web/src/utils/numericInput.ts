@@ -45,3 +45,13 @@ export function normalizeIntegerDraftOnBlur(draft: string, min: number, max: num
   const clamped = Math.min(max, Math.max(min, parsed));
   return String(clamped);
 }
+
+/**
+ * Formats USD spend cleanly, preserving 4 decimal places for sub-cent live accruals
+ * (e.g. $0.0042) so newly booted cloud machines don't appear as $0.00.
+ */
+export function formatUsd(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '$0.00';
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  return `$${amount.toFixed(2)}`;
+}

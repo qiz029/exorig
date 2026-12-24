@@ -28,6 +28,8 @@ type Options struct {
 	Now           func() time.Time
 	Getenv        func(string) string
 	HomeDir       func() (string, error)
+	PollInterval  time.Duration
+	WaitTimeout   time.Duration
 }
 
 // Server serves Model Context Protocol (MCP) JSON-RPC 2.0 over newline-delimited stdio.
@@ -340,6 +342,7 @@ func (s *Server) listTools() []toolDefinition {
 					"vcpu":          map[string]any{"type": "integer", "description": "Optional CPU core count (e.g. 4, 8, or 16)"},
 					"memory_gb":     map[string]any{"type": "integer", "description": "Optional RAM allocation in GiB (1..64)"},
 					"objective":     map[string]any{"type": "string", "description": "Optional initial task prompt for the worker"},
+					"wait":          map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
 			},
 		},
@@ -668,13 +671,14 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if display == "" {
 			display = "headless"
 		}
-		return client.SpawnWorker(ctx, api.SpawnWorkerRequest{
+		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
 			ProjectID:      strArg(args, "project_id", ""),
 			Name:           strArg(args, "name", ""),
 			Agent:          strArg(args, "agent", "claude-code"),
 			CredentialID:   strArg(args, "credential_id", "auto"),
 			Provider:       strArg(args, "provider", "auto"),
 			Objective:      strArg(args, "objective", ""),
+			Async:          true,
 			OS:             osName,
 			Compute:        compute,
 			Display:        display,
@@ -686,6 +690,45 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			TTLIdleMinutes: 20,
 			TTLMaxMinutes:  240,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if boolArg(args, "wait", true) && worker.State == "booting" {
+			pollInterval := s.opts.PollInterval
+			if pollInterval <= 0 {
+				pollInterval = 3 * time.Second
+			}
+			waitTimeout := s.opts.WaitTimeout
+			if waitTimeout <= 0 {
+				waitTimeout = 180 * time.Second
+			}
+			deadline := time.Now().Add(waitTimeout)
+			for worker.State == "booting" {
+				if time.Now().After(deadline) {
+					return map[string]any{
+						"worker": worker,
+						"note":   "Worker is still booting; do NOT re-spawn. Poll exorig_list_workers.",
+					}, nil
+				}
+				select {
+				case <-ctx.Done():
+					return map[string]any{
+						"worker": worker,
+						"note":   "Worker is still booting; do NOT re-spawn. Poll exorig_list_workers.",
+					}, nil
+				case <-time.After(pollInterval):
+				}
+				polled, perr := client.GetWorker(ctx, worker.WorkerID)
+				if perr != nil {
+					continue
+				}
+				worker = polled
+				if worker.ErrorMessage != "" {
+					return nil, fmt.Errorf("worker %s failed to boot: %s", worker.WorkerID, worker.ErrorMessage)
+				}
+			}
+		}
+		return worker, nil
 
 	case "exorig_prompt_worker":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))

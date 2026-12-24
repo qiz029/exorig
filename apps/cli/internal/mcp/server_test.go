@@ -469,3 +469,83 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 		t.Fatalf("expected 3 credential uploads, got %d", len(uploadedPayloads))
 	}
 }
+
+func TestMCPSpawnWorkerAsyncPollAndNonErrorTimeoutNote(t *testing.T) {
+	polls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":  "wrk-slow-boot",
+					"state":     "booting",
+					"bootPhase": "provisioning_machine",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-slow-boot":
+			polls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":  "wrk-slow-boot",
+					"state":     "booting",
+					"bootPhase": "bootstrapping_workspace",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken:  "jwt-mcp",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+		TenantID:     "tenant-alpha",
+		APIBaseURL:   srv.URL,
+		AuthProvider: config.AuthProviderWorkOS,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+		PollInterval:  5 * time.Millisecond,
+		WaitTimeout:   15 * time.Millisecond,
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	req, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_spawn_worker",
+			"arguments": map[string]any{"agent": "claude-code", "preset": "code-cpu", "wait": true},
+		},
+	})
+	_, _ = inW.Write(append(req, '\n'))
+	_ = inW.Close()
+
+	sc := bufio.NewScanner(outR)
+	if !sc.Scan() {
+		t.Fatal("expected MCP response")
+	}
+	resp := sc.Text()
+	if strings.Contains(resp, `"isError":true`) {
+		t.Fatalf("expected non-error response when worker is still booting, got: %s", resp)
+	}
+	if !strings.Contains(resp, "do NOT re-spawn") || !strings.Contains(resp, "wrk-slow-boot") {
+		t.Fatalf("expected anti-retry note and worker_id, got: %s", resp)
+	}
+	if polls < 1 {
+		t.Fatalf("expected >=1 poll call, got %d", polls)
+	}
+}

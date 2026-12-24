@@ -98,6 +98,7 @@ const PRESET_CARDS: Array<{
 
 const STATE_STYLES: Record<WorkerState, { label: string; badge: string; dot: string }> = {
   idle: { label: 'Idle', badge: 'bg-slate-800 text-slate-300 border-slate-700', dot: 'bg-slate-400' },
+  booting: { label: 'Booting', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
   provisioning: { label: 'Starting', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
   restoring: { label: 'Restoring', badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35', dot: 'bg-indigo-400 animate-pulse' },
   running: { label: 'Running', badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400 animate-pulse' },
@@ -197,7 +198,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     }
   }, [externalOpenSpawn, onExternalSpawnHandled]);
 
-  const activeCount = workers.filter((w) => w.state === 'running' || w.state === 'snapshotting').length;
+  const activeCount = workers.filter(
+    (w) => w.state === 'running' || w.state === 'snapshotting' || w.state === 'booting' || w.state === 'provisioning',
+  ).length;
 
   const selectPreset = (presetId: MachinePreset) => {
     const p = PRESET_CARDS.find((c) => c.id === presetId) ?? PRESET_CARDS[0];
@@ -387,6 +390,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 <div className="rounded-lg bg-[#0e121b] border border-slate-800/80 px-3 py-2 text-xs text-slate-300">
                   {worker.current_task}
                 </div>
+
+                {worker.error_message && (
+                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                    {worker.error_message}
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
                   {worker.spec.display === 'virtual-gui' && (

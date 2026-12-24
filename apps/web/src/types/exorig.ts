@@ -10,6 +10,7 @@ export type ActualMachineProvider = 'aws-ec2' | 'modal' | 'mock';
 
 export type WorkerState =
   | 'idle'
+  | 'booting'
   | 'provisioning'
   | 'restoring'
   | 'running'
@@ -90,6 +91,8 @@ export interface WorkerRecord {
   actual_provider?: ActualMachineProvider;
   routing_reason?: string;
   state: WorkerState;
+  boot_phase?: string;
+  error_message?: string;
   machine_id?: string;
   instance_type: string;
   hourly_rate_usd: number;

@@ -114,8 +114,7 @@ export class ExoRigApiClient {
       budget_usd_monthly: Number(t.budget_usd_monthly ?? 150),
       max_concurrent_machines: Number(t.max_concurrent_machines ?? 4),
       spent_usd: Number(t.spent_usd ?? t.spent_usd_current_month ?? 0),
-      running_machines:
-        t.running_machines !== undefined ? Number(t.running_machines) : 0,
+      running_machines: Number(t.running_machines ?? t.active_workers ?? 0),
       role: t.role ? String(t.role) : undefined,
       created_at: t.created_at ? String(t.created_at) : undefined,
     };
@@ -366,7 +365,7 @@ export class ExoRigApiClient {
       budget_usd_monthly: limit,
       spent_usd: spent,
       projected_usd: Number(b.projected_usd ?? spent),
-      running_machines: Number(b.running_machines ?? 0),
+      running_machines: Number(b.running_machines ?? b.active_workers ?? 0),
       max_concurrent_machines: Number(b.max_concurrent_machines ?? 4),
       warning_threshold_pct: Number(b.warning_threshold_pct ?? 80),
       hard_stop_threshold_pct: Number(b.hard_stop_threshold_pct ?? 100),
@@ -415,10 +414,20 @@ export class ExoRigApiClient {
           ? String(raw.routingReason)
           : undefined,
       state,
+      boot_phase: raw.boot_phase
+        ? String(raw.boot_phase)
+        : raw.bootPhase
+          ? String(raw.bootPhase)
+          : undefined,
+      error_message: raw.error_message
+        ? String(raw.error_message)
+        : raw.errorMessage
+          ? String(raw.errorMessage)
+          : undefined,
       machine_id: raw.machineId ? String(raw.machineId) : raw.machine_id ? String(raw.machine_id) : undefined,
       instance_type: String(raw.instance_type ?? (compute.startsWith('gpu') ? 'g6.2xlarge' : 'c7i.xlarge')),
       hourly_rate_usd:
-        state === 'running' || state === 'snapshotting'
+        state === 'running' || state === 'snapshotting' || state === 'booting'
           ? Number(raw.hourly_rate_usd ?? rateMap[compute] ?? 0.18)
           : 0,
       spec: {
@@ -439,7 +448,10 @@ export class ExoRigApiClient {
       session_id: String(raw.sessionId ?? raw.session_id ?? raw.acp_session_id ?? ''),
       load_session_supported: Boolean(raw.load_session_supported ?? true),
       snapshot_seq: Number(raw.snapshotSeq ?? raw.snapshot_seq ?? 0),
-      current_task: String(raw.objective ?? raw.current_task ?? 'Ready for instructions'),
+      current_task:
+        state === 'booting'
+          ? `Booting (${String(raw.boot_phase ?? raw.bootPhase ?? 'provisioning_machine').replace(/_/g, ' ')})...`
+          : String(raw.objective ?? raw.current_task ?? 'Ready for instructions'),
       uptime_minutes: Number(raw.uptime_minutes ?? 0),
       gpu_paused: state === 'awaiting_approval' || state === 'stopped',
       desktop_available: display === 'virtual-gui' && state === 'running',
@@ -458,9 +470,13 @@ export class ExoRigApiClient {
 
   async spawnWorker(input: SpawnWorkerInput): Promise<WorkerRecord> {
     const customImage = input.image_id?.trim();
+    const idempotentId = `wrk-${Math.random().toString(36).slice(2, 10)}`;
     const raw = await this.request<Record<string, unknown>>('/api/v1/workers', {
       method: 'POST',
       body: JSON.stringify({
+        worker_id: idempotentId,
+        workerId: idempotentId,
+        async: true,
         project_id: input.project_id,
         name: input.name,
         agentProfile: input.agent,

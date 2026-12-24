@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,8 +47,29 @@ func NewClient(baseURL, accessToken, tenantID string) *Client {
 		BaseURL:     strings.TrimRight(baseURL, "/"),
 		AccessToken: accessToken,
 		TenantID:    tenantID,
-		HTTPClient:  &http.Client{Timeout: 30 * time.Second},
+		HTTPClient:  &http.Client{Timeout: 120 * time.Second},
 	}
+}
+
+func (c *Client) httpClientWithMinTimeout(minTimeout time.Duration) *http.Client {
+	base := c.HTTPClient
+	if base == nil {
+		return &http.Client{Timeout: minTimeout}
+	}
+	if base.Timeout == 0 || base.Timeout >= minTimeout {
+		return base
+	}
+	cloned := *base
+	cloned.Timeout = minTimeout
+	return &cloned
+}
+
+func generateIdempotentWorkerID() string {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return "wrk-" + hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("wrk-%d", time.Now().UnixNano()%1_000_000_000)
 }
 
 type BudgetSummary struct {
@@ -83,11 +106,13 @@ type Worker struct {
 	ActualProvider  string      `json:"actual_provider,omitempty"`
 	RoutingReason   string      `json:"routing_reason,omitempty"`
 	State           string      `json:"state"`
-	MachineID    string      `json:"machine_id,omitempty"`
-	InstanceType string      `json:"instance_type,omitempty"`
-	Spec         MachineSpec `json:"spec"`
-	SnapshotSeq  int         `json:"snapshot_seq"`
-	GPUPaused    bool        `json:"gpu_paused"`
+	BootPhase       string      `json:"boot_phase,omitempty"`
+	ErrorMessage    string      `json:"error_message,omitempty"`
+	MachineID       string      `json:"machine_id,omitempty"`
+	InstanceType    string      `json:"instance_type,omitempty"`
+	Spec            MachineSpec `json:"spec"`
+	SnapshotSeq     int         `json:"snapshot_seq"`
+	GPUPaused       bool        `json:"gpu_paused"`
 }
 
 type StatusResponse struct {
@@ -97,12 +122,14 @@ type StatusResponse struct {
 }
 
 type SpawnWorkerRequest struct {
+	WorkerID       string `json:"worker_id,omitempty"`
 	ProjectID      string `json:"project_id,omitempty"`
 	Name           string `json:"name,omitempty"`
 	Agent          string `json:"agent"`
 	CredentialID   string `json:"credential_id,omitempty"`
 	Provider       string `json:"provider,omitempty"`
 	Objective      string `json:"objective,omitempty"`
+	Async          bool   `json:"async,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`
@@ -191,8 +218,10 @@ type TenantProfile struct {
 	BudgetUSDMonthly      float64 `json:"budget_usd_monthly"`
 	SpentUSD              float64 `json:"spent_usd"`
 	SpentUSDCurrentMonth  float64 `json:"spent_usd_current_month,omitempty"`
+	PendingAccruedUSD     float64 `json:"pending_accrued_usd,omitempty"`
 	MaxConcurrentMachines int     `json:"max_concurrent_machines"`
 	RunningMachines       int     `json:"running_machines"`
+	ActiveWorkers         int     `json:"active_workers,omitempty"`
 	Role                  string  `json:"role,omitempty"`
 	HardStopTriggered     bool    `json:"hard_stop_triggered"`
 	CreatedAt             string  `json:"created_at,omitempty"`
@@ -201,6 +230,9 @@ type TenantProfile struct {
 func (p *TenantProfile) normalize() {
 	if p.SpentUSD == 0 && p.SpentUSDCurrentMonth > 0 {
 		p.SpentUSD = p.SpentUSDCurrentMonth
+	}
+	if p.RunningMachines == 0 && p.ActiveWorkers > 0 {
+		p.RunningMachines = p.ActiveWorkers
 	}
 }
 
@@ -376,6 +408,10 @@ type SetGitHubPATResponse struct {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	return c.doJSONWithClient(ctx, c.HTTPClient, method, path, body, out)
+}
+
+func (c *Client) doJSONWithClient(ctx context.Context, httpClient *http.Client, method, path string, body any, out any) error {
 	if c.BaseURL == "" {
 		return fmt.Errorf("API base URL is empty; pass --api-url or set EXORIG_API_URL")
 	}
@@ -404,7 +440,6 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 		req.Header.Set("X-Tenant-Id", c.TenantID)
 	}
 
-	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
@@ -463,6 +498,8 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		CredentialLabel string `json:"credentialLabel"`
 		ActualProvider  string `json:"actualProvider"`
 		RoutingReason   string `json:"routingReason"`
+		BootPhase       string `json:"bootPhase"`
+		ErrorMessage    string `json:"errorMessage"`
 		MachineID       string `json:"machineId"`
 		InstanceType    string `json:"instanceType"`
 		SnapshotSeq     int    `json:"snapshotSeq"`
@@ -507,6 +544,12 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.RoutingReason == "" && camel.RoutingReason != "" {
 			w.RoutingReason = camel.RoutingReason
+		}
+		if w.BootPhase == "" && camel.BootPhase != "" {
+			w.BootPhase = camel.BootPhase
+		}
+		if w.ErrorMessage == "" && camel.ErrorMessage != "" {
+			w.ErrorMessage = camel.ErrorMessage
 		}
 		if w.MachineID == "" && camel.MachineID != "" {
 			w.MachineID = camel.MachineID
@@ -593,7 +636,15 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 		machineSpec["memory_gb"] = req.MemoryGB
 	}
 
+	workerID := strings.TrimSpace(req.WorkerID)
+	if workerID == "" {
+		workerID = generateIdempotentWorkerID()
+	}
+
 	payload := map[string]any{
+		"worker_id":        workerID,
+		"workerId":         workerID,
+		"async":            true,
 		"agent":            req.Agent,
 		"agentProfile":     req.Agent,
 		"os":               req.OS,
@@ -641,14 +692,29 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	return decodeWorkerObject(raw)
 }
 
+func (c *Client) GetWorker(ctx context.Context, workerID string) (*Worker, error) {
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s", url.PathEscape(workerID))
+	err := c.doJSON(ctx, http.MethodGet, apiPath, nil, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s", url.PathEscape(workerID))
+		err = c.doJSON(ctx, http.MethodGet, legacyPath, nil, &raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeWorkerObject(raw)
+}
+
 func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*PromptWorkerResult, error) {
 	req := PromptWorkerRequest{Prompt: prompt}
 	var raw json.RawMessage
+	longClient := c.httpClientWithMinTimeout(5 * time.Minute)
 	apiPath := fmt.Sprintf("/api/v1/workers/%s/prompt", url.PathEscape(workerID))
-	err := c.doJSON(ctx, http.MethodPost, apiPath, req, &raw)
+	err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, req, &raw)
 	if isHTTPStatus(err, http.StatusNotFound) {
 		legacyPath := fmt.Sprintf("/v1/workers/%s/prompt", url.PathEscape(workerID))
-		err = c.doJSON(ctx, http.MethodPost, legacyPath, req, &raw)
+		err = c.doJSONWithClient(ctx, longClient, http.MethodPost, legacyPath, req, &raw)
 	}
 	if err != nil {
 		return nil, err
@@ -689,11 +755,12 @@ func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*Pr
 
 func (c *Client) PushWorker(ctx context.Context, workerID string, req PushWorkerRequest) (*PushWorkerResult, error) {
 	var raw json.RawMessage
+	longClient := c.httpClientWithMinTimeout(5 * time.Minute)
 	apiPath := fmt.Sprintf("/api/v1/workers/%s/push", url.PathEscape(workerID))
-	err := c.doJSON(ctx, http.MethodPost, apiPath, req, &raw)
+	err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, req, &raw)
 	if isHTTPStatus(err, http.StatusNotFound) {
 		legacyPath := fmt.Sprintf("/v1/workers/%s/push", url.PathEscape(workerID))
-		err = c.doJSON(ctx, http.MethodPost, legacyPath, req, &raw)
+		err = c.doJSONWithClient(ctx, longClient, http.MethodPost, legacyPath, req, &raw)
 	}
 	if err != nil {
 		return nil, err

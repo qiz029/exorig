@@ -34,6 +34,7 @@ import { NewProjectModal } from './components/NewProjectModal';
 import { ReposPanel } from './components/ReposPanel';
 import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
+import { formatUsd } from './utils/numericInput';
 import type {
   ActivityEvent,
   AddRepoInput,
@@ -208,6 +209,28 @@ export const ConsoleShell: React.FC = () => {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const hasBootingWorkers = useMemo(
+    () => workers.some((w) => w.state === 'booting' || w.state === 'provisioning' || w.state === 'snapshotting'),
+    [workers],
+  );
+
+  // Auto-refresh live workers & spend while any machine is booting asynchronously
+  useEffect(() => {
+    if (!apiClient || session?.needs_onboarding || !hasBootingWorkers) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void Promise.allSettled([apiClient.listWorkers(), apiClient.getBudgetUsage()]).then(([wRes, bRes]) => {
+        if (cancelled) return;
+        if (wRes.status === 'fulfilled') setWorkers(wRes.value);
+        if (bRes.status === 'fulfilled') setBudget(bRes.value);
+      });
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [apiClient, hasBootingWorkers, session?.needs_onboarding]);
+
   const activeProject = useMemo(
     () => projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null,
     [activeProjectId, projects],
@@ -286,7 +309,9 @@ export const ConsoleShell: React.FC = () => {
     return <InviteRedeemView onOpenDocs={() => navigate('/docs')} />;
   }
 
-  const runningWorkers = workers.filter((w) => w.state === 'running' || w.state === 'snapshotting');
+  const runningWorkers = workers.filter(
+    (w) => w.state === 'running' || w.state === 'snapshotting' || w.state === 'booting' || w.state === 'provisioning',
+  );
   const liveBurnRateUsdPerHour = runningWorkers.reduce((sum, w) => sum + (w.gpu_paused ? 0 : w.hourly_rate_usd), 0);
 
   const isAdmin = Boolean(
@@ -1139,7 +1164,7 @@ export const ConsoleShell: React.FC = () => {
               className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition cursor-pointer"
             >
               <DollarSign className="w-3 h-3 text-cyan-400" />
-              ${budget.spent_usd.toFixed(2)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
+              {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
             </button>
           </div>
 

@@ -87,12 +87,19 @@ export type AgentProfileId = 'claude-code' | 'codex' | 'antigravity';
 
 export type WorkerState =
   | 'idle'
+  | 'booting'
   | 'provisioning'
   | 'restoring'
   | 'running'
   | 'awaiting_approval'
   | 'snapshotting'
   | 'stopped';
+
+export type WorkerBootPhase =
+  | 'provisioning_machine'
+  | 'bootstrapping_workspace'
+  | 'connecting_agent'
+  | 'ready';
 
 export interface HandoffDocument {
   schemaVersion: '1.0';
@@ -158,6 +165,10 @@ export interface WorkerRecord {
   routingReason?: string;
   routing_reason?: string;
   state: WorkerState;
+  bootPhase?: WorkerBootPhase;
+  boot_phase?: WorkerBootPhase;
+  errorMessage?: string;
+  error_message?: string;
   acpSessionId?: string;
   resumeMode?: ResumeMode;
   latestSnapshotSeq: number;

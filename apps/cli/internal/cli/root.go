@@ -412,8 +412,8 @@ func runStatus(ctx context.Context, args []string, deps Dependencies) error {
 	}
 
 	fmt.Fprintf(deps.Out, "Tenant:   %s (%s)\n", fallbackStr(status.TenantID, sess.TenantID), fallbackStr(sess.Email, sess.Subject))
-	fmt.Fprintf(deps.Out, "Budget:   $%.2f / $%.2f (%.1f%%) [%s]\n",
-		status.Budget.SpentUSD, status.Budget.BudgetUSDMonthly, pct, stateLabel)
+	fmt.Fprintf(deps.Out, "Budget:   %s / %s (%.1f%%) [%s]\n",
+		formatUSD(status.Budget.SpentUSD), formatUSD(status.Budget.BudgetUSDMonthly), pct, stateLabel)
 	fmt.Fprintf(deps.Out, "Machines: %d / %d running\n\n", status.Budget.RunningMachines, status.Budget.MaxConcurrentMachines)
 
 	return renderWorkersTable(deps.Out, status.Workers)
@@ -501,16 +501,20 @@ func runTenantStatus(ctx context.Context, args []string, deps Dependencies) erro
 		return writeJSON(deps.Out, profile)
 	}
 
+	spent := profile.SpentUSD
+	if spent == 0 && profile.SpentUSDCurrentMonth > 0 {
+		spent = profile.SpentUSDCurrentMonth
+	}
 	pct := 0.0
 	if profile.BudgetUSDMonthly > 0 {
-		pct = (profile.SpentUSD / profile.BudgetUSDMonthly) * 100
+		pct = (spent / profile.BudgetUSDMonthly) * 100
 	}
 	fmt.Fprintf(deps.Out, "Tenant ID:        %s\n", profile.TenantID)
 	if profile.Name != "" {
 		fmt.Fprintf(deps.Out, "Name:             %s\n", profile.Name)
 	}
 	fmt.Fprintf(deps.Out, "Role:             %s\n", fallbackStr(profile.Role, "operator"))
-	fmt.Fprintf(deps.Out, "Monthly Budget:   $%.2f / $%.2f (%.1f%%)\n", profile.SpentUSD, profile.BudgetUSDMonthly, pct)
+	fmt.Fprintf(deps.Out, "Monthly Budget:   %s / %s (%.1f%%)\n", formatUSD(spent), formatUSD(profile.BudgetUSDMonthly), pct)
 	fmt.Fprintf(deps.Out, "Concurrent Cap:   %d / %d workers\n", profile.RunningMachines, profile.MaxConcurrentMachines)
 	fmt.Fprintf(deps.Out, "Hard-Stop Active: %v\n", profile.HardStopTriggered)
 	return nil
@@ -780,6 +784,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	scratchNVMe := fs.Bool("scratch-nvme", false, "Attach local NVMe scratch disk")
 	ttlIdle := fs.Int("ttl-idle", 20, "Idle timeout in minutes")
 	ttlMax := fs.Int("ttl-max", 240, "Max lifetime in minutes")
+	noWait := fs.Bool("no-wait", false, "Return immediately while worker boots asynchronously")
+	waitTimeout := fs.Duration("wait-timeout", 5*time.Minute, "Maximum time to wait for an async booting worker to reach running state")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 
 	if err := fs.Parse(args); err != nil {
@@ -881,6 +887,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		CredentialID:   strings.TrimSpace(*credentialID),
 		Provider:       *provider,
 		Objective:      strings.TrimSpace(*objective),
+		Async:          true,
 		OS:             resolvedOS,
 		Compute:        resolvedCompute,
 		Display:        resolvedDisplay,
@@ -894,6 +901,39 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	})
 	if err != nil {
 		return err
+	}
+
+	if !*noWait && worker.State == "booting" {
+		fmt.Fprintf(deps.ErrOut, "Worker %s booting (waiting up to %s; safe to Ctrl-C without stopping)...\n",
+			worker.WorkerID, waitTimeout.String())
+		pollInterval := deps.PollInterval
+		if pollInterval <= 0 {
+			pollInterval = 3 * time.Second
+		}
+		deadline := time.Now().Add(*waitTimeout)
+		for worker.State == "booting" {
+			if time.Now().After(deadline) {
+				fmt.Fprintf(deps.ErrOut, "Worker %s is still booting (phase=%s). Do NOT re-run spawn; check status with: exorig worker list\n",
+					worker.WorkerID, fallbackStr(worker.BootPhase, "provisioning_machine"))
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(pollInterval):
+			}
+			polled, perr := client.GetWorker(ctx, worker.WorkerID)
+			if perr != nil {
+				continue
+			}
+			worker = polled
+			if worker.ErrorMessage != "" {
+				return fmt.Errorf("worker %s failed to boot: %s", worker.WorkerID, worker.ErrorMessage)
+			}
+			if worker.State == "stopped" || worker.State == "failed" {
+				return fmt.Errorf("worker %s stopped while booting (phase=%s)", worker.WorkerID, fallbackStr(worker.BootPhase, "unknown"))
+			}
+		}
 	}
 
 	if *asJSON {
@@ -1956,4 +1996,11 @@ func fallbackStr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func formatUSD(amount float64) string {
+	if amount > 0 && amount < 0.01 {
+		return fmt.Sprintf("$%.4f", amount)
+	}
+	return fmt.Sprintf("$%.2f", amount)
 }

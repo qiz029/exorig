@@ -878,3 +878,133 @@ func TestCLIGitCommandsNoPlaintextLeak(t *testing.T) {
 		t.Fatalf("expected masked last4 ••••9900, got %q", out)
 	}
 }
+
+func TestCLIAsyncWorkerSpawnPollingAndSubCentTenantStatus(t *testing.T) {
+	pollCalls := 0
+	var seenAsync bool
+	var seenWorkerID string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenAsync, _ = body["async"].(bool)
+			seenWorkerID, _ = body["worker_id"].(string)
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":     seenWorkerID,
+					"agentProfile": "claude-code",
+					"state":        "booting",
+					"bootPhase":    "provisioning_machine",
+				},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/workers/"):
+			pollCalls++
+			state := "booting"
+			phase := "bootstrapping_workspace"
+			if pollCalls >= 2 {
+				state = "running"
+				phase = "ready"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":       seenWorkerID,
+					"agentProfile":   "claude-code",
+					"actualProvider": "modal",
+					"state":          state,
+					"bootPhase":      phase,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": map[string]any{
+					"tenant_id":               "tenant-live",
+					"name":                    "Live Workspace",
+					"budget_usd_monthly":      150,
+					"spent_usd":               0.0042,
+					"spent_usd_current_month": 0.0042,
+					"running_machines":        2,
+					"max_concurrent_machines": 4,
+					"role":                    "admin",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "jwt-async-test",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+		TenantID:    "tenant-live",
+		Subject:     "usr_1",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	err := Execute(context.Background(), []string{
+		"--json", "worker", "spawn", "--agent", "claude-code", "--preset", "code-cpu", "--provider", "modal",
+	}, Dependencies{
+		Out:          &out,
+		ErrOut:       &errOut,
+		SessionPath:  sessPath,
+		HTTPClient:   srv.Client(),
+		PollInterval: 5 * time.Millisecond,
+		Getenv: func(k string) string {
+			if k == "EXORIG_NO_UPDATE_CHECK" {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("async worker spawn failed: %v\nstdout=%s\nstderr=%s", err, out.String(), errOut.String())
+	}
+	if !seenAsync || seenWorkerID == "" {
+		t.Fatalf("expected async=true and idempotent worker_id, got async=%v id=%q", seenAsync, seenWorkerID)
+	}
+	if pollCalls < 2 {
+		t.Fatalf("expected >=2 poll calls until running, got %d", pollCalls)
+	}
+	// Progress hint MUST go to stderr ONLY so stdout remains valid JSON!
+	if !strings.Contains(errOut.String(), "booting") {
+		t.Fatalf("expected booting progress hint on stderr, got %q", errOut.String())
+	}
+	var parsed api.Worker
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("expected pure JSON on stdout, got error %v: %q", err, out.String())
+	}
+	if parsed.State != "running" || parsed.WorkerID != seenWorkerID {
+		t.Fatalf("expected final running worker %q, got %+v", seenWorkerID, parsed)
+	}
+
+	// Verify `exorig tenant status` shows non-zero running_machines and sub-cent $0.0042 spend!
+	out.Reset()
+	errOut.Reset()
+	err = Execute(context.Background(), []string{"tenant", "status"}, Dependencies{
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: sessPath,
+		HTTPClient:  srv.Client(),
+		Getenv: func(k string) string {
+			if k == "EXORIG_NO_UPDATE_CHECK" {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("tenant status failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "$0.0042 / $150.00") || !strings.Contains(out.String(), "2 / 4 workers") {
+		t.Fatalf("expected sub-cent $0.0042 and 2 / 4 workers, got:\n%s", out.String())
+	}
+}

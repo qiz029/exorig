@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, Cpu, DollarSign, ShieldAlert, TrendingUp, Zap } from 'lucide-react';
 import type { WorkspaceBudgetUsage } from '../types/exorig';
+import { formatUsd } from '../utils/numericInput';
 
 interface BudgetMeterPanelProps {
   budget: WorkspaceBudgetUsage;
@@ -104,7 +105,7 @@ export const BudgetMeterPanel: React.FC<BudgetMeterPanelProps> = ({
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-mono font-bold text-white">${budget.spent_usd.toFixed(2)}</span>
+            <span className="text-2xl font-mono font-bold text-white">{formatUsd(budget.spent_usd)}</span>
             <span className="text-xs font-mono text-slate-400">
               / ${budget.budget_usd_monthly.toFixed(2)} monthly cap ({rawPct.toFixed(1)}%)
             </span>
@@ -112,7 +113,7 @@ export const BudgetMeterPanel: React.FC<BudgetMeterPanelProps> = ({
           <div className="flex items-center gap-4 text-xs font-mono text-slate-400">
             <span className="inline-flex items-center gap-1">
               <TrendingUp className="w-3.5 h-3.5 text-slate-500" />
-              Projected: <strong className="text-slate-200">${budget.projected_usd.toFixed(2)}</strong>
+              Projected: <strong className="text-slate-200">{formatUsd(budget.projected_usd)}</strong>
             </span>
             <span className="inline-flex items-center gap-1">
               <Cpu className="w-3.5 h-3.5 text-slate-500" />

@@ -1,18 +1,20 @@
 import type { WorkerState } from '../types.js';
 
 const ALLOWED_TRANSITIONS: Record<WorkerState, ReadonlySet<WorkerState>> = {
-  idle: new Set<WorkerState>(['provisioning', 'stopped']),
+  idle: new Set<WorkerState>(['booting', 'provisioning', 'stopped']),
+  booting: new Set<WorkerState>(['provisioning', 'restoring', 'running', 'stopped']),
   provisioning: new Set<WorkerState>(['restoring', 'stopped']),
   restoring: new Set<WorkerState>(['running', 'stopped']),
   running: new Set<WorkerState>(['awaiting_approval', 'snapshotting', 'stopped']),
   awaiting_approval: new Set<WorkerState>([
     'running',
+    'booting',
     'provisioning',
     'snapshotting',
     'stopped',
   ]),
   snapshotting: new Set<WorkerState>(['stopped', 'awaiting_approval']),
-  stopped: new Set<WorkerState>(['provisioning', 'idle']),
+  stopped: new Set<WorkerState>(['booting', 'provisioning', 'idle']),
 };
 
 export class InvalidStateTransitionError extends Error {

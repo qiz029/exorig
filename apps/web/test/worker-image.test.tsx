@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { ExoRigApiClient } from '../src/api/client';
 import { WorkersGridPanel } from '../src/components/WorkersGridPanel';
+import { formatUsd } from '../src/utils/numericInput';
 import type { PushWorkerResult, SpawnWorkerInput, WorkerRecord } from '../src/types/exorig';
 
 function mountComponent<P>(Component: React.FC<P>, initialProps: P) {
@@ -295,14 +296,21 @@ describe('Custom Environment Image support in + New Agent modal and API client',
       ttl_max_minutes: 240,
     };
 
-    // 1. Without custom image -> omits imageId / image_id and includes camelCase TTL/scratch fields
+    // 1. Without custom image -> omits imageId / image_id and includes async=true + idempotent worker_id + camelCase TTL/scratch fields
     await client.spawnWorker(baseInput);
+    expect(bodies[0].async).toBe(true);
+    expect(String(bodies[0].worker_id)).toMatch(/^wrk-/);
     const specDefault = bodies[0].machineSpec as Record<string, unknown>;
     expect(specDefault.imageId).toBeUndefined();
     expect(specDefault.image_id).toBeUndefined();
     expect(specDefault.ttlIdleMinutes).toBe(20);
     expect(specDefault.ttlMaxMinutes).toBe(240);
     expect(specDefault.scratchNvme).toBe(true);
+
+    // Sub-cent live spend formatting
+    expect(formatUsd(0)).toBe('$0.00');
+    expect(formatUsd(0.0042)).toBe('$0.0042');
+    expect(formatUsd(12.5)).toBe('$12.50');
 
     // 2. With custom image, vcpu, memory_gb -> passes machineSpec.imageId, vcpu, memoryGb
     const tag = '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest';

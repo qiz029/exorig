@@ -426,7 +426,31 @@ export class ControlPlaneServer {
       if (method === 'GET' && path === '/api/v1/tenant') {
         const svc = this.requireTenantService();
         const tenant = await svc.getTenant(claims);
-        sendJson(res, 200, { tenant }, cors);
+        const enriched = this.enrichTenantWithLiveUsage(tenant);
+        sendJson(res, 200, { tenant: enriched }, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/status') {
+        const budget = await this.computeTenantBudget(claims, tenantId);
+        let tenant: unknown;
+        if (this.tenantService) {
+          try {
+            const rawTenant = await this.tenantService.getTenant(claims);
+            tenant = this.enrichTenantWithLiveUsage(rawTenant);
+          } catch {
+            tenant = undefined;
+          }
+        }
+        sendJson(
+          res,
+          200,
+          {
+            ...budget,
+            ...(tenant ? { tenant } : {}),
+          },
+          cors,
+        );
         return;
       }
 
@@ -744,6 +768,8 @@ export class ControlPlaneServer {
       if (method === 'POST' && path === '/api/v1/workers') {
         const body = await readJsonBody<{
           workerId?: string;
+          worker_id?: string;
+          idempotency_key?: string;
           projectId?: string;
           project_id?: string;
           credentialId?: string;
@@ -751,11 +777,88 @@ export class ControlPlaneServer {
           provider?: MachineProviderKind;
           imageId?: string;
           image_id?: string;
+          async?: boolean;
           agentProfile: AgentProfileId;
           machineSpec: RawMachineSpecInput;
           objective: string;
           cwd?: string;
         }>(req);
+
+        const requestedWorkerId = (
+          body.workerId ??
+          body.worker_id ??
+          body.idempotency_key
+        )?.trim();
+
+        // Idempotent workerId deduplication: never spawn duplicate compute on retries
+        if (requestedWorkerId) {
+          const existing = this.coordinator.getWorker(
+            tenantId,
+            requestedWorkerId,
+          );
+          if (existing) {
+            sendJson(res, 200, { worker: existing }, cors);
+            return;
+          }
+        }
+
+        const isAsync =
+          body.async === true ||
+          url.searchParams.get('async') === '1' ||
+          url.searchParams.get('async') === 'true';
+
+        // Pre-validate tenant budget & concurrent machine limits before accepting async 202
+        if (isAsync && this.tenantService) {
+          try {
+            const tenant = await this.tenantService.getTenant(claims);
+            const activeCount = this.coordinator.countActiveWorkers(tenantId);
+            const pendingUsd =
+              this.coordinator.getPendingModalCostUsd(tenantId);
+            const spentUsd = Number(
+              ((tenant.spent_usd_current_month ?? 0) + pendingUsd).toFixed(4),
+            );
+            const quotaRemainingUsd = Math.max(
+              0,
+              Number((tenant.budget_usd_monthly - spentUsd).toFixed(4)),
+            );
+            if (
+              tenant.budget_usd_monthly > 0 &&
+              spentUsd >= tenant.budget_usd_monthly
+            ) {
+              throw new BudgetExceededError(
+                tenantId,
+                {
+                  tenantId,
+                  spentUsd,
+                  budgetUsdMonthly: tenant.budget_usd_monthly,
+                  runningMachines: activeCount,
+                  maxConcurrentMachines: tenant.max_concurrent_machines,
+                  quotaRemainingUsd,
+                  hardStopTriggered: true,
+                },
+                `monthly budget exhausted (${spentUsd}/${tenant.budget_usd_monthly} USD)`,
+              );
+            }
+            if (activeCount >= tenant.max_concurrent_machines) {
+              throw new BudgetExceededError(
+                tenantId,
+                {
+                  tenantId,
+                  spentUsd,
+                  budgetUsdMonthly: tenant.budget_usd_monthly,
+                  runningMachines: activeCount,
+                  maxConcurrentMachines: tenant.max_concurrent_machines,
+                  quotaRemainingUsd,
+                  hardStopTriggered: false,
+                },
+                `max concurrent machines reached (${activeCount}/${tenant.max_concurrent_machines})`,
+              );
+            }
+          } catch (err) {
+            if (err instanceof BudgetExceededError) throw err;
+            // Allow fresh/unseeded test tenants without a TenantRecord
+          }
+        }
 
         let selectedCredId = body.credential_id ?? body.credentialId;
         let selectedCredLabel: string | undefined;
@@ -781,7 +884,7 @@ export class ControlPlaneServer {
         });
 
         const worker = await this.coordinator.createWorker({
-          workerId: body.workerId,
+          workerId: requestedWorkerId || undefined,
           tenantId,
           projectId: body.project_id ?? body.projectId,
           credentialId: selectedCredId,
@@ -790,8 +893,9 @@ export class ControlPlaneServer {
           machineSpec: mergedSpec,
           objective: body.objective ?? '',
           cwd: body.cwd,
+          async: isAsync,
         });
-        sendJson(res, 201, { worker }, cors);
+        sendJson(res, isAsync ? 202 : 201, { worker }, cors);
         return;
       }
 
@@ -943,32 +1047,69 @@ export class ControlPlaneServer {
     }
   }
 
+  private enrichTenantWithLiveUsage<
+    T extends { tenant_id: string; spent_usd_current_month?: number },
+  >(tenant: T): T & {
+    running_machines: number;
+    active_workers: number;
+    spent_usd: number;
+    spent_usd_current_month: number;
+    pending_accrued_usd: number;
+  } {
+    const runningMachines = this.coordinator.countActiveWorkers(
+      tenant.tenant_id,
+    );
+    const pendingAccrued = Number(
+      this.coordinator.getPendingModalCostUsd(tenant.tenant_id).toFixed(4),
+    );
+    const spentUsd = Number(
+      ((tenant.spent_usd_current_month ?? 0) + pendingAccrued).toFixed(4),
+    );
+    return {
+      ...tenant,
+      running_machines: runningMachines,
+      active_workers: runningMachines,
+      spent_usd: spentUsd,
+      spent_usd_current_month: spentUsd,
+      pending_accrued_usd: pendingAccrued,
+    };
+  }
+
   private async computeTenantBudget(
     claims: AuthClaims,
     tenantId: string,
   ): Promise<Record<string, unknown>> {
     let budgetUsdMonthly = 150;
-    let spentUsd = 0;
+    let persistedSpentUsd = 0;
     let maxConcurrentMachines = 4;
 
     if (this.tenantService) {
       try {
         const tenant = await this.tenantService.getTenant(claims);
         budgetUsdMonthly = tenant.budget_usd_monthly;
-        spentUsd = tenant.spent_usd_current_month ?? 0;
+        persistedSpentUsd = tenant.spent_usd_current_month ?? 0;
         maxConcurrentMachines = tenant.max_concurrent_machines;
       } catch {
         // Fresh/unseeded tenant fallback
       }
     }
 
+    const pendingAccruedUsd = Number(
+      this.coordinator.getPendingModalCostUsd(tenantId).toFixed(4),
+    );
+    const spentUsd = Number(
+      (persistedSpentUsd + pendingAccruedUsd).toFixed(4),
+    );
+
     const activeWorkers = this.coordinator
       .listWorkers(tenantId)
       .filter(
         (w) =>
+          w.state === 'booting' ||
           w.state === 'provisioning' ||
           w.state === 'restoring' ||
           w.state === 'running' ||
+          w.state === 'awaiting_approval' ||
           w.state === 'snapshotting',
       );
 
@@ -999,8 +1140,10 @@ export class ControlPlaneServer {
       budget_usd_monthly: budgetUsdMonthly,
       spent_usd: spentUsd,
       spent_usd_current_month: spentUsd,
+      pending_accrued_usd: pendingAccruedUsd,
       quota_remaining_usd: quotaRemainingUsd,
       running_machines: activeWorkers.length,
+      active_workers: activeWorkers.length,
       max_concurrent_machines: maxConcurrentMachines,
       hourly_burn_rate_usd: hourlyBurnRateUsd,
       utilization_ratio: Number(ratio.toFixed(4)),

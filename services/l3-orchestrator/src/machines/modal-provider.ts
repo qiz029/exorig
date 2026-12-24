@@ -136,6 +136,7 @@ export interface ModalSandboxLike {
   tunnels(
     timeoutMs?: number,
   ): Promise<Record<number, { url: string; host: string; port: number }>>;
+  poll?(): Promise<number | null>;
   terminate(): Promise<void>;
 }
 
@@ -773,7 +774,15 @@ export class ModalMachineProvider implements MachineProvider {
       return handle.status;
     }
     try {
-      await this.resolveSandbox(machineId);
+      const sb = await this.resolveSandbox(machineId);
+      if (typeof sb.poll === 'function') {
+        const exitCode = await sb.poll();
+        if (exitCode !== null && exitCode !== undefined) {
+          if (handle) handle.status = 'terminated';
+          this.sandboxes.delete(machineId);
+          return 'terminated';
+        }
+      }
       return 'running';
     } catch (err) {
       if (isModalSandboxNotFoundError(err)) {

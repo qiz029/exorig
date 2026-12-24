@@ -25,6 +25,7 @@ import type {
   PendingApproval,
   ResumeMode,
   SnapshotManifest,
+  WorkerBootPhase,
   WorkerRecord,
   WorkerState,
 } from '../types.js';
@@ -50,6 +51,8 @@ export interface CreateWorkerInput {
   vcsRevision?: string;
   activeLeases?: string[];
   sidecarAuthToken?: string;
+  /** When true, persists booting state immediately and runs provisioning/bootstrap/objective asynchronously. */
+  async?: boolean;
 }
 
 export interface ResumeWorkerInput {
@@ -202,6 +205,7 @@ interface WorkerRuntime {
   lastMeteredAtMs?: number;
   totalBilledSeconds?: number;
   totalCostUsd?: number;
+  bootCancelled?: boolean;
 }
 
 export interface SidecarProbeResult {
@@ -476,6 +480,55 @@ export class CoordinatorEngine extends EventEmitter {
     return counts;
   }
 
+  /**
+   * Counts all active (non-idle, non-stopped) workers for a tenant.
+   */
+  countActiveWorkers(tenantId: string): number {
+    let count = 0;
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== tenantId) continue;
+      if (
+        rt.record.state === 'booting' ||
+        rt.record.state === 'provisioning' ||
+        rt.record.state === 'restoring' ||
+        rt.record.state === 'running' ||
+        rt.record.state === 'awaiting_approval' ||
+        rt.record.state === 'snapshotting'
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Computes live un-flushed Modal USD accrued since `lastMeteredAtMs` across
+   * active Modal workers for `tenantId` so status/tenant endpoints report
+   * real-time spend even before the 60s billing flush runs.
+   */
+  getPendingModalCostUsd(tenantId: string, nowMs = Date.now()): number {
+    let total = 0;
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== tenantId) continue;
+      if (
+        rt.record.state !== 'running' &&
+        rt.record.state !== 'awaiting_approval' &&
+        rt.record.state !== 'snapshotting' &&
+        rt.record.state !== 'booting'
+      ) {
+        continue;
+      }
+      const provider = rt.record.actualProvider ?? rt.record.actual_provider;
+      if (provider !== 'modal') continue;
+      if (!rt.lastMeteredAtMs) continue;
+      const elapsedMs = Math.max(0, nowMs - rt.lastMeteredAtMs);
+      if (elapsedMs <= 0) continue;
+      const hourlyRate = modalHourlyRateUsd(rt.record.machineSpec);
+      total += hourlyRate * (elapsedMs / 3_600_000);
+    }
+    return Number(total.toFixed(6));
+  }
+
   getWorker(tenantId: string, workerId: string): WorkerRecord | undefined {
     const rt = this.workers.get(workerId);
     if (!rt || rt.record.tenantId !== tenantId) return undefined;
@@ -537,8 +590,22 @@ export class CoordinatorEngine extends EventEmitter {
       sidecarAuthToken: input.sidecarAuthToken ?? this.sidecarAuthToken,
     };
     this.workers.set(workerId, rt);
-    await this.persistWorker(rt);
 
+    if (input.async) {
+      this.setBootPhase(rt, 'provisioning_machine');
+      this.transition(rt, 'booting', 'async_spawn_accepted');
+      await this.persistWorker(rt);
+
+      void this.bootAndAttachSession(rt, {
+        spawnNewMachine: true,
+        dispatchInitialObjective: true,
+        keepBootingState: true,
+      }).catch(() => undefined);
+
+      return toPublicWorkerRecord(rt.record);
+    }
+
+    await this.persistWorker(rt);
     await this.bootAndAttachSession(rt, {
       spawnNewMachine: true,
       dispatchInitialObjective: true,
@@ -813,6 +880,10 @@ export class CoordinatorEngine extends EventEmitter {
       return toPublicWorkerRecord(rt.record);
     }
 
+    if (rt.record.state === 'booting') {
+      rt.bootCancelled = true;
+    }
+
     // Final exact Modal usage accrual before tearing down compute
     await this.meterWorkerUsage(rt, Date.now(), true);
 
@@ -905,9 +976,24 @@ export class CoordinatorEngine extends EventEmitter {
 
   private async bootAndAttachSession(
     rt: WorkerRuntime,
-    opts: { spawnNewMachine: boolean; dispatchInitialObjective?: boolean },
+    opts: {
+      spawnNewMachine: boolean;
+      dispatchInitialObjective?: boolean;
+      keepBootingState?: boolean;
+    },
   ): Promise<void> {
-    this.transition(rt, 'provisioning', 'boot_machine');
+    rt.bootCancelled = false;
+    rt.record.errorMessage = undefined;
+    rt.record.error_message = undefined;
+    this.setBootPhase(rt, 'provisioning_machine');
+
+    if (opts.keepBootingState) {
+      if (rt.record.state !== 'booting') {
+        this.transition(rt, 'booting', 'boot_machine');
+      }
+    } else {
+      this.transition(rt, 'provisioning', 'boot_machine');
+    }
 
     try {
       let handle;
@@ -939,6 +1025,11 @@ export class CoordinatorEngine extends EventEmitter {
         });
       }
 
+      if (rt.bootCancelled || !this.workers.has(rt.record.workerId)) {
+        await this.machineProvider.destroy(handle.machineId).catch(() => undefined);
+        return;
+      }
+
       rt.record.machineId = handle.machineId;
       rt.sidecarHttpUrl = handle.sidecarHttpUrl;
       rt.sidecarWsUrl =
@@ -959,7 +1050,16 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.routingReason = reason;
         rt.record.routing_reason = reason;
       }
-      this.transition(rt, 'restoring', 'attach_acp_and_restore_state');
+      if ((rt.record.actualProvider ?? rt.record.actual_provider) === 'modal') {
+        rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
+      }
+
+      this.setBootPhase(rt, 'bootstrapping_workspace');
+      if (opts.keepBootingState) {
+        await this.persistWorker(rt);
+      } else {
+        this.transition(rt, 'restoring', 'attach_acp_and_restore_state');
+      }
 
       const latestSnapshot = await this.snapshotStore.getLatest(
         rt.record.tenantId,
@@ -1041,6 +1141,16 @@ export class CoordinatorEngine extends EventEmitter {
         }
       }
 
+      if (rt.bootCancelled || !this.workers.has(rt.record.workerId)) {
+        await this.machineProvider.destroy(handle.machineId).catch(() => undefined);
+        return;
+      }
+
+      this.setBootPhase(rt, 'connecting_agent');
+      if (opts.keepBootingState) {
+        await this.persistWorker(rt);
+      }
+
       const wsUrl = rt.sidecarWsUrl;
       if (!wsUrl) {
         throw new Error(
@@ -1120,12 +1230,16 @@ export class CoordinatorEngine extends EventEmitter {
       }
 
       // Persist running worker state + sidecar/session/billing metadata BEFORE dispatching initial objective!
+      this.setBootPhase(rt, 'ready');
       this.transition(rt, 'running', `session_ready:${resumeMode}`);
       if ((rt.record.actualProvider ?? rt.record.actual_provider) === 'modal') {
         rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
       }
       await this.persistWorker(rt);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      rt.record.errorMessage = errMsg;
+      rt.record.error_message = errMsg;
       if (rt.client) {
         await rt.client.close().catch(() => undefined);
         rt.client = undefined;
@@ -1550,6 +1664,12 @@ export class CoordinatorEngine extends EventEmitter {
         : {}),
     };
     await this.workerStore.putWorker(snapshot);
+  }
+
+  private setBootPhase(rt: WorkerRuntime, phase: WorkerBootPhase): void {
+    rt.record.bootPhase = phase;
+    rt.record.boot_phase = phase;
+    rt.record.updatedAt = new Date().toISOString();
   }
 
   private transition(
