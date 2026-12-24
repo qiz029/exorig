@@ -28,6 +28,8 @@ type Config struct {
 	Args []string
 	// Env specifies additional environment variables ("KEY=VALUE") for the subprocess.
 	Env []string
+	// ExtraEnvProvider dynamically supplies runtime-injected env vars (e.g. from POST /credentials).
+	ExtraEnvProvider func() []string
 	// Credential optionally materializes a decrypted tenant credential into env /
 	// 0600 auth bundle files for the subprocess lifetime, scrubbing & deleting on exit.
 	Credential *creds.Payload
@@ -41,32 +43,31 @@ type Config struct {
 }
 
 // Bridge proxies newline-delimited JSON-RPC over stdio of an ACP adapter
-// subprocess to an authenticated WebSocket endpoint.
+// subprocess (when Command is explicitly set) OR serves native ACP JSON-RPC 2.0
+// sessions directly by executing non-interactive agent CLIs (`claude`, `codex`, `antigravity`).
 type Bridge struct {
-	cfg      Config
-	upgrader websocket.Upgrader
+	cfg             Config
+	explicitCommand bool
+	upgrader        websocket.Upgrader
 }
 
-// New creates a new ACP stdio <-> WebSocket bridge.
+// New creates a new ACP WebSocket bridge.
 func New(cfg Config) (*Bridge, error) {
-	if cfg.Command == "" {
+	explicitCmd := strings.TrimSpace(cfg.Command) != ""
+	if !explicitCmd {
 		if cfg.Profile == "" {
 			return nil, errors.New("acpbridge: either Profile or Command must be configured")
 		}
-		profile, err := ResolveProfile(cfg.Profile)
-		if err != nil {
+		if _, err := ResolveProfile(cfg.Profile); err != nil {
 			return nil, err
-		}
-		cfg.Command = profile.Command
-		if len(cfg.Args) == 0 {
-			cfg.Args = profile.DefaultArgs
 		}
 	}
 	if cfg.MaxLineBytes <= 0 {
 		cfg.MaxLineBytes = 4 * 1024 * 1024
 	}
 	return &Bridge{
-		cfg: cfg,
+		cfg:             cfg,
+		explicitCommand: explicitCmd,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  64 * 1024,
 			WriteBufferSize: 64 * 1024,
@@ -77,8 +78,8 @@ func New(cfg Config) (*Bridge, error) {
 	}, nil
 }
 
-// ServeHTTP authenticates incoming WebSocket upgrade requests and bridges
-// each connection to a dedicated ACP adapter subprocess.
+// ServeHTTP authenticates incoming WebSocket upgrade requests and serves either
+// the explicit stdio adapter proxy or the built-in non-interactive CLI ACP runner.
 func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !b.authenticate(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -91,7 +92,11 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 
-	_ = b.proxyConnection(r.Context(), ws)
+	if b.explicitCommand {
+		_ = b.proxyConnection(r.Context(), ws)
+		return
+	}
+	_ = b.serveNativeACP(r.Context(), ws)
 }
 
 func (b *Bridge) authenticate(r *http.Request) bool {
@@ -134,13 +139,8 @@ func (b *Bridge) proxyConnection(parentCtx context.Context, ws *websocket.Conn) 
 		defer func() { _ = injected.Cleanup() }()
 	}
 
-	if len(b.cfg.Env) > 0 || (injected != nil && len(injected.Env) > 0) {
-		env := append([]string(nil), cmd.Environ()...)
-		env = append(env, b.cfg.Env...)
-		if injected != nil {
-			env = append(env, injected.Env...)
-		}
-		cmd.Env = env
+	if len(b.cfg.Env) > 0 || (injected != nil && len(injected.Env) > 0) || b.cfg.ExtraEnvProvider != nil {
+		cmd.Env = b.composeSubprocessEnv(cmd.Environ(), injected)
 	}
 
 	stdin, err := cmd.StdinPipe()

@@ -125,6 +125,21 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 				CredentialID:   req.CredentialID,
 				ActualProvider: req.Provider,
 				State:          "provisioning",
+				Spec: api.MachineSpec{
+					OS:      req.OS,
+					Compute: req.Compute,
+					Display: req.Display,
+					ImageID: req.ImageID,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-spawned/prompt":
+			var req api.PromptWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"stopReason": "end_turn",
+					"output":     "MCP ran: " + req.Prompt,
+				},
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workers/wrk-spawned/stop":
 			_ = json.NewEncoder(w).Encode(api.Worker{WorkerID: "wrk-spawned", State: "stopped"})
@@ -272,6 +287,7 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 		"exorig_add_project_repo",
 		"exorig_list_workers",
 		"exorig_spawn_worker",
+		"exorig_prompt_worker",
 		"exorig_stop_worker",
 		"exorig_list_checkpoints",
 		"exorig_export_checkpoint",
@@ -352,11 +368,26 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 			"arguments": map[string]any{
 				"project_id": "prj-created", "agent": "claude-code",
 				"preset": "gpu-render", "provider": "modal", "credential_id": "auto",
+				"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest",
 			},
 		},
 	}, true)
-	if !strings.Contains(spawnResp, "wrk-spawned") {
+	if !strings.Contains(spawnResp, "wrk-spawned") || !strings.Contains(spawnResp, "custom-env:latest") {
 		t.Fatalf("unexpected spawn_worker response: %s", spawnResp)
+	}
+
+	promptResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 220, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_prompt_worker",
+			"arguments": map[string]any{
+				"worker_id": "wrk-spawned",
+				"prompt":    "Run verification suite",
+			},
+		},
+	}, true)
+	if !strings.Contains(promptResp, "MCP ran: Run verification suite") {
+		t.Fatalf("unexpected prompt_worker response: %s", promptResp)
 	}
 
 	stopResp := send(map[string]any{

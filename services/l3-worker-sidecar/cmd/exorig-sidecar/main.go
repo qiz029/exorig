@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/exorig/l3-worker-sidecar/internal/acpbridge"
 	"github.com/exorig/l3-worker-sidecar/internal/gui"
 	"github.com/exorig/l3-worker-sidecar/internal/snapshot"
 	"github.com/exorig/l3-worker-sidecar/internal/spot"
@@ -59,13 +58,15 @@ func parseServeFlags(args []string) (serveConfig, error) {
 	}
 
 	var cfg serveConfig
+	var port int
 	fs.StringVar(&cfg.ListenAddr, "listen", defaultListen, "HTTP/WS listen address")
+	fs.IntVar(&port, "port", 0, "HTTP/WS listen port (overrides --listen when > 0)")
 	fs.StringVar(&cfg.Mode, "mode", defaultMode, "Runtime display mode (headless|gui-session1|virtual-gui)")
 	fs.StringVar(&cfg.WorkspaceDir, "workspace", defaultWorkspace, "Worker workspace directory")
 	fs.StringVar(&cfg.ScratchDir, "scratch", defaultScratch, "Ephemeral NVMe scratch directory")
 	fs.StringVar(&cfg.Profile, "profile", "claude-code", "ACP adapter profile (claude-code|codex|antigravity)")
-	fs.StringVar(&cfg.AdapterCmd, "adapter-cmd", "", "Optional override command for ACP adapter")
-	fs.StringVar(&cfg.AuthToken, "auth-token", os.Getenv("EXORIG_SIDECAR_TOKEN"), "Bearer token required on /acp WebSocket")
+	fs.StringVar(&cfg.AdapterCmd, "adapter-cmd", "", "Optional override command for stdio ACP adapter")
+	fs.StringVar(&cfg.AuthToken, "auth-token", os.Getenv("EXORIG_SIDECAR_TOKEN"), "Bearer token required on protected endpoints")
 	fs.StringVar(&cfg.TenantID, "tenant-id", os.Getenv("EXORIG_TENANT_ID"), "Tenant ID for emergency S3 snapshots")
 	fs.StringVar(&cfg.WorkerID, "worker-id", os.Getenv("EXORIG_WORKER_ID"), "Worker ID for emergency S3 snapshots")
 	fs.StringVar(&cfg.StateDir, "state-dir", os.Getenv("EXORIG_STATE_DIR"), "Agent native state directory to snapshot")
@@ -76,6 +77,9 @@ func parseServeFlags(args []string) (serveConfig, error) {
 
 	if err := fs.Parse(args); err != nil {
 		return serveConfig{}, err
+	}
+	if port > 0 {
+		cfg.ListenAddr = fmt.Sprintf(":%d", port)
 	}
 	return cfg, nil
 }
@@ -124,38 +128,18 @@ func runServe(args []string) error {
 		return fmt.Errorf("parse serve flags: %w", err)
 	}
 
-	bridge, err := acpbridge.New(acpbridge.Config{
-		Profile:   cfg.Profile,
-		Command:   cfg.AdapterCmd,
-		WorkDir:   cfg.WorkspaceDir,
-		AuthToken: cfg.AuthToken,
-	})
+	sidecar, err := newSidecarServer(cfg, "", nil)
 	if err != nil {
-		return fmt.Errorf("init acp bridge: %w", err)
+		return err
 	}
+	defer sidecar.Cleanup()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	guiCtrl := gui.NewController()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":       "ok",
-			"service":      "exorig-sidecar",
-			"mode":         cfg.Mode,
-			"workspace":    cfg.WorkspaceDir,
-			"scratch":      cfg.ScratchDir,
-			"capabilities": guiCtrl.Capabilities(),
-		})
-	})
-	mux.Handle("/acp", bridge)
-
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           mux,
+		Handler:           sidecar,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

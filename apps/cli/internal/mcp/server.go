@@ -323,7 +323,7 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_spawn_worker",
-			Description: "Provision a cloud agent worker using a preset or explicit machine spec, compute provider, and account credential.",
+			Description: "Provision a cloud agent worker using a preset or explicit machine spec, compute provider, optional custom environment image_id, and account credential.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -336,6 +336,20 @@ func (s *Server) listTools() []toolDefinition {
 					"display":       map[string]any{"type": "string", "enum": []string{"headless", "virtual-gui"}},
 					"provider":      map[string]any{"type": "string", "enum": []string{"auto", "aws-ec2", "modal"}},
 					"credential_id": map[string]any{"type": "string"},
+					"image_id":      map[string]any{"type": "string", "description": "Optional custom environment container/AMI image reference"},
+					"objective":     map[string]any{"type": "string", "description": "Optional initial task prompt for the worker"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_prompt_worker",
+			Description: "Send a follow-up prompt instruction to a running cloud worker and return its execution result.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id", "prompt"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"prompt":    map[string]any{"type": "string"},
 				},
 			},
 		},
@@ -640,14 +654,24 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Agent:          strArg(args, "agent", "claude-code"),
 			CredentialID:   strArg(args, "credential_id", "auto"),
 			Provider:       strArg(args, "provider", "auto"),
+			Objective:      strArg(args, "objective", ""),
 			OS:             osName,
 			Compute:        compute,
 			Display:        display,
 			Pricing:        "spot",
+			ImageID:        strArg(args, "image_id", ""),
 			ScratchNVMe:    scratchNVMe,
 			TTLIdleMinutes: 20,
 			TTLMaxMinutes:  240,
 		})
+
+	case "exorig_prompt_worker":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		prompt := strings.TrimSpace(strArg(args, "prompt", ""))
+		if workerID == "" || prompt == "" {
+			return nil, errors.New("worker_id and prompt are required")
+		}
+		return client.PromptWorker(ctx, workerID, prompt)
 
 	case "exorig_stop_worker":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))

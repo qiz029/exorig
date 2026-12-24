@@ -79,6 +79,52 @@ const ESTIMATED_HOURLY_USD: Record<ComputeClass, number> = {
   'gpu-a10g': 1.01,
 };
 
+type RawMachineSpecInput = Partial<MachineSpec> & {
+  scratch_nvme?: boolean;
+  image_id?: string;
+  ttl_idle_minutes?: number;
+  ttl_max_minutes?: number;
+  worker_id?: string;
+};
+
+function normalizeMachineSpec(
+  raw: RawMachineSpecInput | undefined,
+  overrides?: { provider?: MachineProviderKind; imageId?: string },
+): MachineSpec {
+  const input = raw ?? {};
+  const rawIdle = input.ttlIdleMinutes ?? input.ttl_idle_minutes;
+  const rawMax = input.ttlMaxMinutes ?? input.ttl_max_minutes;
+  const ttlIdleMinutes =
+    typeof rawIdle === 'number' && Number.isFinite(rawIdle) && rawIdle > 0
+      ? rawIdle
+      : 20;
+  const ttlMaxMinutes =
+    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax > 0
+      ? rawMax
+      : 240;
+  const rawImageId = (
+    overrides?.imageId ??
+    input.imageId ??
+    input.image_id ??
+    ''
+  ).trim();
+  const provider = input.provider ?? overrides?.provider;
+  const workerId = input.workerId ?? input.worker_id;
+
+  return {
+    os: input.os ?? 'linux',
+    compute: input.compute ?? 'cpu-small',
+    display: input.display ?? 'headless',
+    scratchNvme: Boolean(input.scratchNvme ?? input.scratch_nvme ?? false),
+    pricing: input.pricing ?? 'on-demand',
+    ...(provider ? { provider } : {}),
+    imageId: rawImageId,
+    ...(workerId ? { workerId } : {}),
+    ttlIdleMinutes,
+    ttlMaxMinutes,
+  };
+}
+
 function estimateWorkerHourlyUsd(
   spec: MachineSpec,
   actualProvider?: ActualMachineProvider,
@@ -689,8 +735,10 @@ export class ControlPlaneServer {
           credentialId?: string;
           credential_id?: string;
           provider?: MachineProviderKind;
+          imageId?: string;
+          image_id?: string;
           agentProfile: AgentProfileId;
-          machineSpec: MachineSpec;
+          machineSpec: RawMachineSpecInput;
           objective: string;
           cwd?: string;
         }>(req);
@@ -712,12 +760,11 @@ export class ControlPlaneServer {
           selectedCredId = undefined;
         }
 
-        const mergedSpec: MachineSpec = {
-          ...body.machineSpec,
-          ...(body.provider && !body.machineSpec.provider
-            ? { provider: body.provider }
-            : {}),
-        };
+        const overrideImageId = (body.image_id ?? body.imageId)?.trim();
+        const mergedSpec = normalizeMachineSpec(body.machineSpec, {
+          provider: body.provider,
+          imageId: overrideImageId || undefined,
+        });
 
         const worker = await this.coordinator.createWorker({
           workerId: body.workerId,
@@ -775,13 +822,15 @@ export class ControlPlaneServer {
         if (method === 'POST' && subPath === '/resume') {
           const body = await readJsonBody<{
             agentProfile?: AgentProfileId;
-            machineSpec?: MachineSpec;
+            machineSpec?: RawMachineSpecInput;
           }>(req);
           const worker = await this.coordinator.resumeWorker({
             tenantId,
             workerId,
             agentProfile: body.agentProfile,
-            machineSpec: body.machineSpec,
+            machineSpec: body.machineSpec
+              ? normalizeMachineSpec(body.machineSpec)
+              : undefined,
           });
           sendJson(res, 200, { worker }, cors);
           return;

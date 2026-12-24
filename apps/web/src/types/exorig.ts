@@ -383,6 +383,7 @@ export interface SpawnWorkerInput {
   compute: ComputeTier;
   display: DisplayMode;
   pricing: PricingMode;
+  image_id?: string;
   scratch_nvme: boolean;
   ttl_idle_minutes: number;
   ttl_max_minutes: number;

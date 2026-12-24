@@ -1,0 +1,112 @@
+{
+  "schema_version": "1.0.0",
+  "id": "env-godot-blender-linux",
+  "pack_id": "env-godot-blender-linux",
+  "kind": "environment",
+  "version": "0.1.0",
+  "description": "Linux GPU headless/Xvfb container environment pack overlaying Godot 4.8-stable (with export templates), Blender 5.2.1, Go, PostgreSQL (initdb/pg_ctl), Python (numpy + pillow), Vulkan/Mesa, and ffmpeg onto the ExoRig L1/L3 worker-linux base image.",
+  "layer": "L4",
+  "os": "linux",
+  "display_mode": "headless",
+  "gpu": "L4",
+  "godot": "4.8.stable",
+  "blender": "5.2.1",
+  "base_image": {
+    "layer": "L1",
+    "image": "exorig/worker-linux:latest",
+    "platform": "linux/amd64"
+  },
+  "machine_spec": {
+    "os": "linux",
+    "compute": "gpu-l4",
+    "display": "headless",
+    "scratch_nvme": false,
+    "pricing": "spot",
+    "image_id": "${EXORIG_IMAGE_GODOT_BLENDER_LINUX}",
+    "ttl_idle_minutes": 20,
+    "ttl_max_minutes": 240,
+    "provider": "modal"
+  },
+  "software": {
+    "godot": {
+      "version": "4.8-stable",
+      "channel": "standard",
+      "executable": "/usr/local/bin/godot",
+      "export_templates_version": "4.8.stable",
+      "export_templates_dir": "/opt/godot/export_templates/4.8.stable",
+      "download_url": "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip",
+      "export_templates_url": "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
+    },
+    "blender": {
+      "version": "5.2.1",
+      "install_dir": "/opt/blender",
+      "executable": "/usr/local/bin/blender",
+      "download_url": "https://mirrors.ocf.berkeley.edu/blender/release/Blender5.2/blender-5.2.1-linux-x64.tar.xz",
+      "fallback_urls": [
+        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.1-linux-x64.tar.xz",
+        "https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.1-linux-x64.tar.xz"
+      ]
+    },
+    "go": {
+      "version": "1.26.2",
+      "min_version": "1.24",
+      "executable": "/usr/local/go/bin/go"
+    },
+    "postgresql": {
+      "bin_dir": "/opt/postgresql-bin",
+      "tools": [
+        "initdb",
+        "pg_ctl"
+      ]
+    },
+    "python": {
+      "venv": "/opt/mythics-venv",
+      "executable": "/opt/mythics-venv/bin/python3",
+      "packages": [
+        "numpy>=2.0.0",
+        "pillow>=10.0.0"
+      ]
+    },
+    "ffmpeg": {
+      "executable": "/usr/bin/ffmpeg",
+      "ffprobe_executable": "/usr/bin/ffprobe"
+    },
+    "display_helpers": {
+      "xvfb_wrapper": "/usr/local/bin/mythics-xvfb",
+      "vulkan": [
+        "libvulkan1",
+        "mesa-vulkan-drivers",
+        "vulkan-tools"
+      ]
+    }
+  },
+  "environment": {
+    "GODOT_BIN": "/usr/local/bin/godot",
+    "BLENDER_BIN": "/usr/local/bin/blender",
+    "GODOT_EXPORT_TEMPLATES_DIR": "/opt/godot/export_templates/4.8.stable",
+    "EXORIG_PACK_ID": "env-godot-blender-linux"
+  },
+  "docker": {
+    "dockerfile": "Dockerfile",
+    "platform": "linux/amd64",
+    "default_tag": "exorig/packs:env-godot-blender-linux",
+    "base_image_arg": "BASE_IMAGE"
+  },
+  "smoke_check": {
+    "exec_session": "shell",
+    "command": "bash",
+    "args": [
+      "-lc",
+      "godot --headless --version && blender --version && go version && which initdb pg_ctl ffmpeg ffprobe mythics-xvfb && python3 -c 'import numpy, PIL; print(numpy.__version__, PIL.__version__)'"
+    ],
+    "timeout_seconds": 120,
+    "verifies": [
+      "godot_4_8_headless_cli",
+      "godot_4_8_export_templates",
+      "blender_5_2_1_cli",
+      "go_and_postgresql_backend_tools",
+      "python_numpy_pillow_and_ffmpeg",
+      "xvfb_virtual_display_wrapper"
+    ]
+  }
+}

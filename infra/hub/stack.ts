@@ -135,6 +135,8 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
   public readonly hubInstanceProfile: iam.InstanceProfile;
   public readonly l2VcsGatewayRepo: ecr.Repository;
   public readonly l3OrchestratorRepo: ecr.Repository;
+  public readonly workerLinuxRepo: ecr.Repository;
+  public readonly packsRepo: ecr.Repository;
   public readonly hubLaunchTemplate: ec2.LaunchTemplate;
   public readonly hubInstance: ec2.CfnInstance;
   public readonly alb: elbv2.ApplicationLoadBalancer;
@@ -358,6 +360,26 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
             `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter/exorig/l1/dcv/*`,
           ],
         }),
+        new iam.PolicyStatement({
+          sid: 'AllowEcrGetAuthorizationToken',
+          effect: iam.Effect.ALLOW,
+          actions: ['ecr:GetAuthorizationToken'],
+          resources: ['*'],
+        }),
+        new iam.PolicyStatement({
+          sid: 'AllowPullExorigEcrRepositories',
+          effect: iam.Effect.ALLOW,
+          actions: [
+            'ecr:BatchCheckLayerAvailability',
+            'ecr:GetDownloadUrlForLayer',
+            'ecr:BatchGetImage',
+            'ecr:DescribeRepositories',
+            'ecr:DescribeImages',
+          ],
+          resources: [
+            `arn:${this.partition}:ecr:${this.region}:${this.account}:repository/exorig/*`,
+          ],
+        }),
       ],
     });
     this.hubRole.addManagedPolicy(controlPlanePolicy);
@@ -385,6 +407,25 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       lifecycleRules: [{ maxImageCount: 10 }],
     });
     this.l3OrchestratorRepo.grantPull(this.hubRole);
+
+    // --- ECR Private Repositories for Cloud Worker & Environment Pack Images ---
+    this.workerLinuxRepo = new ecr.Repository(this, 'WorkerLinuxRepository', {
+      repositoryName: 'exorig/worker-linux',
+      encryption: ecr.RepositoryEncryption.AES_256,
+      imageScanOnPush: true,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      lifecycleRules: [{ maxImageCount: 15 }],
+    });
+    this.workerLinuxRepo.grantPull(this.hubRole);
+
+    this.packsRepo = new ecr.Repository(this, 'PacksRepository', {
+      repositoryName: 'exorig/packs',
+      encryption: ecr.RepositoryEncryption.AES_256,
+      imageScanOnPush: true,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      lifecycleRules: [{ maxImageCount: 25 }],
+    });
+    this.packsRepo.grantPull(this.hubRole);
 
     // --- Hub EC2 Launch Template + x86_64 c7i.xlarge Instance ---
     const composeYaml = fs.readFileSync(path.join(__dirname, 'docker-compose.hub.yml'), 'utf8');
@@ -667,6 +708,12 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     });
     new cdk.CfnOutput(this, 'L3OrchestratorRepoUri', {
       value: this.l3OrchestratorRepo.repositoryUri,
+    });
+    new cdk.CfnOutput(this, 'WorkerLinuxRepoUri', {
+      value: this.workerLinuxRepo.repositoryUri,
+    });
+    new cdk.CfnOutput(this, 'PacksRepoUri', {
+      value: this.packsRepo.repositoryUri,
     });
   }
 }

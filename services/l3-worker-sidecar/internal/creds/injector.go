@@ -21,9 +21,10 @@ const (
 type AuthMode string
 
 const (
-	AuthModeAPIKey     AuthMode = "api_key"
-	AuthModeOAuthToken AuthMode = "oauth_token"
-	AuthModeAuthBundle AuthMode = "auth_bundle"
+	AuthModeAPIKey            AuthMode = "api_key"
+	AuthModeOAuthToken        AuthMode = "oauth_token"
+	AuthModeOAuthSubscription AuthMode = "oauth_subscription"
+	AuthModeAuthBundle        AuthMode = "auth_bundle"
 )
 
 // Payload holds a decrypted tenant credential to materialize into process env
@@ -72,14 +73,31 @@ func (ic *InjectedCredentials) Cleanup() error {
 	return err
 }
 
+// EnvKeys returns ONLY the environment variable names (never values) for safe logging/responses.
+func (ic *InjectedCredentials) EnvKeys() []string {
+	if ic == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(ic.Env))
+	for _, kv := range ic.Env {
+		if k, _, ok := strings.Cut(kv, "="); ok && k != "" {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
 // Inject materializes the credential payload for the target provider/auth mode:
-//   - anthropic: api_key -> ANTHROPIC_API_KEY; oauth_token -> CLAUDE_CODE_OAUTH_TOKEN
+//   - anthropic: api_key -> ANTHROPIC_API_KEY; oauth_token/oauth_subscription -> CLAUDE_CODE_OAUTH_TOKEN
 //   - openai: api_key -> OPENAI_API_KEY; oauth_token -> CODEX_OAUTH_TOKEN;
-//     auth_bundle -> 0600 ~/.codex/auth.json
+//     auth_bundle -> 0600 ~/.codex/auth.json;
+//     oauth_subscription -> auth_bundle if JSON object, else CODEX_OAUTH_TOKEN
 //   - google: api_key -> GEMINI_API_KEY + GOOGLE_API_KEY;
 //     oauth_token -> ANTIGRAVITY_OAUTH_TOKEN + GEMINI_OAUTH_TOKEN;
-//     auth_bundle -> 0600 ~/.gemini/oauth_creds.json + ANTIGRAVITY_AUTH_FILE
+//     auth_bundle -> 0600 ~/.gemini/oauth_creds.json + ANTIGRAVITY_AUTH_FILE;
+//     oauth_subscription -> auth_bundle if JSON object, else oauth_token
 func Inject(p Payload) (*InjectedCredentials, error) {
+	p = normalizeAuthMode(p)
 	switch p.Provider {
 	case ProviderAnthropic:
 		return injectAnthropic(p)
@@ -90,6 +108,28 @@ func Inject(p Payload) (*InjectedCredentials, error) {
 	default:
 		return nil, fmt.Errorf("creds: unsupported provider %q", p.Provider)
 	}
+}
+
+func normalizeAuthMode(p Payload) Payload {
+	if p.AuthMode != AuthModeOAuthSubscription {
+		return p
+	}
+	switch p.Provider {
+	case ProviderAnthropic:
+		p.AuthMode = AuthModeOAuthToken
+	case ProviderOpenAI, ProviderGoogle:
+		raw := strings.TrimSpace(p.AuthBundleJSON)
+		if raw == "" {
+			raw = strings.TrimSpace(p.SecretValue)
+		}
+		if strings.HasPrefix(raw, "{") {
+			p.AuthMode = AuthModeAuthBundle
+			p.AuthBundleJSON = raw
+		} else {
+			p.AuthMode = AuthModeOAuthToken
+		}
+	}
+	return p
 }
 
 func injectAnthropic(p Payload) (*InjectedCredentials, error) {

@@ -1,0 +1,326 @@
+package main
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/exorig/l3-worker-sidecar/internal/acpbridge"
+	"github.com/exorig/l3-worker-sidecar/internal/creds"
+	"github.com/exorig/l3-worker-sidecar/internal/gui"
+	"github.com/exorig/l3-worker-sidecar/internal/snapshot"
+	"github.com/exorig/l3-worker-sidecar/internal/workspace"
+)
+
+// credentialRuntimeState stores dynamically injected credential env vars and cleanup hooks
+// for the sidecar lifetime. Secret values are never logged or returned in HTTP responses.
+type credentialRuntimeState struct {
+	mu       sync.RWMutex
+	envMap   map[string]string
+	injected []*creds.InjectedCredentials
+	homeDir  string
+}
+
+func newCredentialRuntimeState(homeDir string) *credentialRuntimeState {
+	return &credentialRuntimeState{
+		envMap:  make(map[string]string),
+		homeDir: homeDir,
+	}
+}
+
+func (s *credentialRuntimeState) Inject(p creds.Payload) (*creds.InjectedCredentials, error) {
+	if s.homeDir != "" && p.HomeDir == "" {
+		p.HomeDir = s.homeDir
+	}
+	ic, err := creds.Inject(p)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, kv := range ic.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			s.envMap[k] = v
+		}
+	}
+	s.injected = append(s.injected, ic)
+	return ic, nil
+}
+
+func (s *credentialRuntimeState) Env() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.envMap))
+	for k, v := range s.envMap {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+// Cleanup securely zero-fills and removes all injected 0600 credential files and clears env memory.
+func (s *credentialRuntimeState) Cleanup() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ic := range s.injected {
+		_ = ic.Cleanup()
+	}
+	s.injected = nil
+	for k := range s.envMap {
+		delete(s.envMap, k)
+	}
+}
+
+type sidecarServer struct {
+	cfg          serveConfig
+	credState    *credentialRuntimeState
+	bootstrapper *workspace.Bootstrapper
+	bridge       *acpbridge.Bridge
+	guiCtrl      gui.Controller
+	httpClient   *http.Client
+	mux          *http.ServeMux
+}
+
+func newSidecarServer(cfg serveConfig, homeDirOverride string, httpClient *http.Client) (*sidecarServer, error) {
+	credState := newCredentialRuntimeState(homeDirOverride)
+	bridge, err := acpbridge.New(acpbridge.Config{
+		Profile:          cfg.Profile,
+		Command:          cfg.AdapterCmd,
+		WorkDir:          cfg.WorkspaceDir,
+		AuthToken:        cfg.AuthToken,
+		ExtraEnvProvider: credState.Env,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("init acp bridge: %w", err)
+	}
+
+	s := &sidecarServer{
+		cfg:          cfg,
+		credState:    credState,
+		bootstrapper: workspace.NewBootstrapper(cfg.WorkspaceDir),
+		bridge:       bridge,
+		guiCtrl:      gui.NewController(),
+		httpClient:   httpClient,
+		mux:          http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s, nil
+}
+
+func (s *sidecarServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *sidecarServer) Cleanup() {
+	s.credState.Cleanup()
+}
+
+func (s *sidecarServer) registerRoutes() {
+	// Public health check (unauthenticated for Modal/ALB/Docker readiness probes).
+	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"status":       "ok",
+			"service":      "exorig-sidecar",
+			"mode":         s.cfg.Mode,
+			"workspace":    s.cfg.WorkspaceDir,
+			"scratch":      s.cfg.ScratchDir,
+			"capabilities": s.guiCtrl.Capabilities(),
+		})
+	})
+
+	// Bearer-protected endpoints.
+	s.mux.Handle("/acp", s.requireBearer(s.bridge, true))
+	s.mux.Handle("/credentials", s.requireBearer(http.HandlerFunc(s.handleCredentials), false))
+	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
+	s.mux.Handle("/snapshot/upload", s.requireBearer(http.HandlerFunc(s.handleSnapshotUpload), false))
+	s.mux.Handle("/snapshot/restore", s.requireBearer(http.HandlerFunc(s.handleSnapshotRestore), false))
+}
+
+func (s *sidecarServer) requireBearer(next http.Handler, allowQueryToken bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.AuthToken == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		var presented string
+		if authHeader := r.Header.Get("Authorization"); strings.HasPrefix(authHeader, "Bearer ") {
+			presented = strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		} else if allowQueryToken {
+			presented = strings.TrimSpace(r.URL.Query().Get("token"))
+		}
+		if presented == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(s.cfg.AuthToken)) != 1 {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type credentialsRequest struct {
+	Provider       string `json:"provider"`
+	AuthMode       string `json:"auth_mode"`
+	SecretPayload  string `json:"secret_payload"`
+	SecretValue    string `json:"secret_value,omitempty"`
+	AuthBundleJSON string `json:"auth_bundle_json,omitempty"`
+}
+
+func (s *sidecarServer) handleCredentials(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req credentialsRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	secret := req.SecretPayload
+	if secret == "" {
+		secret = req.SecretValue
+	}
+	payload := creds.Payload{
+		Provider:       creds.Provider(strings.ToLower(strings.TrimSpace(req.Provider))),
+		AuthMode:       creds.AuthMode(strings.ToLower(strings.TrimSpace(req.AuthMode))),
+		SecretValue:    secret,
+		AuthBundleJSON: req.AuthBundleJSON,
+	}
+
+	ic, err := s.credState.Inject(payload)
+	if err != nil {
+		// Never include secret values in error responses.
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"status":        "injected",
+		"provider":      payload.Provider,
+		"auth_mode":     payload.AuthMode,
+		"env_keys":      ic.EnvKeys(),
+		"files_written": len(ic.Files),
+	})
+}
+
+func (s *sidecarServer) handleWorkspaceBootstrap(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req workspace.BootstrapRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	res, err := s.bootstrapper.Bootstrap(r.Context(), req)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, workspace.ErrInvalidMountPath) || errors.Is(err, workspace.ErrInvalidRepo) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, res)
+}
+
+type snapshotUploadRequest struct {
+	UploadURL string `json:"upload_url"`
+	StateDir  string `json:"state_dir,omitempty"`
+}
+
+func (s *sidecarServer) handleSnapshotUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req snapshotUploadRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	stateDir := strings.TrimSpace(req.StateDir)
+	if stateDir == "" {
+		stateDir = s.cfg.StateDir
+	}
+	if stateDir == "" {
+		stateDir = s.cfg.WorkspaceDir
+	}
+
+	n, err := snapshot.UploadPresigned(r.Context(), s.httpClient, stateDir, req.UploadURL)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "invalid upload_url") || strings.Contains(err.Error(), "state_dir is required") {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"status": "uploaded",
+		"bytes":  n,
+	})
+}
+
+type snapshotRestoreRequest struct {
+	DownloadURL string `json:"download_url"`
+	TargetDir   string `json:"target_dir,omitempty"`
+}
+
+func (s *sidecarServer) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req snapshotRestoreRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	targetDir := strings.TrimSpace(req.TargetDir)
+	if targetDir == "" {
+		targetDir = s.cfg.StateDir
+	}
+	if targetDir == "" {
+		targetDir = s.cfg.WorkspaceDir
+	}
+
+	extracted, err := snapshot.RestorePresigned(r.Context(), s.httpClient, req.DownloadURL, targetDir)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "invalid download_url") || strings.Contains(err.Error(), "target_dir is required") {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"status":          "restored",
+		"extracted_files": extracted,
+	})
+}
+
+func decodeRequestJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(dst)
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSONResponse(w, status, map[string]string{"error": msg})
+}

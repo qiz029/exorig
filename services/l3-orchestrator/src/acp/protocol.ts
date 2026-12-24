@@ -1,3 +1,5 @@
+import type { AgentProfileId } from '../types.js';
+
 export const JSONRPC_VERSION = '2.0' as const;
 
 export type JsonRpcId = string | number;
@@ -85,6 +87,7 @@ export interface McpServerConfig {
 export interface AcpSessionNewParams {
   cwd: string;
   mcpServers: McpServerConfig[];
+  profile?: AgentProfileId;
   metadata?: Record<string, unknown>;
 }
 
@@ -96,6 +99,7 @@ export interface AcpSessionLoadParams {
   sessionId: string;
   cwd: string;
   mcpServers: McpServerConfig[];
+  profile?: AgentProfileId;
 }
 
 export interface AcpSessionLoadResult {
@@ -110,6 +114,7 @@ export type AcpContentBlock =
 export interface AcpSessionPromptParams {
   sessionId: string;
   prompt: AcpContentBlock[];
+  profile?: AgentProfileId;
 }
 
 export interface AcpSessionPromptResult {

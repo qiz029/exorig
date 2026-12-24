@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { SnapshotManifest } from '../types.js';
 
 export interface SnapshotIndexStore {
@@ -17,6 +18,18 @@ export interface SnapshotIndexStore {
     seq: number,
   ): Promise<SnapshotManifest | undefined>;
   list(tenantId: string, workerId: string): Promise<SnapshotManifest[]>;
+  createUploadUrl?(
+    tenantId: string,
+    workerId: string,
+    seq: number,
+    expiresInSeconds?: number,
+  ): Promise<string | undefined>;
+  createDownloadUrl?(
+    tenantId: string,
+    workerId: string,
+    seq: number,
+    expiresInSeconds?: number,
+  ): Promise<string | undefined>;
 }
 
 export function buildSnapshotPrefix(
@@ -85,12 +98,12 @@ export class InMemorySnapshotIndexStore implements SnapshotIndexStore {
 export interface S3SnapshotIndexStoreConfig {
   bucket: string;
   region: string;
-  s3Client?: Pick<S3Client, 'send'>;
+  s3Client?: S3Client;
 }
 
 export class S3SnapshotIndexStore implements SnapshotIndexStore {
   private readonly bucket: string;
-  private readonly s3: Pick<S3Client, 'send'>;
+  private readonly s3: S3Client;
 
   constructor(config: S3SnapshotIndexStoreConfig) {
     this.bucket = config.bucket;
@@ -159,6 +172,41 @@ export class S3SnapshotIndexStore implements SnapshotIndexStore {
       if (m) results.push(m);
     }
     return results;
+  }
+
+  async createUploadUrl(
+    tenantId: string,
+    workerId: string,
+    seq: number,
+    expiresInSeconds = 900,
+  ): Promise<string> {
+    const prefix = buildSnapshotPrefix(tenantId, workerId, seq);
+    return getSignedUrl(
+      this.s3,
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: `${prefix}/state.tar.zst`,
+        ContentType: 'application/zstd',
+      }),
+      { expiresIn: expiresInSeconds },
+    );
+  }
+
+  async createDownloadUrl(
+    tenantId: string,
+    workerId: string,
+    seq: number,
+    expiresInSeconds = 900,
+  ): Promise<string> {
+    const prefix = buildSnapshotPrefix(tenantId, workerId, seq);
+    return getSignedUrl(
+      this.s3,
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: `${prefix}/state.tar.zst`,
+      }),
+      { expiresIn: expiresInSeconds },
+    );
   }
 
   private async getJson<T>(key: string): Promise<T | undefined> {

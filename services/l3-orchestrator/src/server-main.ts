@@ -15,6 +15,7 @@ import {
   GitHubService,
   InMemoryGitHubPatVault,
   SecretsManagerGitHubPatVault,
+  parseGitHubOwnerRepo,
 } from './github/index.js';
 import {
   AwsEc2MachineProvider,
@@ -318,6 +319,48 @@ async function main(): Promise<void> {
     snapshotStore,
     snapshotBucket: stateBucket ?? 'exorig-state',
     sidecarAuthToken: process.env.EXORIG_SIDECAR_TOKEN,
+    resolveCredentialPayload: (tenantId, agentProfile, credentialId) =>
+      tenantService.resolveCredentialPayloadForWorker(
+        tenantId,
+        agentProfile,
+        credentialId,
+      ),
+    resolveProjectBootstrap: async (tenantId, projectId) => {
+      const project = await projectService.getProject(tenantId, projectId);
+      if (project.repos.length === 0) return undefined;
+      const repos = await Promise.all(
+        project.repos.map(async (repo) => {
+          const parsed = parseGitHubOwnerRepo(repo.git_url);
+          let authToken: string | undefined;
+          if (parsed && repo.git_url.toLowerCase().startsWith('https://')) {
+            try {
+              authToken = await githubService.resolveTransientGitToken(
+                tenantId,
+                parsed.owner,
+                parsed.repo,
+              );
+            } catch {
+              authToken = undefined;
+            }
+          }
+          const mountPath = repo.mount_path.startsWith('/workspace/')
+            ? repo.mount_path
+            : `/workspace/${repo.mount_path.replace(/^\/+/, '')}`;
+          return {
+            alias: repo.alias,
+            clone_url: repo.git_url,
+            branch: repo.default_branch,
+            mount_path: mountPath,
+            ...(authToken ? { auth_token: authToken } : {}),
+          };
+        }),
+      );
+      return {
+        repos,
+        git_user_name: 'ExoRig Agent',
+        git_user_email: 'agent@exorig.dev',
+      };
+    },
   });
 
   const firstConfiguredIssuer = oidcIssuerUrl

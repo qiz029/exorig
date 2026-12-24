@@ -180,8 +180,9 @@ Commands:
   byok list                            List legacy default BYOK LLM providers (masked last4 only)
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
-  worker spawn [flags]                 Provision a cloud worker machine (L1 + L3)
+  worker spawn [flags]                 Provision a cloud worker machine (supports --image <ref>, --objective <text>)
   worker list                          List tenant workers and their compute state
+  worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt "...")
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
   worker resume <worker-id> [flags]    Restore worker from S3 snapshot (optionally switching --agent)
   dcv <worker-id>                      Fetch NICE DCV stream ticket URL and open browser
@@ -731,19 +732,21 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | stop | resume")
+		return errors.New("worker requires a subcommand: spawn | list | prompt | stop | resume")
 	}
 	switch args[0] {
 	case "spawn":
 		return runWorkerSpawn(ctx, args[1:], deps)
 	case "list":
 		return runWorkerList(ctx, args[1:], deps)
+	case "prompt":
+		return runWorkerPrompt(ctx, args[1:], deps)
 	case "stop":
 		return runWorkerStop(ctx, args[1:], deps)
 	case "resume":
 		return runWorkerResume(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, stop, or resume)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, stop, or resume)", args[0])
 	}
 }
 
@@ -756,12 +759,14 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	preset := fs.String("preset", "", "Optional machine preset: code-cpu|gpu-render|desktop-gpu")
 	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
 	provider := fs.String("provider", "auto", "Compute provider: auto|aws-ec2|modal")
+	objective := fs.String("objective", "", "Optional initial objective/prompt for the worker")
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
 	pricing := fs.String("pricing", "spot", "Pricing mode: spot|on-demand")
 	name := fs.String("name", "", "Optional worker name")
-	imageID := fs.String("image-id", "", "Optional golden AMI ID")
+	imageRef := fs.String("image", "", "Optional custom container/environment image reference (e.g. ECR or registry tag)")
+	imageID := fs.String("image-id", "", "Alias for --image (optional container/AMI image reference)")
 	scratchNVMe := fs.Bool("scratch-nvme", false, "Attach local NVMe scratch disk")
 	ttlIdle := fs.Int("ttl-idle", 20, "Idle timeout in minutes")
 	ttlMax := fs.Int("ttl-max", 240, "Max lifetime in minutes")
@@ -848,17 +853,23 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		return err
 	}
 
+	resolvedImage := strings.TrimSpace(*imageRef)
+	if resolvedImage == "" {
+		resolvedImage = strings.TrimSpace(*imageID)
+	}
+
 	worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
 		ProjectID:      strings.TrimSpace(*projectID),
 		Name:           *name,
 		Agent:          *agent,
 		CredentialID:   strings.TrimSpace(*credentialID),
 		Provider:       *provider,
+		Objective:      strings.TrimSpace(*objective),
 		OS:             resolvedOS,
 		Compute:        resolvedCompute,
 		Display:        resolvedDisplay,
 		Pricing:        *pricing,
-		ImageID:        *imageID,
+		ImageID:        resolvedImage,
 		ScratchNVMe:    resolvedScratch,
 		TTLIdleMinutes: *ttlIdle,
 		TTLMaxMinutes:  *ttlMax,
@@ -897,6 +908,50 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 		return writeJSON(deps.Out, workers)
 	}
 	return renderWorkersTable(deps.Out, workers)
+}
+
+func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker prompt", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	promptText := fs.String("prompt", "", "Prompt instruction to send to the worker")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	p := strings.TrimSpace(*promptText)
+	if p == "" {
+		if workerID != "" && fs.NArg() > 0 && fs.Arg(0) != workerID {
+			p = strings.TrimSpace(strings.Join(fs.Args(), " "))
+		} else if fs.NArg() > 1 {
+			p = strings.TrimSpace(strings.Join(fs.Args()[1:], " "))
+		}
+	}
+	if workerID == "" || p == "" {
+		return errors.New(`usage: exorig worker prompt <worker-id> --prompt "<instruction>"`)
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.PromptWorker(ctx, workerID, p)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Worker %s finished (stop_reason=%s)\n", workerID, fallbackStr(res.StopReason, "completed"))
+	if res.Output != "" {
+		fmt.Fprintln(deps.Out, res.Output)
+	} else if res.Summary != "" {
+		fmt.Fprintln(deps.Out, res.Summary)
+	}
+	return nil
 }
 
 func runWorkerStop(ctx context.Context, args []string, deps Dependencies) error {

@@ -1,0 +1,316 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gorilla/websocket"
+)
+
+func initBareRepoForSidecarTest(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	bareDir := filepath.Join(root, "repo.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd := func(dir string, args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGitCmd(bareDir, "init", "--bare", "--initial-branch=main")
+	seed := filepath.Join(root, "seed")
+	runGitCmd(root, "clone", bareDir, seed)
+	if err := os.WriteFile(filepath.Join(seed, "hello.txt"), []byte("hello from bare repo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(seed, "add", "--all")
+	runGitCmd(seed, "-c", "user.name=Seed", "-c", "user.email=seed@exorig.dev", "commit", "-m", "seed")
+	runGitCmd(seed, "push", "origin", "HEAD:refs/heads/main")
+	return bareDir
+}
+
+func TestParseServePortFlag(t *testing.T) {
+	cfg, err := parseServeFlags([]string{"--port", "9443", "--workspace", "/workspace", "--scratch", "/scratch"})
+	if err != nil {
+		t.Fatalf("parseServeFlags failed: %v", err)
+	}
+	if cfg.ListenAddr != ":9443" || cfg.WorkspaceDir != "/workspace" || cfg.ScratchDir != "/scratch" {
+		t.Fatalf("unexpected serve config: %+v", cfg)
+	}
+}
+
+func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testing.T) {
+	wsDir := t.TempDir()
+	homeDir := t.TempDir()
+	stateDir := t.TempDir()
+	token := "sidecar-super-secret-bearer-token"
+
+	// Mock presigned S3 upload/download server.
+	var snapMu sync.Mutex
+	var snapBlob []byte
+	presignedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			snapMu.Lock()
+			snapBlob = body
+			snapMu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			snapMu.Lock()
+			data := append([]byte(nil), snapBlob...)
+			snapMu.Unlock()
+			_, _ = w.Write(data)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer presignedSrv.Close()
+
+	sidecar, err := newSidecarServer(serveConfig{
+		ListenAddr:   ":0",
+		Mode:         "headless",
+		WorkspaceDir: wsDir,
+		ScratchDir:   t.TempDir(),
+		Profile:      "claude-code",
+		AuthToken:    token,
+		StateDir:     stateDir,
+	}, homeDir, presignedSrv.Client())
+	if err != nil {
+		t.Fatalf("newSidecarServer failed: %v", err)
+	}
+	defer sidecar.Cleanup()
+
+	srv := httptest.NewServer(sidecar)
+	defer srv.Close()
+
+	// 1. GET /healthz MUST be unauthenticated and return 200 OK.
+	resp, err := srv.Client().Get(srv.URL + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on unauthenticated /healthz, got resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// 2. All protected endpoints MUST return 401 without valid Bearer token.
+	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/snapshot/upload", "/snapshot/restore"} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+ep, strings.NewReader(`{}`))
+		r, err := srv.Client().Do(req)
+		if err != nil || r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 without bearer on %s, got resp=%v err=%v", ep, r, err)
+		}
+		r.Body.Close()
+	}
+
+	authedPost := func(path string, body any) (*http.Response, []byte) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		r, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", path, err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		return r, raw
+	}
+
+	// 3. POST /credentials: inject Anthropic oauth_subscription (env) + OpenAI oauth_subscription JSON bundle (0600 file).
+	claudeSecret := "sk-ant-oat01-super-secret-claude-token"
+	r, raw := authedPost("/credentials", map[string]string{
+		"provider":       "anthropic",
+		"auth_mode":      "oauth_subscription",
+		"secret_payload": claudeSecret,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /credentials anthropic failed: %d %s", r.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), claudeSecret) {
+		t.Fatalf("SECURITY VIOLATION: secret_payload echoed in /credentials response: %s", string(raw))
+	}
+
+	codexBundle := `{"access_token":"codex-secret-json-token"}`
+	r, raw = authedPost("/credentials", map[string]string{
+		"provider":       "openai",
+		"auth_mode":      "oauth_subscription",
+		"secret_payload": codexBundle,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /credentials openai bundle failed: %d %s", r.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), "codex-secret-json-token") {
+		t.Fatalf("SECURITY VIOLATION: bundle secret echoed in /credentials response")
+	}
+	codexAuthFile := filepath.Join(homeDir, ".codex", "auth.json")
+	info, err := os.Stat(codexAuthFile)
+	if err != nil {
+		t.Fatalf("expected ~/.codex/auth.json written: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on %s, got %o", codexAuthFile, info.Mode().Perm())
+	}
+
+	// 4. POST /workspace/bootstrap: reject path traversal with 400, clone real local bare repo cleanly.
+	r, raw = authedPost("/workspace/bootstrap", map[string]any{
+		"repos": []map[string]string{
+			{"alias": "evil", "clone_url": "/tmp/unused", "mount_path": "../escape"},
+		},
+	})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal mount_path, got %d %s", r.StatusCode, string(raw))
+	}
+
+	bareRepo := initBareRepoForSidecarTest(t)
+	r, raw = authedPost("/workspace/bootstrap", map[string]any{
+		"repos": []map[string]string{
+			{"alias": "demo", "clone_url": bareRepo, "branch": "main", "mount_path": "demo"},
+		},
+		"git_user_name":  "ExoRig Worker",
+		"git_user_email": "worker@exorig.dev",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /workspace/bootstrap failed: %d %s", r.StatusCode, string(raw))
+	}
+	clonedFile, err := os.ReadFile(filepath.Join(wsDir, "demo", "hello.txt"))
+	if err != nil || string(clonedFile) != "hello from bare repo\n" {
+		t.Fatalf("expected cloned file in workspace, got %q err=%v", string(clonedFile), err)
+	}
+
+	// 5. Real subprocess execution + streaming over /acp WebSocket using EXORIG_CLAUDE_CMD override.
+	if runtime.GOOS != "windows" {
+		fakeClaude := filepath.Join(t.TempDir(), "fake-claude.sh")
+		script := "#!/bin/sh\n" +
+			"echo \"chunk-1: cwd=$(pwd)\"\n" +
+			"if [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then echo \"chunk-2: oauth=present\"; else echo \"chunk-2: oauth=missing\"; fi\n" +
+			"echo \"stderr-note\" >&2\n"
+		if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("EXORIG_CLAUDE_CMD", fakeClaude)
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/acp"
+		// Unauthenticated WS dial rejected.
+		if _, wsResp, err := websocket.DefaultDialer.Dial(wsURL, nil); err == nil || wsResp == nil || wsResp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauthenticated /acp dial, got resp=%v err=%v", wsResp, err)
+		}
+
+		hdrs := http.Header{}
+		hdrs.Set("Authorization", "Bearer "+token)
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdrs)
+		if err != nil {
+			t.Fatalf("authenticated /acp dial failed: %v", err)
+		}
+		defer conn.Close()
+
+		// session/new with cwd=/workspace/demo
+		newMsg, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "session/new",
+			"params":  map[string]any{"cwd": filepath.Join(wsDir, "demo"), "profile": "claude-code"},
+		})
+		if err := conn.WriteMessage(websocket.TextMessage, newMsg); err != nil {
+			t.Fatal(err)
+		}
+		_, newRaw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var newResp struct {
+			Result struct {
+				SessionID string `json:"sessionId"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(newRaw, &newResp)
+		if newResp.Result.SessionID == "" {
+			t.Fatalf("missing sessionId in session/new response: %s", string(newRaw))
+		}
+
+		// session/prompt -> expect streamed session/update notifications + final end_turn response.
+		promptMsg, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "session/prompt",
+			"params": map[string]any{
+				"sessionId": newResp.Result.SessionID,
+				"prompt":    []map[string]string{{"type": "text", "text": "inspect repo"}},
+			},
+		})
+		if err := conn.WriteMessage(websocket.TextMessage, promptMsg); err != nil {
+			t.Fatal(err)
+		}
+
+		var updates []string
+		var finalResp map[string]any
+		for {
+			_, frame, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("read /acp frame failed: %v", err)
+			}
+			var msg map[string]any
+			_ = json.Unmarshal(frame, &msg)
+			if msg["method"] == "session/update" {
+				updates = append(updates, string(frame))
+				continue
+			}
+			finalResp = msg
+			break
+		}
+		if len(updates) < 2 {
+			t.Fatalf("expected streamed session/update chunks, got %v", updates)
+		}
+		joinedUpdates := strings.Join(updates, "\n")
+		if !strings.Contains(joinedUpdates, "oauth=present") || !strings.Contains(joinedUpdates, "stderr-note") {
+			t.Fatalf("expected injected env & stderr streaming in session/update, got:\n%s", joinedUpdates)
+		}
+		resMap, _ := finalResp["result"].(map[string]any)
+		if resMap["stopReason"] != "end_turn" {
+			t.Fatalf("expected stopReason=end_turn, got %+v", finalResp)
+		}
+	}
+
+	// 6. POST /snapshot/upload and POST /snapshot/restore against mock presigned server.
+	if err := os.WriteFile(filepath.Join(stateDir, "agent-state.json"), []byte(`{"turn":7}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, raw = authedPost("/snapshot/upload", map[string]string{
+		"upload_url": presignedSrv.URL + "/snap.tar.zst",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /snapshot/upload failed: %d %s", r.StatusCode, string(raw))
+	}
+
+	restoreDir := t.TempDir()
+	r, raw = authedPost("/snapshot/restore", map[string]string{
+		"download_url": presignedSrv.URL + "/snap.tar.zst",
+		"target_dir":   restoreDir,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /snapshot/restore failed: %d %s", r.StatusCode, string(raw))
+	}
+	restoredBytes, err := os.ReadFile(filepath.Join(restoreDir, "agent-state.json"))
+	if err != nil || string(restoredBytes) != `{"turn":7}` {
+		t.Fatalf("unexpected restored state: %q err=%v", string(restoredBytes), err)
+	}
+
+	// 7. Cleanup zeroes and removes injected 0600 credential files.
+	sidecar.Cleanup()
+	if _, err := os.Stat(codexAuthFile); !os.IsNotExist(err) {
+		t.Fatalf("expected ~/.codex/auth.json removed on sidecar cleanup")
+	}
+}

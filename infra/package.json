@@ -4,6 +4,7 @@
   "private": true,
   "description": "ExoRig L0 Cloud Substrate and L1 Machine Runtime infrastructure (AWS CDK v2 + Packer)",
   "scripts": {
+    "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

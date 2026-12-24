@@ -1,0 +1,73 @@
+# ExoRig Generic Linux Worker Image (`exorig/worker-linux`)
+
+Domain-agnostic `linux/amd64` base worker container image for cloud compute runtimes (Modal Sandboxes and AWS EC2 headless Linux workers).
+
+## Included Runtime Components
+
+- **Go Binaries (`/usr/local/bin/`)**:
+  - `exorig-sidecar`: HTTP/ACP WebSocket worker daemon listening on port `9443` (`/healthz`, `/acp`, `/credentials`, `/workspace/bootstrap`, `/snapshot/upload`, `/snapshot/restore`)
+  - `exorig`: ExoRig CLI binary
+- **Base OS & Developer Utilities (`debian:bookworm-slim`)**:
+  - `tini` (PID 1 init), `ca-certificates`, `curl`, `git`, `openssh-client`, `zstd`, `tar`, `jq`, `ripgrep`, `python3`, `python3-venv`, `python3-pip`, `procps`
+- **Node.js 22 LTS & Coding Agent CLIs**:
+  - `@anthropic-ai/claude-code` (`claude`)
+  - `@openai/codex` (`codex`)
+- **Directories**:
+  - `/workspace`: mounted repository workspace root
+  - `/scratch`: ephemeral fast scratch directory
+
+## Build Locally (`linux/amd64`)
+
+Run from the monorepo root so the multi-stage build can compile both `services/l3-worker-sidecar` and `apps/cli`:
+
+```bash
+docker buildx build \
+  --platform linux/amd64 \
+  -f infra/images/worker-linux/Dockerfile \
+  --build-arg EXORIG_CLI_VERSION=0.1.1 \
+  --build-arg EXORIG_CLI_COMMIT="$(git rev-parse --short HEAD)" \
+  --build-arg EXORIG_CLI_BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -t exorig/worker-linux:latest \
+  --load .
+```
+
+## Push to Private AWS ECR (`us-east-2`)
+
+Ensure `ExorigHubRuntimeStack` has provisioned the `exorig/worker-linux` ECR repository:
+
+```bash
+ECR_REGISTRY="908244052941.dkr.ecr.us-east-2.amazonaws.com"
+
+aws ecr get-login-password --region us-east-2 --profile exorig \
+  | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+
+docker buildx build \
+  --platform linux/amd64 \
+  --push \
+  -f infra/images/worker-linux/Dockerfile \
+  --build-arg EXORIG_CLI_VERSION=0.1.1 \
+  --build-arg EXORIG_CLI_COMMIT="$(git rev-parse --short HEAD)" \
+  --build-arg EXORIG_CLI_BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -t "${ECR_REGISTRY}/exorig/worker-linux:latest" \
+  -t "${ECR_REGISTRY}/exorig/worker-linux:$(git rev-parse --short HEAD)" \
+  .
+```
+
+## Local Smoke Check
+
+```bash
+docker run --rm -d --name worker-smoke -p 9443:9443 exorig/worker-linux:latest
+curl -fsS http://127.0.0.1:9443/healthz
+docker exec worker-smoke exorig version --json
+docker exec worker-smoke node --version
+docker stop worker-smoke
+```
+
+## Layering Custom Environment Packs
+
+Higher-level workload images can extend this base image via:
+
+```dockerfile
+ARG BASE_IMAGE=908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest
+FROM ${BASE_IMAGE}
+```

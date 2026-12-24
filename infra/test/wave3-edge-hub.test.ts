@@ -708,3 +708,57 @@ describe('Wave 11: Hub-only platform GitHub App secret IAM & L2 Gateway URL wiri
     }
   });
 });
+
+describe('Wave 13: Worker Linux & Packs ECR Repositories + Hub ECR Token/Pull IAM', () => {
+  it('provisions exorig/worker-linux and exorig/packs ECR repos and grants HubControlPlanePolicy ECR GetAuthorizationToken + exorig/* pull permissions', () => {
+    const { hubTemplate } = synthWave3Stacks(true);
+
+    hubTemplate.hasResourceProperties('AWS::ECR::Repository', {
+      RepositoryName: 'exorig/worker-linux',
+      ImageScanningConfiguration: { ScanOnPush: true },
+    });
+
+    hubTemplate.hasResourceProperties('AWS::ECR::Repository', {
+      RepositoryName: 'exorig/packs',
+      ImageScanningConfiguration: { ScanOnPush: true },
+    });
+
+    hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowEcrGetAuthorizationToken',
+            Effect: 'Allow',
+            Action: 'ecr:GetAuthorizationToken',
+            Resource: '*',
+          }),
+          Match.objectLike({
+            Sid: 'AllowPullExorigEcrRepositories',
+            Effect: 'Allow',
+            Action: [
+              'ecr:BatchCheckLayerAvailability',
+              'ecr:GetDownloadUrlForLayer',
+              'ecr:BatchGetImage',
+              'ecr:DescribeRepositories',
+              'ecr:DescribeImages',
+            ],
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':ecr:us-east-2:908244052941:repository/exorig/*',
+                ],
+              ],
+            },
+          }),
+        ]),
+      },
+    });
+
+    hubTemplate.hasOutput('WorkerLinuxRepoUri', {});
+    hubTemplate.hasOutput('PacksRepoUri', {});
+  });
+});

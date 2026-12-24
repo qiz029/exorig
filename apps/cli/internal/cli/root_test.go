@@ -61,6 +61,16 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 					Display:  req.Display,
 					Provider: req.Provider,
 					Pricing:  req.Pricing,
+					ImageID:  req.ImageID,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-new-99/prompt":
+			var req api.PromptWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"stopReason": "end_turn",
+					"output":     "Executed: " + req.Prompt,
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":
@@ -396,6 +406,17 @@ func TestCLIEndToEndCommands(t *testing.T) {
 	// worker spawn invalid enum
 	if _, err := run("worker", "spawn", "--agent", "invalid-agent"); err == nil {
 		t.Fatal("expected error for invalid --agent enum")
+	}
+
+	// worker spawn with custom --image & follow-up worker prompt
+	out, err = run("--json", "worker", "spawn", "--agent", "claude-code", "--preset", "gpu-render", "--provider", "modal", "--image", "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest")
+	if err != nil || !strings.Contains(out, `"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"`) {
+		t.Fatalf("worker spawn --image failed: err=%v out=%q", err, out)
+	}
+
+	out, err = run("worker", "prompt", "wrk-new-99", "--prompt", "Verify workspace build")
+	if err != nil || !strings.Contains(out, "Executed: Verify workspace build") {
+		t.Fatalf("worker prompt failed: err=%v out=%q", err, out)
 	}
 
 	// worker list

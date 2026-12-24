@@ -90,6 +90,30 @@ func TestResolveBuiltinProfiles(t *testing.T) {
 	}
 }
 
+func TestBuildAgentCommandProfiles(t *testing.T) {
+	noEnv := func(string) string { return "" }
+
+	claudeSpec, err := BuildAgentCommand("claude-code", "fix tests", noEnv)
+	if err != nil || claudeSpec.Executable != "claude" || len(claudeSpec.Args) < 5 || claudeSpec.Args[0] != "-p" || claudeSpec.Args[1] != "fix tests" {
+		t.Fatalf("unexpected claude-code command: %+v err=%v", claudeSpec, err)
+	}
+
+	codexSpec, err := BuildAgentCommand("codex", "fix tests", noEnv)
+	if err != nil || codexSpec.Executable != "codex" || len(codexSpec.Args) < 3 || codexSpec.Args[0] != "exec" {
+		t.Fatalf("unexpected codex command: %+v err=%v", codexSpec, err)
+	}
+
+	agSpec, err := BuildAgentCommand("antigravity", "fix tests", func(k string) string {
+		if k == "EXORIG_ANTIGRAVITY_CMD" {
+			return "/opt/bin/antigravity --headless"
+		}
+		return ""
+	})
+	if err != nil || agSpec.Executable != "/opt/bin/antigravity" || len(agSpec.Args) != 2 || agSpec.Args[0] != "--headless" || agSpec.Args[1] != "fix tests" {
+		t.Fatalf("unexpected antigravity command: %+v err=%v", agSpec, err)
+	}
+}
+
 func TestBridgeStdioToWebSocket(t *testing.T) {
 	bridge, err := New(Config{
 		Command:   os.Args[0],

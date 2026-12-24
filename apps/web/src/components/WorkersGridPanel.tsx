@@ -172,6 +172,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     compute: initialPreset.compute,
     display: initialPreset.display,
     pricing: 'spot',
+    image_id: '',
     scratch_nvme: initialPreset.scratch_nvme,
     ttl_idle_minutes: 20,
     ttl_max_minutes: 240,
@@ -216,11 +217,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     const parsedTtl = Number.parseInt(ttlIdleDraft, 10);
     const ttlIdleMinutes =
       Number.isFinite(parsedTtl) ? Math.min(120, Math.max(5, parsedTtl)) : spawnForm.ttl_idle_minutes;
-    onSpawnWorker({ ...spawnForm, ttl_idle_minutes: ttlIdleMinutes, project_id: activeProjectId });
+    const customImage = spawnForm.image_id?.trim() || undefined;
+    onSpawnWorker({
+      ...spawnForm,
+      image_id: customImage,
+      ttl_idle_minutes: ttlIdleMinutes,
+      project_id: activeProjectId,
+    });
     setSpawnModalOpen(false);
     setTtlIdleDraft(String(ttlIdleMinutes));
     setSpawnForm((prev) => ({
       ...prev,
+      image_id: '',
       ttl_idle_minutes: ttlIdleMinutes,
       name: `agent-${Math.floor(10 + Math.random() * 89)}`,
     }));
@@ -642,6 +650,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         className="rounded border-slate-700 bg-[#090b10]"
                       />
                       Fast NVMe Scratch
+                    </label>
+
+                    <label className="space-y-1 col-span-2 sm:col-span-5">
+                      <span className="text-slate-400">Environment Image (optional)</span>
+                      <input
+                        type="text"
+                        value={spawnForm.image_id ?? ''}
+                        onChange={(e) => setSpawnForm({ ...spawnForm, image_id: e.target.value })}
+                        placeholder="Default cloud image (or custom ECR/registry tag)"
+                        spellCheck={false}
+                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
                     </label>
                   </div>
                 )}

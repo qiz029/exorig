@@ -169,3 +169,87 @@ func TestWrappedL3EnvelopesAlignment(t *testing.T) {
 		t.Fatalf("unexpected BYOK wrapped result: %+v", byok)
 	}
 }
+
+func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
+	var capturedImageID string
+	var capturedPrompt string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			var body struct {
+				AgentProfile string `json:"agentProfile"`
+				Objective    string `json:"objective"`
+				MachineSpec  struct {
+					ImageID string `json:"imageId"`
+					Compute string `json:"compute"`
+				} `json:"machineSpec"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			capturedImageID = body.MachineSpec.ImageID
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":       "wrk-custom-img",
+					"agentProfile":   body.AgentProfile,
+					"actualProvider": "modal",
+					"state":          "running",
+					"machineSpec": map[string]any{
+						"os":      "linux",
+						"compute": body.MachineSpec.Compute,
+						"display": "headless",
+						"imageId": body.MachineSpec.ImageID,
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-custom-img/prompt":
+			var body PromptWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			capturedPrompt = body.Prompt
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"stopReason": "end_turn",
+					"output":     "All checks passed.",
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok-123", "tenant-live")
+	c.HTTPClient = srv.Client()
+
+	imageTag := "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"
+	worker, err := c.SpawnWorker(context.Background(), SpawnWorkerRequest{
+		Agent:     "claude-code",
+		Provider:  "modal",
+		OS:        "linux",
+		Compute:   "gpu-l4",
+		Display:   "headless",
+		Pricing:   "spot",
+		ImageID:   imageTag,
+		Objective: "Inspect repository",
+	})
+	if err != nil {
+		t.Fatalf("SpawnWorker failed: %v", err)
+	}
+	if capturedImageID != imageTag {
+		t.Fatalf("expected machineSpec.imageId=%q, got %q", imageTag, capturedImageID)
+	}
+	if worker.WorkerID != "wrk-custom-img" || worker.Spec.ImageID != imageTag {
+		t.Fatalf("unexpected decoded worker: %+v", worker)
+	}
+
+	res, err := c.PromptWorker(context.Background(), "wrk-custom-img", "Run unit tests")
+	if err != nil {
+		t.Fatalf("PromptWorker failed: %v", err)
+	}
+	if capturedPrompt != "Run unit tests" {
+		t.Fatalf("expected prompt 'Run unit tests', got %q", capturedPrompt)
+	}
+	if res.StopReason != "end_turn" || res.Output != "All checks passed." {
+		t.Fatalf("unexpected prompt result: %+v", res)
+	}
+}

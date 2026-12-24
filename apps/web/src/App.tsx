@@ -814,7 +814,7 @@ export const ConsoleShell: React.FC = () => {
         display: input.display,
         scratch_nvme: input.scratch_nvme,
         pricing: input.pricing,
-        image_id: input.os === 'windows' ? 'ami-windows-desktop-default' : 'ami-linux-default',
+        image_id: input.image_id?.trim() || '',
         ttl_idle_minutes: input.ttl_idle_minutes,
         ttl_max_minutes: input.ttl_max_minutes,
       },

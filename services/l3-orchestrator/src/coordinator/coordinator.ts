@@ -56,6 +56,26 @@ export interface ResumeWorkerInput {
   sidecarAuthToken?: string;
 }
 
+export interface WorkerCredentialPayload {
+  provider: 'anthropic' | 'openai' | 'google';
+  auth_mode: 'api_key' | 'oauth_token' | 'auth_bundle';
+  secret_value: string;
+}
+
+export interface WorkspaceBootstrapRepo {
+  alias: string;
+  clone_url: string;
+  branch: string;
+  mount_path: string;
+  auth_token?: string;
+}
+
+export interface WorkspaceBootstrapPayload {
+  repos: WorkspaceBootstrapRepo[];
+  git_user_name?: string;
+  git_user_email?: string;
+}
+
 export interface CoordinatorConfig {
   machineProvider: MachineProvider;
   snapshotStore: SnapshotIndexStore;
@@ -65,6 +85,16 @@ export interface CoordinatorConfig {
   defaultCwd?: string;
   sidecarAuthToken?: string;
   acpClientFactory?: (url: string, authToken?: string) => AcpClient;
+  resolveCredentialPayload?: (
+    tenantId: string,
+    agentProfile: AgentProfileId,
+    credentialId: string,
+  ) => Promise<WorkerCredentialPayload | undefined>;
+  resolveProjectBootstrap?: (
+    tenantId: string,
+    projectId: string,
+  ) => Promise<WorkspaceBootstrapPayload | undefined>;
+  fetchFn?: typeof fetch;
 }
 
 export interface ApprovalEvent {
@@ -96,6 +126,7 @@ interface WorkerRuntime {
   record: WorkerRecord;
   client?: AcpClient;
   cwd: string;
+  explicitCwd: boolean;
   mcpServers: McpServerConfig[];
   vcsRevision: string;
   activeLeases: string[];
@@ -103,6 +134,7 @@ interface WorkerRuntime {
   artifactUrls: string[];
   pendingDeferreds: Map<string, PendingApprovalDeferred>;
   injectedHandoff?: HandoffDocument;
+  sidecarHttpUrl?: string;
   sidecarAuthToken?: string;
 }
 
@@ -130,6 +162,9 @@ export class CoordinatorEngine extends EventEmitter {
     url: string,
     authToken?: string,
   ) => AcpClient;
+  private readonly resolveCredentialPayload?: CoordinatorConfig['resolveCredentialPayload'];
+  private readonly resolveProjectBootstrap?: CoordinatorConfig['resolveProjectBootstrap'];
+  private readonly fetchFn: typeof fetch;
   private readonly workers = new Map<string, WorkerRuntime>();
 
   constructor(config: CoordinatorConfig) {
@@ -144,6 +179,9 @@ export class CoordinatorEngine extends EventEmitter {
     this.acpClientFactory =
       config.acpClientFactory ??
       ((url, authToken) => new AcpClient({ url, authToken }));
+    this.resolveCredentialPayload = config.resolveCredentialPayload;
+    this.resolveProjectBootstrap = config.resolveProjectBootstrap;
+    this.fetchFn = config.fetchFn ?? fetch;
   }
 
   listWorkers(tenantId: string, projectId?: string): WorkerRecord[] {
@@ -231,6 +269,7 @@ export class CoordinatorEngine extends EventEmitter {
     const rt: WorkerRuntime = {
       record,
       cwd: input.cwd ?? this.defaultCwd,
+      explicitCwd: Boolean(input.cwd),
       mcpServers: input.mcpServers ?? [],
       vcsRevision: input.vcsRevision ?? 'rev-initial',
       activeLeases: [...(input.activeLeases ?? [])],
@@ -241,7 +280,10 @@ export class CoordinatorEngine extends EventEmitter {
     };
     this.workers.set(workerId, rt);
 
-    await this.bootAndAttachSession(rt, { spawnNewMachine: true });
+    await this.bootAndAttachSession(rt, {
+      spawnNewMachine: true,
+      dispatchInitialObjective: true,
+    });
     return structuredClone(rt.record);
   }
 
@@ -298,6 +340,7 @@ export class CoordinatorEngine extends EventEmitter {
     const res = await rt.client.sessionPrompt({
       sessionId: rt.record.acpSessionId,
       prompt: [{ type: 'text', text }],
+      profile: rt.record.agentProfile,
     });
 
     rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
@@ -344,6 +387,7 @@ export class CoordinatorEngine extends EventEmitter {
         if (rt.client?.isConnected && rt.record.acpSessionId) {
           await rt.client.sessionPrompt({
             sessionId: rt.record.acpSessionId,
+            profile: rt.record.agentProfile,
             prompt: [
               {
                 type: 'text',
@@ -458,7 +502,7 @@ export class CoordinatorEngine extends EventEmitter {
 
   private async bootAndAttachSession(
     rt: WorkerRuntime,
-    opts: { spawnNewMachine: boolean },
+    opts: { spawnNewMachine: boolean; dispatchInitialObjective?: boolean },
   ): Promise<void> {
     this.transition(rt, 'provisioning', 'boot_machine');
 
@@ -471,13 +515,17 @@ export class CoordinatorEngine extends EventEmitter {
       ) {
         handle = await this.machineProvider.start(rt.record.machineId);
       } else {
-        handle = await this.machineProvider.spawn(
-          rt.record.tenantId,
-          rt.record.machineSpec,
-        );
+        handle = await this.machineProvider.spawn(rt.record.tenantId, {
+          ...rt.record.machineSpec,
+          workerId: rt.record.workerId,
+        });
       }
 
       rt.record.machineId = handle.machineId;
+      rt.sidecarHttpUrl = handle.sidecarHttpUrl;
+      if (handle.sidecarAuthToken) {
+        rt.sidecarAuthToken = handle.sidecarAuthToken;
+      }
       if (handle.actualProvider ?? handle.actual_provider) {
         const provider = handle.actualProvider ?? handle.actual_provider;
         rt.record.actualProvider = provider;
@@ -489,6 +537,82 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.routing_reason = reason;
       }
       this.transition(rt, 'restoring', 'attach_acp_and_restore_state');
+
+      const latestSnapshot = await this.snapshotStore.getLatest(
+        rt.record.tenantId,
+        rt.record.workerId,
+      );
+
+      // Real cloud sidecar bootstrap sequence (skipped gracefully when no HTTP sidecar URL)
+      if (rt.sidecarHttpUrl) {
+        if (latestSnapshot && this.snapshotStore.createDownloadUrl) {
+          const downloadUrl = await this.snapshotStore.createDownloadUrl(
+            rt.record.tenantId,
+            rt.record.workerId,
+            latestSnapshot.seq,
+          );
+          if (downloadUrl) {
+            await this.postSidecarJson(
+              rt.sidecarHttpUrl,
+              '/snapshot/restore',
+              rt.sidecarAuthToken,
+              { download_url: downloadUrl },
+            );
+          }
+        }
+
+        const credId = rt.record.credential_id ?? rt.record.credentialId;
+        if (credId && this.resolveCredentialPayload) {
+          const payload = await this.resolveCredentialPayload(
+            rt.record.tenantId,
+            rt.record.agentProfile,
+            credId,
+          );
+          if (payload) {
+            const sidecarAuthMode =
+              payload.auth_mode === 'api_key'
+                ? 'api_key'
+                : 'oauth_subscription';
+            await this.postSidecarJson(
+              rt.sidecarHttpUrl,
+              '/credentials',
+              rt.sidecarAuthToken,
+              {
+                provider: payload.provider,
+                auth_mode: sidecarAuthMode,
+                secret_payload: payload.secret_value,
+              },
+            );
+          }
+        }
+
+        const projectId = rt.record.project_id ?? rt.record.projectId;
+        if (projectId && this.resolveProjectBootstrap) {
+          const bootstrap = await this.resolveProjectBootstrap(
+            rt.record.tenantId,
+            projectId,
+          );
+          if (bootstrap && bootstrap.repos.length > 0) {
+            await this.postSidecarJson(
+              rt.sidecarHttpUrl,
+              '/workspace/bootstrap',
+              rt.sidecarAuthToken,
+              bootstrap,
+            );
+            if (!rt.explicitCwd) {
+              const first = bootstrap.repos[0];
+              const mountPath = first.mount_path.trim();
+              if (mountPath.startsWith('/workspace/')) {
+                rt.cwd = mountPath;
+              } else if (mountPath.length > 0) {
+                rt.cwd = `/workspace/${mountPath.replace(/^\/+/, '')}`;
+              } else {
+                rt.cwd = `/workspace/${first.alias}`;
+              }
+            }
+          }
+        }
+      }
 
       const wsUrl = handle.sidecarWsUrl;
       if (!wsUrl) {
@@ -517,10 +641,6 @@ export class CoordinatorEngine extends EventEmitter {
       rt.client = client;
 
       const initResult = await client.initialize();
-      const latestSnapshot = await this.snapshotStore.getLatest(
-        rt.record.tenantId,
-        rt.record.workerId,
-      );
 
       let resumeMode: ResumeMode;
       let sessionId: string;
@@ -537,6 +657,7 @@ export class CoordinatorEngine extends EventEmitter {
           sessionId: latestSnapshot.acpSessionId,
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
+          profile: rt.record.agentProfile,
         });
         sessionId = loaded.sessionId;
         resumeMode = 'session_load';
@@ -545,6 +666,7 @@ export class CoordinatorEngine extends EventEmitter {
         const created = await client.sessionNew({
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
+          profile: rt.record.agentProfile,
           metadata: {
             handoff: latestSnapshot.handoff,
             previousAgent: latestSnapshot.agentProfile,
@@ -557,6 +679,7 @@ export class CoordinatorEngine extends EventEmitter {
 
         await client.sessionPrompt({
           sessionId,
+          profile: rt.record.agentProfile,
           prompt: [
             {
               type: 'text',
@@ -569,6 +692,7 @@ export class CoordinatorEngine extends EventEmitter {
         const created = await client.sessionNew({
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
+          profile: rt.record.agentProfile,
         });
         sessionId = created.sessionId;
         resumeMode = 'fresh';
@@ -584,6 +708,22 @@ export class CoordinatorEngine extends EventEmitter {
       }
 
       this.transition(rt, 'running', `session_ready:${resumeMode}`);
+
+      // Dispatch initial objective automatically on live sidecar workers when non-empty
+      if (
+        opts.dispatchInitialObjective &&
+        rt.sidecarHttpUrl &&
+        rt.record.objective.trim().length > 0
+      ) {
+        const res = await client.sessionPrompt({
+          sessionId,
+          profile: rt.record.agentProfile,
+          prompt: [{ type: 'text', text: rt.record.objective }],
+        });
+        rt.completedSteps.push(
+          `objective:${rt.record.objective.slice(0, 80)} (${res.stopReason})`,
+        );
+      }
     } catch (err) {
       if (rt.client) {
         await rt.client.close().catch(() => undefined);
@@ -593,6 +733,28 @@ export class CoordinatorEngine extends EventEmitter {
         this.transition(rt, 'stopped', 'boot_failed');
       }
       throw err;
+    }
+  }
+
+  private async postSidecarJson(
+    sidecarHttpUrl: string,
+    path: string,
+    authToken: string | undefined,
+    body: unknown,
+  ): Promise<void> {
+    const res = await this.fetchFn(
+      `${sidecarHttpUrl.replace(/\/+$/, '')}${path}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!res.ok) {
+      throw new Error(`Sidecar ${path} failed (HTTP ${res.status})`);
     }
   }
 
@@ -684,6 +846,23 @@ export class CoordinatorEngine extends EventEmitter {
       handoff,
       createdAt: now,
     };
+
+    // Upload native tar.zst via presigned S3 URL when live HTTP sidecar is connected
+    if (rt.sidecarHttpUrl && this.snapshotStore.createUploadUrl) {
+      const uploadUrl = await this.snapshotStore.createUploadUrl(
+        rt.record.tenantId,
+        rt.record.workerId,
+        nextSeq,
+      );
+      if (uploadUrl) {
+        await this.postSidecarJson(
+          rt.sidecarHttpUrl,
+          '/snapshot/upload',
+          rt.sidecarAuthToken,
+          { upload_url: uploadUrl },
+        );
+      }
+    }
 
     await this.snapshotStore.saveManifest(manifest);
     rt.record.latestSnapshotSeq = nextSeq;

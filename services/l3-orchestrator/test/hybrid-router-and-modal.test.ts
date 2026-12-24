@@ -72,7 +72,12 @@ function createFakeModalClient(
       fromName: async (name: string) => ({ appId: `ap-${name}` }) as never,
     },
     images: {
-      fromRegistry: (tag: string) => ({ tag }) as never,
+      fromRegistry: (tag: string, secret?: unknown) =>
+        ({ tag, secret }) as never,
+    },
+    secrets: {
+      fromObject: async (entries: Record<string, string>) =>
+        ({ entries }) as never,
     },
     sandboxes: {
       create: async (_app, image, params) => {
@@ -148,6 +153,7 @@ describe('Wave 9: ModalMachineProvider & HybridMachineRouter', () => {
       budgetGate,
       secretId: 'exorig/platform/modal',
       region: 'us-east-2',
+      bootSidecar: false,
       secretsManagerClient: {
         send: async (cmd: unknown) => {
           if (cmd instanceof GetSecretValueCommand) {

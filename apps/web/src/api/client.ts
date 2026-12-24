@@ -450,6 +450,7 @@ export class ExoRigApiClient {
   }
 
   async spawnWorker(input: SpawnWorkerInput): Promise<WorkerRecord> {
+    const customImage = input.image_id?.trim();
     const raw = await this.request<Record<string, unknown>>('/api/v1/workers', {
       method: 'POST',
       body: JSON.stringify({
@@ -465,10 +466,13 @@ export class ExoRigApiClient {
           compute: input.compute,
           display: input.display,
           provider: input.provider,
+          scratchNvme: input.scratch_nvme,
           scratch_nvme: input.scratch_nvme,
           pricing: input.pricing,
-          image_id: input.os === 'windows' ? 'ami-windows-desktop-default' : 'ami-linux-default',
+          ...(customImage ? { imageId: customImage, image_id: customImage } : {}),
+          ttlIdleMinutes: input.ttl_idle_minutes,
           ttl_idle_minutes: input.ttl_idle_minutes,
+          ttlMaxMinutes: input.ttl_max_minutes,
           ttl_max_minutes: input.ttl_max_minutes,
         },
       }),

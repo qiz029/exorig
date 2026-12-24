@@ -15,6 +15,7 @@ export interface MachineSpec {
   imageId: string;
   ttlIdleMinutes: number;
   ttlMaxMinutes: number;
+  workerId?: string;
   subnetId?: string;
   securityGroupIds?: string[];
   iamInstanceProfileArn?: string;
@@ -39,6 +40,9 @@ export interface MachineHandle {
   routing_reason?: string;
   privateIp?: string;
   sidecarWsUrl?: string;
+  sidecarHttpUrl?: string;
+  /** Ephemeral per-machine Bearer token for sidecar HTTP/WS control plane. Never expose on WorkerRecord. */
+  sidecarAuthToken?: string;
   createdAt: string;
 }
 

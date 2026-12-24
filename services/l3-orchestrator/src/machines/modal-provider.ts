@@ -1,8 +1,16 @@
+import crypto from 'node:crypto';
+import { ECRClient, GetAuthorizationTokenCommand } from '@aws-sdk/client-ecr';
 import {
   GetSecretValueCommand,
   SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
-import { ModalClient, type App, type Image, type Sandbox } from 'modal';
+import {
+  ModalClient,
+  type App,
+  type Image,
+  type Sandbox,
+  type Secret,
+} from 'modal';
 import type {
   ComputeClass,
   DisplayStreamOptions,
@@ -34,6 +42,14 @@ export function estimateModalHourlyUsd(compute: ComputeClass): number {
   return MODAL_COMPUTE_PROFILES[compute]?.hourlyUsd ?? 0.14;
 }
 
+const ECR_REGISTRY_PATTERN =
+  /^(\d{12})\.dkr\.ecr\.([a-z0-9-]+)\.amazonaws\.com\/.+$/i;
+
+export function parseEcrImageRegion(imageTag: string): string | undefined {
+  const match = imageTag.trim().match(ECR_REGISTRY_PATTERN);
+  return match ? match[2] : undefined;
+}
+
 export interface ModalCredentials {
   tokenId: string;
   tokenSecret: string;
@@ -63,7 +79,10 @@ export interface ModalSdkClientLike {
     ): Promise<App>;
   };
   images: {
-    fromRegistry(tag: string): Image;
+    fromRegistry(tag: string, secret?: Secret): Image;
+  };
+  secrets: {
+    fromObject(entries: Record<string, string>): Promise<Secret>;
   };
   sandboxes: {
     create(
@@ -73,6 +92,8 @@ export interface ModalSdkClientLike {
         cpu?: number;
         memoryMiB?: number;
         gpu?: string | string[];
+        command?: string[];
+        secrets?: Secret[];
         timeoutMs?: number;
         idleTimeoutMs?: number;
         encryptedPorts?: number[];
@@ -92,20 +113,35 @@ export interface ModalMachineProviderConfig {
   tokenSecret?: string;
   /** AWS Secrets Manager secret ID holding {"token_id","token_secret"} (default: exorig/platform/modal). */
   secretId?: string;
-  /** AWS region for Secrets Manager credential lookup (default: us-east-2). */
+  /** AWS region for Secrets Manager & ECR lookups (default: us-east-2). */
   region?: string;
   /** Optional injectable SecretsManagerClient for unit tests. */
   secretsManagerClient?: Pick<SecretsManagerClient, 'send'>;
+  /** Optional injectable ECR client factory for unit tests. */
+  ecrClientFactory?: (region: string) => Pick<ECRClient, 'send'>;
   /** Modal App name for worker sandboxes (default: exorig-workers). */
   appName?: string;
   /** Default container image tag when spec.imageId is empty or an AWS AMI ID (default: debian:bookworm-slim). */
   defaultImage?: string;
   /** Worker sidecar port tunneled over HTTPS/WSS (default: 9443). */
   sidecarPort?: number;
+  /** Whether to boot exorig-sidecar and wait for /healthz on spawn (default: true). */
+  bootSidecar?: boolean;
+  /** Timeout waiting for sidecar /healthz HTTP 200 in milliseconds (default: 60000). */
+  healthzTimeoutMs?: number;
+  /** Base poll interval for sidecar /healthz readiness check in milliseconds (default: 500). */
+  healthzPollIntervalMs?: number;
+  /** Optional injectable fetch implementation for /healthz polling in unit tests. */
+  fetchFn?: typeof fetch;
   /** Artifacts S3 bucket for screen recordings. */
   artifactsBucket?: string;
   /** Optional injectable Modal client factory for deterministic unit tests. */
   clientFactory?: (creds: ModalCredentials) => ModalSdkClientLike;
+}
+
+interface CachedEcrAuth {
+  password: string;
+  expiresAtMs: number;
 }
 
 function resolveContainerImageTag(
@@ -126,11 +162,16 @@ export class ModalMachineProvider implements MachineProvider {
   private readonly appName: string;
   private readonly defaultImage: string;
   private readonly sidecarPort: number;
+  private readonly bootSidecar: boolean;
+  private readonly healthzTimeoutMs: number;
+  private readonly healthzPollIntervalMs: number;
+  private readonly fetchFn: typeof fetch;
   private readonly secretId: string;
   private readonly region: string;
   private readonly secretsManager?: Pick<SecretsManagerClient, 'send'>;
 
   private cachedCreds?: ModalCredentials;
+  private readonly ecrAuthCache = new Map<string, CachedEcrAuth>();
   private client?: ModalSdkClientLike;
   private readonly sandboxes = new Map<string, ModalSandboxLike>();
   private readonly handles = new Map<string, MachineHandle>();
@@ -140,6 +181,10 @@ export class ModalMachineProvider implements MachineProvider {
     this.appName = config.appName ?? 'exorig-workers';
     this.defaultImage = config.defaultImage ?? 'debian:bookworm-slim';
     this.sidecarPort = config.sidecarPort ?? 9443;
+    this.bootSidecar = config.bootSidecar ?? true;
+    this.healthzTimeoutMs = config.healthzTimeoutMs ?? 60_000;
+    this.healthzPollIntervalMs = config.healthzPollIntervalMs ?? 500;
+    this.fetchFn = config.fetchFn ?? fetch;
     this.secretId = config.secretId ?? 'exorig/platform/modal';
     this.region = config.region ?? 'us-east-2';
     this.secretsManager = config.secretsManagerClient;
@@ -201,6 +246,47 @@ export class ModalMachineProvider implements MachineProvider {
     return this.cachedCreds;
   }
 
+  /**
+   * Obtains a short-lived AWS ECR Docker registry password via
+   * `ecr:GetAuthorizationToken`, cached in memory until 5 minutes before expiry.
+   * NEVER stores or forwards static AWS IAM keys to Modal.
+   */
+  async resolveEcrRegistryPassword(ecrRegion: string): Promise<string> {
+    const cached = this.ecrAuthCache.get(ecrRegion);
+    const now = Date.now();
+    if (cached && cached.expiresAtMs - 5 * 60_000 > now) {
+      return cached.password;
+    }
+
+    const ecr = this.config.ecrClientFactory
+      ? this.config.ecrClientFactory(ecrRegion)
+      : new ECRClient({ region: ecrRegion });
+    const out = await ecr.send(new GetAuthorizationTokenCommand({}));
+    const authData = out.authorizationData?.[0];
+    if (!authData?.authorizationToken) {
+      throw new Error(
+        `ECR GetAuthorizationToken returned no token for region "${ecrRegion}"`,
+      );
+    }
+
+    const decoded = Buffer.from(authData.authorizationToken, 'base64').toString(
+      'utf8',
+    );
+    const colonIdx = decoded.indexOf(':');
+    const password = colonIdx >= 0 ? decoded.slice(colonIdx + 1) : decoded;
+    if (!password) {
+      throw new Error(
+        `ECR authorization token for region "${ecrRegion}" could not be decoded`,
+      );
+    }
+
+    const expiresAtMs = authData.expiresAt
+      ? authData.expiresAt.getTime()
+      : now + 6 * 3600_000;
+    this.ecrAuthCache.set(ecrRegion, { password, expiresAtMs });
+    return password;
+  }
+
   private async getClient(): Promise<ModalSdkClientLike> {
     if (this.client) return this.client;
     const creds = await this.resolveCredentials();
@@ -234,18 +320,71 @@ export class ModalMachineProvider implements MachineProvider {
       createIfMissing: true,
     });
     const imageTag = resolveContainerImageTag(spec.imageId, this.defaultImage);
-    const image = client.images.fromRegistry(imageTag);
 
-    const timeoutMs = Math.max(60_000, Math.round(spec.ttlMaxMinutes * 60_000));
+    // For private AWS ECR tags, mint a short-lived Docker password via ECR GetAuthorizationToken
+    // and attach an ephemeral Modal Secret (REGISTRY_USERNAME=AWS, REGISTRY_PASSWORD=<token>).
+    const ecrRegion = parseEcrImageRegion(imageTag);
+    let image: Image;
+    if (ecrRegion) {
+      const ecrPassword = await this.resolveEcrRegistryPassword(ecrRegion);
+      const registrySecret = await client.secrets.fromObject({
+        REGISTRY_USERNAME: 'AWS',
+        REGISTRY_PASSWORD: ecrPassword,
+      });
+      image = client.images.fromRegistry(imageTag, registrySecret);
+    } else {
+      image = client.images.fromRegistry(imageTag);
+    }
+
+    const ttlMaxMinutes =
+      Number.isFinite(spec.ttlMaxMinutes) && spec.ttlMaxMinutes > 0
+        ? spec.ttlMaxMinutes
+        : 240;
+    const ttlIdleMinutes =
+      Number.isFinite(spec.ttlIdleMinutes) && spec.ttlIdleMinutes > 0
+        ? spec.ttlIdleMinutes
+        : 20;
+    const timeoutMs = Math.max(60_000, Math.round(ttlMaxMinutes * 60_000));
     const idleTimeoutMs = Math.max(
       60_000,
-      Math.round(spec.ttlIdleMinutes * 60_000),
+      Math.round(ttlIdleMinutes * 60_000),
     );
+
+    const sidecarAuthToken = this.bootSidecar
+      ? crypto.randomBytes(32).toString('hex')
+      : undefined;
+
+    const sandboxSecrets: Secret[] = [];
+    if (this.bootSidecar && sidecarAuthToken) {
+      const runtimeEntries: Record<string, string> = {
+        EXORIG_SIDECAR_TOKEN: sidecarAuthToken,
+        EXORIG_TENANT_ID: tenantId,
+      };
+      if (spec.workerId) {
+        runtimeEntries.EXORIG_WORKER_ID = spec.workerId;
+      }
+      sandboxSecrets.push(await client.secrets.fromObject(runtimeEntries));
+    }
 
     const sandbox = await client.sandboxes.create(app, image, {
       cpu: profile.cpu,
       memoryMiB: profile.memoryMiB,
       ...(profile.gpu ? { gpu: profile.gpu } : {}),
+      ...(this.bootSidecar
+        ? {
+            command: [
+              'exorig-sidecar',
+              'serve',
+              '--port',
+              String(this.sidecarPort),
+              '--workspace',
+              '/workspace',
+              '--scratch',
+              '/scratch',
+            ],
+            secrets: sandboxSecrets,
+          }
+        : {}),
       timeoutMs,
       idleTimeoutMs,
       encryptedPorts: [this.sidecarPort],
@@ -258,15 +397,34 @@ export class ModalMachineProvider implements MachineProvider {
       },
     });
 
+    let sidecarHttpUrl: string | undefined;
     let sidecarWsUrl: string | undefined;
     try {
-      const tunnels = await sandbox.tunnels(5000);
+      const tunnels = await sandbox.tunnels(
+        Math.min(30_000, this.healthzTimeoutMs),
+      );
       const tunnel = tunnels[this.sidecarPort];
       if (tunnel?.url) {
-        sidecarWsUrl = `${tunnel.url.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`;
+        sidecarHttpUrl = tunnel.url.replace(/\/+$/, '');
+        sidecarWsUrl = `${sidecarHttpUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`;
       }
     } catch {
-      // Tunnel optional until sidecar binds the port
+      // Tunnel resolution may be unavailable in raw non-sidecar mode
+    }
+
+    if (this.bootSidecar) {
+      if (!sidecarHttpUrl) {
+        await sandbox.terminate().catch(() => undefined);
+        throw new Error(
+          `Modal Sandbox "${sandbox.sandboxId}" did not expose encrypted tunnel for sidecar port ${this.sidecarPort}`,
+        );
+      }
+      try {
+        await this.waitForSidecarHealth(sidecarHttpUrl);
+      } catch (err) {
+        await sandbox.terminate().catch(() => undefined);
+        throw err;
+      }
     }
 
     const handle: MachineHandle = {
@@ -278,7 +436,9 @@ export class ModalMachineProvider implements MachineProvider {
       actual_provider: 'modal',
       routingReason: 'explicit_modal',
       routing_reason: 'explicit_modal',
+      sidecarHttpUrl,
       sidecarWsUrl,
+      sidecarAuthToken,
       createdAt: new Date().toISOString(),
     };
 
@@ -287,16 +447,41 @@ export class ModalMachineProvider implements MachineProvider {
     return { ...handle };
   }
 
+  private async waitForSidecarHealth(sidecarHttpUrl: string): Promise<void> {
+    const deadline = Date.now() + this.healthzTimeoutMs;
+    const healthUrl = `${sidecarHttpUrl}/healthz`;
+    let delayMs = Math.max(10, this.healthzPollIntervalMs);
+    let lastError = 'no response';
+
+    while (Date.now() <= deadline) {
+      try {
+        const res = await this.fetchFn(healthUrl, { method: 'GET' });
+        if (res.status === 200) {
+          return;
+        }
+        lastError = `HTTP ${res.status}`;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((r) => setTimeout(r, Math.min(delayMs, remaining)));
+      delayMs = Math.min(delayMs * 1.5, 4_000);
+    }
+
+    throw new Error(
+      `Timed out waiting for Modal sidecar readiness at ${healthUrl} after ${this.healthzTimeoutMs}ms (last: ${lastError})`,
+    );
+  }
+
   async exec(
     machineId: string,
     cmd: string,
     options: ExecOptions = { session: 'shell' },
   ): Promise<ExecResult> {
     const sb = await this.resolveSandbox(machineId);
-    const wrapped =
-      options.session === 'gui'
-        ? `DISPLAY=:0 ${cmd}`
-        : cmd;
+    const wrapped = options.session === 'gui' ? `DISPLAY=:0 ${cmd}` : cmd;
 
     const proc = await sb.exec(['sh', '-lc', wrapped], {
       workdir: options.workingDirectory,

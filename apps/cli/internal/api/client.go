@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,22 @@ import (
 
 	"github.com/exorig/cli/internal/version"
 )
+
+type httpStatusError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Body       string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("%s %s returned %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
+}
+
+func isHTTPStatus(err error, code int) bool {
+	var se *httpStatusError
+	return errors.As(err, &se) && se.StatusCode == code
+}
 
 // Client communicates with the ExoRig Multi-Tenant Control Plane API.
 type Client struct {
@@ -83,6 +100,7 @@ type SpawnWorkerRequest struct {
 	Agent          string `json:"agent"`
 	CredentialID   string `json:"credential_id,omitempty"`
 	Provider       string `json:"provider,omitempty"`
+	Objective      string `json:"objective,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`
@@ -91,6 +109,18 @@ type SpawnWorkerRequest struct {
 	ScratchNVMe    bool   `json:"scratch_nvme"`
 	TTLIdleMinutes int    `json:"ttl_idle_minutes"`
 	TTLMaxMinutes  int    `json:"ttl_max_minutes"`
+}
+
+type PromptWorkerRequest struct {
+	Prompt string `json:"prompt"`
+}
+
+type PromptWorkerResult struct {
+	WorkerID   string         `json:"worker_id,omitempty"`
+	StopReason string         `json:"stop_reason,omitempty"`
+	Output     string         `json:"output,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Raw        map[string]any `json:"raw,omitempty"`
 }
 
 type ResumeWorkerRequest struct {
@@ -361,7 +391,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return fmt.Errorf("%s %s returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
+		return &httpStatusError{
+			Method:     method,
+			Path:       path,
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(msg)),
+		}
 	}
 
 	if out != nil {
@@ -380,12 +415,225 @@ func (c *Client) GetStatus(ctx context.Context) (*StatusResponse, error) {
 	return &resp, nil
 }
 
-func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Worker, error) {
-	var worker Worker
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/workers", req, &worker); err != nil {
+func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
+	var wrapper struct {
+		Worker json.RawMessage `json:"worker"`
+	}
+	payload := raw
+	if err := json.Unmarshal(raw, &wrapper); err == nil && len(wrapper.Worker) > 0 && string(wrapper.Worker) != "null" {
+		payload = wrapper.Worker
+	}
+
+	var w Worker
+	if err := json.Unmarshal(payload, &w); err != nil {
 		return nil, err
 	}
-	return &worker, nil
+
+	// Normalize camelCase L3 orchestrator fields when present.
+	var camel struct {
+		WorkerID        string `json:"workerId"`
+		TenantID        string `json:"tenantId"`
+		AgentProfile    string `json:"agentProfile"`
+		CredentialID    string `json:"credentialId"`
+		CredentialLabel string `json:"credentialLabel"`
+		ActualProvider  string `json:"actualProvider"`
+		RoutingReason   string `json:"routingReason"`
+		MachineID       string `json:"machineId"`
+		InstanceType    string `json:"instanceType"`
+		SnapshotSeq     int    `json:"snapshotSeq"`
+		MachineSpec     *struct {
+			OS             string `json:"os"`
+			Compute        string `json:"compute"`
+			Display        string `json:"display"`
+			Provider       string `json:"provider"`
+			Pricing        string `json:"pricing"`
+			ImageID        string `json:"imageId"`
+			ImageIDSnake   string `json:"image_id"`
+			ScratchNVMe    bool   `json:"scratchNvme"`
+			ScratchSnake   bool   `json:"scratch_nvme"`
+			TTLIdleMinutes int    `json:"ttlIdleMinutes"`
+			TTLMaxMinutes  int    `json:"ttlMaxMinutes"`
+		} `json:"machineSpec"`
+	}
+	if err := json.Unmarshal(payload, &camel); err == nil {
+		if w.WorkerID == "" && camel.WorkerID != "" {
+			w.WorkerID = camel.WorkerID
+		}
+		if w.Name == "" && w.WorkerID != "" {
+			w.Name = w.WorkerID
+		}
+		if w.TenantID == "" && camel.TenantID != "" {
+			w.TenantID = camel.TenantID
+		}
+		if w.Agent == "" && camel.AgentProfile != "" {
+			w.Agent = camel.AgentProfile
+		}
+		if w.CredentialID == "" && camel.CredentialID != "" {
+			w.CredentialID = camel.CredentialID
+		}
+		if w.CredentialLabel == "" && camel.CredentialLabel != "" {
+			w.CredentialLabel = camel.CredentialLabel
+		}
+		if w.ActualProvider == "" && camel.ActualProvider != "" {
+			w.ActualProvider = camel.ActualProvider
+		}
+		if w.RoutingReason == "" && camel.RoutingReason != "" {
+			w.RoutingReason = camel.RoutingReason
+		}
+		if w.MachineID == "" && camel.MachineID != "" {
+			w.MachineID = camel.MachineID
+		}
+		if w.InstanceType == "" && camel.InstanceType != "" {
+			w.InstanceType = camel.InstanceType
+		}
+		if w.SnapshotSeq == 0 && camel.SnapshotSeq != 0 {
+			w.SnapshotSeq = camel.SnapshotSeq
+		}
+		if camel.MachineSpec != nil {
+			ms := camel.MachineSpec
+			if w.Spec.OS == "" {
+				w.Spec.OS = ms.OS
+			}
+			if w.Spec.Compute == "" {
+				w.Spec.Compute = ms.Compute
+			}
+			if w.Spec.Display == "" {
+				w.Spec.Display = ms.Display
+			}
+			if w.Spec.Provider == "" {
+				w.Spec.Provider = ms.Provider
+			}
+			if w.Spec.Pricing == "" {
+				w.Spec.Pricing = ms.Pricing
+			}
+			if w.Spec.ImageID == "" {
+				if ms.ImageID != "" {
+					w.Spec.ImageID = ms.ImageID
+				} else {
+					w.Spec.ImageID = ms.ImageIDSnake
+				}
+			}
+			if !w.Spec.ScratchNVMe {
+				w.Spec.ScratchNVMe = ms.ScratchNVMe || ms.ScratchSnake
+			}
+			if w.Spec.TTLIdleMinutes == 0 {
+				w.Spec.TTLIdleMinutes = ms.TTLIdleMinutes
+			}
+			if w.Spec.TTLMaxMinutes == 0 {
+				w.Spec.TTLMaxMinutes = ms.TTLMaxMinutes
+			}
+		}
+	}
+	return &w, nil
+}
+
+func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Worker, error) {
+	machineSpec := map[string]any{
+		"os":               req.OS,
+		"compute":          req.Compute,
+		"display":          req.Display,
+		"pricing":          req.Pricing,
+		"scratchNvme":      req.ScratchNVMe,
+		"scratch_nvme":     req.ScratchNVMe,
+		"ttlIdleMinutes":   req.TTLIdleMinutes,
+		"ttl_idle_minutes": req.TTLIdleMinutes,
+		"ttlMaxMinutes":    req.TTLMaxMinutes,
+		"ttl_max_minutes":  req.TTLMaxMinutes,
+	}
+	if req.Provider != "" {
+		machineSpec["provider"] = req.Provider
+	}
+	if img := strings.TrimSpace(req.ImageID); img != "" {
+		machineSpec["imageId"] = img
+		machineSpec["image_id"] = img
+	}
+
+	payload := map[string]any{
+		"agent":            req.Agent,
+		"agentProfile":     req.Agent,
+		"os":               req.OS,
+		"compute":          req.Compute,
+		"display":          req.Display,
+		"pricing":          req.Pricing,
+		"scratch_nvme":     req.ScratchNVMe,
+		"ttl_idle_minutes": req.TTLIdleMinutes,
+		"ttl_max_minutes":  req.TTLMaxMinutes,
+		"objective":        req.Objective,
+		"machineSpec":      machineSpec,
+	}
+	if req.ProjectID != "" {
+		payload["project_id"] = req.ProjectID
+		payload["projectId"] = req.ProjectID
+	}
+	if req.Name != "" {
+		payload["name"] = req.Name
+	}
+	if req.CredentialID != "" {
+		payload["credential_id"] = req.CredentialID
+		payload["credentialId"] = req.CredentialID
+	}
+	if req.Provider != "" {
+		payload["provider"] = req.Provider
+	}
+	if img := strings.TrimSpace(req.ImageID); img != "" {
+		payload["image_id"] = img
+	}
+
+	var raw json.RawMessage
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/workers", payload, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		err = c.doJSON(ctx, http.MethodPost, "/v1/workers", payload, &raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeWorkerObject(raw)
+}
+
+func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*PromptWorkerResult, error) {
+	req := PromptWorkerRequest{Prompt: prompt}
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/prompt", url.PathEscape(workerID))
+	err := c.doJSON(ctx, http.MethodPost, apiPath, req, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s/prompt", url.PathEscape(workerID))
+		err = c.doJSON(ctx, http.MethodPost, legacyPath, req, &raw)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var wrapper struct {
+		Result json.RawMessage `json:"result"`
+	}
+	payload := raw
+	if uerr := json.Unmarshal(raw, &wrapper); uerr == nil && len(wrapper.Result) > 0 && string(wrapper.Result) != "null" {
+		payload = wrapper.Result
+	}
+
+	res := &PromptWorkerResult{WorkerID: workerID}
+	var fields struct {
+		StopReason      string `json:"stop_reason"`
+		StopReasonCamel string `json:"stopReason"`
+		Output          string `json:"output"`
+		Summary         string `json:"summary"`
+		Message         string `json:"message"`
+	}
+	_ = json.Unmarshal(payload, &fields)
+	res.StopReason = fields.StopReason
+	if res.StopReason == "" {
+		res.StopReason = fields.StopReasonCamel
+	}
+	res.Output = fields.Output
+	res.Summary = fields.Summary
+	if res.Summary == "" && fields.Message != "" {
+		res.Summary = fields.Message
+	}
+	var rawMap map[string]any
+	if json.Unmarshal(payload, &rawMap) == nil {
+		res.Raw = rawMap
+	}
+	return res, nil
 }
 
 func (c *Client) ListWorkers(ctx context.Context) ([]Worker, error) {
@@ -393,43 +641,71 @@ func (c *Client) ListWorkers(ctx context.Context) ([]Worker, error) {
 }
 
 func (c *Client) ListWorkersByProject(ctx context.Context, projectID string) ([]Worker, error) {
-	path := "/v1/workers"
+	query := ""
 	if projectID != "" {
-		path += "?project_id=" + url.QueryEscape(projectID)
+		query = "?project_id=" + url.QueryEscape(projectID)
 	}
 	var raw json.RawMessage
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/workers"+query, nil, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		err = c.doJSON(ctx, http.MethodGet, "/v1/workers"+query, nil, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
-	var workers []Worker
-	if err := json.Unmarshal(raw, &workers); err == nil {
-		return workers, nil
+
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		var wrapper struct {
+			Workers []json.RawMessage `json:"workers"`
+		}
+		if err := json.Unmarshal(raw, &wrapper); err != nil {
+			return nil, fmt.Errorf("decode workers response: %w", err)
+		}
+		items = wrapper.Workers
 	}
-	var wrapper struct {
-		Workers []Worker `json:"workers"`
+	workers := make([]Worker, 0, len(items))
+	for _, item := range items {
+		w, werr := decodeWorkerObject(item)
+		if werr != nil {
+			return nil, fmt.Errorf("decode worker entry: %w", werr)
+		}
+		workers = append(workers, *w)
 	}
-	if err := json.Unmarshal(raw, &wrapper); err != nil {
-		return nil, fmt.Errorf("decode workers response: %w", err)
-	}
-	return wrapper.Workers, nil
+	return workers, nil
 }
 
 func (c *Client) StopWorker(ctx context.Context, workerID string) (*Worker, error) {
-	var worker Worker
-	path := fmt.Sprintf("/v1/workers/%s/stop", url.PathEscape(workerID))
-	if err := c.doJSON(ctx, http.MethodPost, path, nil, &worker); err != nil {
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/stop", url.PathEscape(workerID))
+	err := c.doJSON(ctx, http.MethodPost, apiPath, map[string]any{}, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s/stop", url.PathEscape(workerID))
+		err = c.doJSON(ctx, http.MethodPost, legacyPath, nil, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &worker, nil
+	return decodeWorkerObject(raw)
 }
 
 func (c *Client) ResumeWorker(ctx context.Context, workerID, agent string) (*Worker, error) {
-	var worker Worker
-	path := fmt.Sprintf("/v1/workers/%s/resume", url.PathEscape(workerID))
-	if err := c.doJSON(ctx, http.MethodPost, path, ResumeWorkerRequest{Agent: agent}, &worker); err != nil {
+	var raw json.RawMessage
+	body := map[string]any{}
+	if agent != "" {
+		body["agent"] = agent
+		body["agentProfile"] = agent
+	}
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/resume", url.PathEscape(workerID))
+	err := c.doJSON(ctx, http.MethodPost, apiPath, body, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s/resume", url.PathEscape(workerID))
+		err = c.doJSON(ctx, http.MethodPost, legacyPath, ResumeWorkerRequest{Agent: agent}, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &worker, nil
+	return decodeWorkerObject(raw)
 }
 
 func (c *Client) GetDCVTicket(ctx context.Context, workerID string, ttlMinutes int) (*DCVStreamTicket, error) {

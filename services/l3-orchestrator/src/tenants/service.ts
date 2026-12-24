@@ -812,6 +812,43 @@ export class TenantService {
     };
   }
 
+  /**
+   * Internal-only helper used by CoordinatorEngine to materialize a tenant's
+   * decrypted secret into an isolated worker sidecar over Bearer-authenticated HTTPS.
+   * NEVER expose the returned secret_value on any Control Plane API response or log.
+   */
+  async resolveCredentialPayloadForWorker(
+    tenantId: string,
+    agentProfile: AgentProfileId,
+    credentialId: string,
+  ): Promise<
+    | {
+        provider: CredentialProvider;
+        auth_mode: CredentialAuthMode;
+        secret_value: string;
+      }
+    | undefined
+  > {
+    const expectedProvider = providerForAgentProfile(agentProfile);
+    const cred = await this.store.getCredential(tenantId, credentialId);
+    if (!cred || cred.provider !== expectedProvider) {
+      return undefined;
+    }
+    const resolved = await this.byokVault.resolveCredentialForWorkerLaunch(
+      tenantId,
+      cred.provider,
+      cred.credential_id,
+    );
+    if (!resolved) {
+      return undefined;
+    }
+    return {
+      provider: cred.provider,
+      auth_mode: resolved.auth_mode,
+      secret_value: resolved.secret_value,
+    };
+  }
+
   // --- Backwards-Compatible Single-Slot BYOK Endpoints (mapped to default credential) ---
 
   async listByok(rawClaims: AuthClaims): Promise<ByokKeyMetadata[]> {
