@@ -112,6 +112,30 @@ RUN set -eux; \
       > /usr/local/bin/mythics-xvfb; \
     chmod 0755 /usr/local/bin/mythics-xvfb
 
+# 7. Make Go, PostgreSQL (initdb/pg_ctl), and Python (numpy/pillow) work under login shells (`sh -lc`)
+#    where Debian /etc/profile resets PATH to /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin.
+RUN set -eux; \
+    ln -sfn /usr/local/go/bin/go /usr/local/bin/go; \
+    ln -sfn /usr/local/go/bin/gofmt /usr/local/bin/gofmt; \
+    for bin in /opt/postgresql-bin/*; do \
+      ln -sfn "${bin}" "/usr/local/bin/$(basename "${bin}")"; \
+    done; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/python3 "$@"' > /usr/local/bin/python3; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/python "$@"' > /usr/local/bin/python; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/pip3 "$@"' > /usr/local/bin/pip3; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/pip "$@"' > /usr/local/bin/pip; \
+    chmod 0755 /usr/local/bin/python3 /usr/local/bin/python /usr/local/bin/pip3 /usr/local/bin/pip; \
+    venv_site="$(/opt/mythics-venv/bin/python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"; \
+    mkdir -p /usr/lib/python3/dist-packages; \
+    printf '%s\n' "${venv_site}" > /usr/lib/python3/dist-packages/exorig-mythics-venv.pth; \
+    printf '%s\n' \
+      'export PATH="/opt/mythics-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}"' \
+      'export GODOT_BIN="/usr/local/bin/godot"' \
+      'export BLENDER_BIN="/usr/local/bin/blender"' \
+      > /etc/profile.d/exorig-pack-path.sh; \
+    chmod 0644 /etc/profile.d/exorig-pack-path.sh; \
+    sh -lc 'go version && initdb --version && pg_ctl --version && test -n "${GODOT_BIN}" && test -n "${BLENDER_BIN}" && python3 -c "import numpy, PIL; print(\"LOGIN_SHELL_OK\", numpy.__version__, PIL.__version__)"'
+
 ENV PATH="/opt/mythics-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}" \
     GODOT_BIN="/usr/local/bin/godot" \
     BLENDER_BIN="/usr/local/bin/blender" \
