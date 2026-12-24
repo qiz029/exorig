@@ -9,13 +9,28 @@ interface GitHubCallbackPageProps {
   onReturnToConsole: (openReposTab?: boolean) => void;
 }
 
+// Module-level deduplication map so a single-use GitHub OAuth `code` is NEVER
+// POSTed twice when AuthContext updates the `session` object reference (e.g. via
+// /api/v1/me hydration) or under React StrictMode double-invocation.
+const inflightGitHubCallbacks = new Map<string, Promise<GitHubCallbackResult>>();
+
+export function resetGitHubCallbackCacheForTests(): void {
+  inflightGitHubCallbacks.clear();
+}
+
 export const GitHubCallbackPage: React.FC<GitHubCallbackPageProps> = ({ onReturnToConsole }) => {
-  const { session, config } = useAuth();
+  const { session, config, loading: authLoading } = useAuth();
   const [state, setState] = useState<'loading' | 'success' | 'error'>('loading');
   const [result, setResult] = useState<GitHubCallbackResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string>('');
 
+  const sessionMode = session?.mode ?? null;
+  const bearerToken = session ? getApiBearerToken(session) : '';
+  const tenantId = session?.user.tenant_id ?? '';
+
   useEffect(() => {
+    if (authLoading) return;
+
     const params = new URLSearchParams(window.location.search);
     const code = params.get('code')?.trim() ?? '';
     const installationIdRaw = params.get('installation_id')?.trim() ?? '';
@@ -28,7 +43,7 @@ export const GitHubCallbackPage: React.FC<GitHubCallbackPageProps> = ({ onReturn
       return;
     }
 
-    if (!session) {
+    if (!sessionMode) {
       setState('error');
       setErrorMsg('Please sign in to ExoRig first, then re-open the GitHub installation link.');
       return;
@@ -38,17 +53,23 @@ export const GitHubCallbackPage: React.FC<GitHubCallbackPageProps> = ({ onReturn
 
     const run = async () => {
       try {
-        if (session.mode === 'oidc' && config.apiBaseUrl) {
-          const client = new ExoRigApiClient({
-            baseUrl: config.apiBaseUrl,
-            accessToken: getApiBearerToken(session),
-            tenantId: session.user.tenant_id,
-          });
-          const res = await client.completeGitHubCallback({
-            code,
-            installation_id: installationId,
-            setup_action: setupAction,
-          });
+        if (sessionMode === 'oidc' && config.apiBaseUrl) {
+          const dedupKey = `${code}:${installationId}`;
+          let pending = inflightGitHubCallbacks.get(dedupKey);
+          if (!pending) {
+            const client = new ExoRigApiClient({
+              baseUrl: config.apiBaseUrl,
+              accessToken: bearerToken,
+              tenantId,
+            });
+            pending = client.completeGitHubCallback({
+              code,
+              installation_id: installationId,
+              setup_action: setupAction,
+            });
+            inflightGitHubCallbacks.set(dedupKey, pending);
+          }
+          const res = await pending;
           if (!cancelled) {
             setResult(res);
             setState('success');
@@ -58,7 +79,7 @@ export const GitHubCallbackPage: React.FC<GitHubCallbackPageProps> = ({ onReturn
             setResult({
               installation: {
                 installation_id: installationId,
-                tenant_id: session.user.tenant_id || 'tenant-alpha',
+                tenant_id: tenantId || 'tenant-alpha',
                 account_login: 'demo-studio',
                 account_type: 'Organization',
                 repository_selection: 'selected',
@@ -82,7 +103,7 @@ export const GitHubCallbackPage: React.FC<GitHubCallbackPageProps> = ({ onReturn
     return () => {
       cancelled = true;
     };
-  }, [config.apiBaseUrl, session]);
+  }, [authLoading, bearerToken, config.apiBaseUrl, sessionMode]);
 
   const repoCount = result?.repos?.length ?? result?.repo_count ?? 0;
 

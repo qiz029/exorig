@@ -24,6 +24,7 @@ import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
@@ -62,7 +63,7 @@ function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
 }
 
-const ConsoleShell: React.FC = () => {
+export const ConsoleShell: React.FC = () => {
   const {
     session,
     config,
@@ -203,6 +204,36 @@ const ConsoleShell: React.FC = () => {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const activeProject = useMemo(
+    () => projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null,
+    [activeProjectId, projects],
+  );
+
+  const projectWorkers = useMemo(() => {
+    if (!activeProject) return workers;
+    return workers.filter((w) => !w.project_id || w.project_id === activeProject.project_id);
+  }, [activeProject, workers]);
+
+  const projectEvents = useMemo(() => {
+    if (!activeProject) return events;
+    return events.filter((e) => !e.project_id || e.project_id === activeProject.project_id);
+  }, [activeProject, events]);
+
+  const projectApprovals = useMemo(() => {
+    if (!activeProject) return approvals;
+    return approvals.filter((a) => !a.project_id || a.project_id === activeProject.project_id);
+  }, [activeProject, approvals]);
+
+  const projectCheckpoints = useMemo(() => {
+    if (!activeProject) return checkpoints;
+    return checkpoints.filter((c) => !c.project_id || c.project_id === activeProject.project_id);
+  }, [activeProject, checkpoints]);
+
+  const projectLocks = useMemo(() => {
+    if (!activeProject) return locks;
+    return locks.filter((l) => !l.project_id || l.project_id === activeProject.project_id);
+  }, [activeProject, locks]);
+
   if (routePath.startsWith('/cli-auth')) {
     return <CliAuthPage onReturnToConsole={() => navigate('/')} />;
   }
@@ -241,33 +272,6 @@ const ConsoleShell: React.FC = () => {
   if (session.needs_onboarding) {
     return <InviteRedeemView />;
   }
-
-  const activeProject = projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null;
-
-  const projectWorkers = useMemo(() => {
-    if (!activeProject) return workers;
-    return workers.filter((w) => !w.project_id || w.project_id === activeProject.project_id);
-  }, [activeProject, workers]);
-
-  const projectEvents = useMemo(() => {
-    if (!activeProject) return events;
-    return events.filter((e) => !e.project_id || e.project_id === activeProject.project_id);
-  }, [activeProject, events]);
-
-  const projectApprovals = useMemo(() => {
-    if (!activeProject) return approvals;
-    return approvals.filter((a) => !a.project_id || a.project_id === activeProject.project_id);
-  }, [activeProject, approvals]);
-
-  const projectCheckpoints = useMemo(() => {
-    if (!activeProject) return checkpoints;
-    return checkpoints.filter((c) => !c.project_id || c.project_id === activeProject.project_id);
-  }, [activeProject, checkpoints]);
-
-  const projectLocks = useMemo(() => {
-    if (!activeProject) return locks;
-    return locks.filter((l) => !l.project_id || l.project_id === activeProject.project_id);
-  }, [activeProject, locks]);
 
   const runningWorkers = workers.filter((w) => w.state === 'running' || w.state === 'snapshotting');
   const liveBurnRateUsdPerHour = runningWorkers.reduce((sum, w) => sum + (w.gpu_paused ? 0 : w.hourly_rate_usd), 0);
@@ -1316,9 +1320,11 @@ const ConsoleShell: React.FC = () => {
 };
 
 export const App: React.FC = () => (
-  <AuthProvider>
-    <ConsoleShell />
-  </AuthProvider>
+  <ErrorBoundary>
+    <AuthProvider>
+      <ConsoleShell />
+    </AuthProvider>
+  </ErrorBoundary>
 );
 
 export default App;

@@ -290,8 +290,15 @@ function buildOidcSessionFromTokens(tokens: RawTokenPayload, config: OidcConfig)
   };
 }
 
+// Module-level deduplication map so a single-use OIDC/WorkOS PKCE `code` is
+// NEVER submitted twice under React StrictMode or re-renders.
+const inflightOidcCallbacks = new Map<string, Promise<{ session: AuthSession; returnTo: string }>>();
+
+export function resetOidcCallbackCacheForTests(): void {
+  inflightOidcCallbacks.clear();
+}
+
 export async function completeOidcCallback(search: string): Promise<{ session: AuthSession; returnTo: string }> {
-  const config = getOidcConfig();
   const params = new URLSearchParams(search);
   const error = params.get('error');
   if (error) {
@@ -304,51 +311,62 @@ export async function completeOidcCallback(search: string): Promise<{ session: A
     throw new Error('Missing authorization code or state parameter.');
   }
 
-  const rawTx = sessionStorage.getItem(PKCE_STATE_KEY);
-  sessionStorage.removeItem(PKCE_STATE_KEY);
-  if (!rawTx) {
-    throw new Error('PKCE state transaction missing or expired.');
+  const existing = inflightOidcCallbacks.get(code);
+  if (existing) {
+    return existing;
   }
 
-  const tx = JSON.parse(rawTx) as PkceTransaction;
-  if (tx.state !== state) {
-    throw new Error('OIDC state mismatch — possible CSRF attempt.');
-  }
+  const exchangePromise = (async () => {
+    const config = getOidcConfig();
+    const rawTx = sessionStorage.getItem(PKCE_STATE_KEY);
+    sessionStorage.removeItem(PKCE_STATE_KEY);
+    if (!rawTx) {
+      throw new Error('PKCE state transaction missing or expired.');
+    }
 
-  const discovery = await discoverOidcMetadata(config);
-  const tokenResp =
-    config.authProvider === 'workos'
-      ? await fetch(discovery.token_endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            grant_type: 'authorization_code',
-            client_id: config.clientId,
-            code,
-            code_verifier: tx.codeVerifier,
-          }),
-        })
-      : await fetch(discovery.token_endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            grant_type: 'authorization_code',
-            client_id: config.clientId,
-            code,
-            redirect_uri: tx.redirectUri,
-            code_verifier: tx.codeVerifier,
-          }).toString(),
-        });
+    const tx = JSON.parse(rawTx) as PkceTransaction;
+    if (tx.state !== state) {
+      throw new Error('OIDC state mismatch — possible CSRF attempt.');
+    }
 
-  if (!tokenResp.ok) {
-    const detail = await tokenResp.text();
-    throw new Error(`Token exchange failed (${tokenResp.status}): ${detail}`);
-  }
+    const discovery = await discoverOidcMetadata(config);
+    const tokenResp =
+      config.authProvider === 'workos'
+        ? await fetch(discovery.token_endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              grant_type: 'authorization_code',
+              client_id: config.clientId,
+              code,
+              code_verifier: tx.codeVerifier,
+            }),
+          })
+        : await fetch(discovery.token_endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              grant_type: 'authorization_code',
+              client_id: config.clientId,
+              code,
+              redirect_uri: tx.redirectUri,
+              code_verifier: tx.codeVerifier,
+            }).toString(),
+          });
 
-  const tokens = (await tokenResp.json()) as RawTokenPayload;
-  const session = buildOidcSessionFromTokens(tokens, config);
-  saveSession(session);
-  return { session, returnTo: tx.returnTo || '/' };
+    if (!tokenResp.ok) {
+      const detail = await tokenResp.text();
+      throw new Error(`Token exchange failed (${tokenResp.status}): ${detail}`);
+    }
+
+    const tokens = (await tokenResp.json()) as RawTokenPayload;
+    const session = buildOidcSessionFromTokens(tokens, config);
+    saveSession(session);
+    return { session, returnTo: tx.returnTo || '/' };
+  })();
+
+  inflightOidcCallbacks.set(code, exchangePromise);
+  return exchangePromise;
 }
 
 export async function refreshOidcTokens(refreshToken: string): Promise<AuthSession> {

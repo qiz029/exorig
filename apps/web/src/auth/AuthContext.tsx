@@ -15,7 +15,7 @@ import {
   saveSession,
 } from './oidc';
 
-interface AuthContextValue {
+export interface AuthContextValue {
   session: AuthSession | null;
   config: OidcConfig;
   oidcConfigured: boolean;
@@ -34,7 +34,7 @@ interface AuthContextValue {
   clearError: () => void;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+export const AuthContext = createContext<AuthContextValue | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const config = useMemo(() => getOidcConfig(), []);
@@ -66,11 +66,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSession(newSession);
         setAuthError(null);
         window.history.replaceState({}, '', returnTo || '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         setAuthError(err instanceof Error ? err.message : 'Sign-in callback failed');
         window.history.replaceState({}, '', '/');
+        window.dispatchEvent(new PopStateEvent('popstate'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
