@@ -228,27 +228,27 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
   const artifactEntries = manifest?.artifacts ? Object.entries(manifest.artifacts) : [];
 
   return (
-    <div className="min-h-screen bg-[#090b10] text-slate-100 flex flex-col">
+    <div className="min-h-screen exorig-hero-glow text-slate-100 flex flex-col">
       {/* Sticky Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#090b10]/95 backdrop-blur-md px-5 py-3">
+      <header className="sticky top-0 z-30 min-h-12 border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-5 py-2">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={onBackToConsole}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-medium transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-200 text-xs font-medium transition cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               {isAuthenticated ? 'Back to Console' : 'Sign In'}
             </button>
 
             <div className="flex items-center gap-2">
-              <div className="h-7 w-7 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
+              <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
                 <Boxes className="w-4 h-4" />
               </div>
               <span className="text-sm font-semibold text-white tracking-tight">ExoRig Docs &amp; CLI</span>
               {manifest?.version && (
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
                   v{manifest.version.replace(/^v/, '')}
                 </span>
               )}
@@ -260,7 +260,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               href="/llms.txt"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-800 bg-[#0e121b] hover:border-cyan-500/40 text-[11px] font-mono text-slate-300 hover:text-cyan-200 transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-[11px] font-mono text-slate-300 hover:text-white transition"
             >
               /llms.txt
               <ExternalLink className="w-3 h-3" />
@@ -269,7 +269,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               href="/skill.md"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-800 bg-[#0e121b] hover:border-cyan-500/40 text-[11px] font-mono text-slate-300 hover:text-cyan-200 transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-[11px] font-mono text-slate-300 hover:text-white transition"
             >
               /skill.md
               <ExternalLink className="w-3 h-3" />
@@ -277,7 +277,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
             <button
               type="button"
               onClick={() => void copyText(FULL_DOCS_MARKDOWN, 'full-docs')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
             >
               {copiedKey === 'full-docs' ? (
                 <>
@@ -298,16 +298,16 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
       {/* Main Content Layout */}
       <div className="max-w-6xl w-full mx-auto px-5 py-8 flex flex-col lg:flex-row gap-8 flex-1">
         {/* Sticky Sidebar Section Nav */}
-        <aside className="lg:w-56 shrink-0">
-          <nav className="lg:sticky lg:top-20 space-y-1">
-            <div className="px-3 pb-2 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+        <aside className="lg:w-52 shrink-0">
+          <nav className="lg:sticky lg:top-20 space-y-0.5">
+            <div className="px-2.5 pb-2 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
               On This Page
             </div>
             {NAV_SECTIONS.map((sec) => (
               <a
                 key={sec.id}
                 href={`#${sec.id}`}
-                className="block px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-cyan-200 hover:bg-slate-800/50 transition"
+                className="block px-2.5 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-white hover:bg-white/[0.04] transition"
               >
                 {sec.label}
               </a>
@@ -316,14 +316,14 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
         </aside>
 
         {/* Documentation Sections */}
-        <main className="flex-1 min-w-0 space-y-10 pb-16">
+        <main className="flex-1 min-w-0 space-y-8 pb-16">
           {/* Intro Hero */}
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
+          <div className="space-y-2.5">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.09] text-cyan-400">
               <BookOpen className="w-3.5 h-3.5" />
               Developer &amp; Agent Documentation
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
               Install the ExoRig CLI &amp; Connect Your Coding Agent
             </h1>
             <p className="text-sm text-slate-400 max-w-2xl leading-relaxed">
@@ -334,27 +334,27 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
           </div>
 
           {/* 1. Quickstart & Install */}
-          <section id="quickstart" className="scroll-mt-20 rounded-2xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800/80 bg-[#111622] flex flex-wrap items-center justify-between gap-3">
+          <section id="quickstart" className="scroll-mt-20 exorig-panel rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.015] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-                  <Download className="w-4 h-4" />
+                <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
+                  <Download className="w-3.5 h-3.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-white">Quickstart &amp; Install</h2>
+                  <h2 className="text-sm font-semibold tracking-tight text-white">Quickstart &amp; Install</h2>
                   <p className="text-xs text-slate-400">
                     Single-binary Go CLI with SHA256 verification and automatic embedded skill installation
                   </p>
                 </div>
               </div>
 
-              <div className="inline-flex rounded-lg border border-slate-800 bg-[#090b10] p-0.5 text-xs">
+              <div className="inline-flex exorig-well rounded-md p-0.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setOsTab('unix')}
-                  className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+                  className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
                     osTab === 'unix'
-                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/35'
+                      ? 'bg-white/[0.09] text-white'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -363,9 +363,9 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                 <button
                   type="button"
                   onClick={() => setOsTab('windows')}
-                  className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+                  className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
                     osTab === 'windows'
-                      ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/35'
+                      ? 'bg-white/[0.09] text-white'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
@@ -375,12 +375,12 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
             </div>
 
             <div className="p-5 space-y-4">
-              <div className="rounded-xl border border-slate-800 bg-[#090b10] p-3.5 flex flex-wrap items-center justify-between gap-3">
-                <code className="font-mono text-xs sm:text-sm text-cyan-200 break-all">{activeInstallCmd}</code>
+              <div className="exorig-well rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <code className="font-mono text-xs sm:text-sm text-cyan-300 break-all">{activeInstallCmd}</code>
                 <button
                   type="button"
                   onClick={() => void copyText(activeInstallCmd, `install-${osTab}`)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-cyan-200 transition cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-slate-200 transition cursor-pointer shrink-0"
                 >
                   {copiedKey === `install-${osTab}` ? (
                     <>
@@ -397,22 +397,22 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                <div className="rounded-lg border border-slate-800/80 bg-[#0a0d14] p-3 space-y-1">
-                  <div className="font-mono text-cyan-300">1. Authenticate</div>
+                <div className="exorig-well rounded-md p-3 space-y-1">
+                  <div className="font-mono text-cyan-400">1. Authenticate</div>
                   <div className="font-mono text-[11px] text-slate-300">exorig login</div>
                 </div>
-                <div className="rounded-lg border border-slate-800/80 bg-[#0a0d14] p-3 space-y-1">
-                  <div className="font-mono text-cyan-300">2. Sync Subscription</div>
+                <div className="exorig-well rounded-md p-3 space-y-1">
+                  <div className="font-mono text-cyan-400">2. Sync Subscription</div>
                   <div className="font-mono text-[11px] text-slate-300">exorig credentials sync claude</div>
                 </div>
-                <div className="rounded-lg border border-slate-800/80 bg-[#0a0d14] p-3 space-y-1">
-                  <div className="font-mono text-cyan-300">3. Launch &amp; Push PR</div>
+                <div className="exorig-well rounded-md p-3 space-y-1">
+                  <div className="font-mono text-cyan-400">3. Launch &amp; Push PR</div>
                   <div className="font-mono text-[11px] text-slate-300">exorig worker spawn --vcpu 8</div>
                 </div>
               </div>
 
               {artifactEntries.length > 0 && (
-                <div className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 space-y-2.5">
+                <div className="exorig-well rounded-md p-4 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-white">
                       Direct Binary Downloads (v{manifest?.version.replace(/^v/, '')})
@@ -421,7 +421,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                       href="/releases/latest.json"
                       target="_blank"
                       rel="noreferrer"
-                      className="font-mono text-[11px] text-cyan-300 hover:text-cyan-200"
+                      className="font-mono text-[11px] text-cyan-400 hover:text-cyan-300"
                     >
                       releases/latest.json
                     </a>
@@ -431,7 +431,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                       <a
                         key={platform}
                         href={art.url}
-                        className="rounded-lg border border-slate-800 bg-[#0e121b] hover:border-cyan-500/40 px-3 py-2 flex items-center justify-between gap-2 text-xs transition"
+                        className="rounded-md border border-white/[0.08] bg-[#0E1218] hover:border-white/[0.16] px-3 py-2 flex items-center justify-between gap-2 text-xs transition"
                       >
                         <div className="min-w-0">
                           <div className="font-mono text-slate-100 font-medium">{platform}</div>
@@ -439,7 +439,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                             sha256: {art.sha256.slice(0, 16)}…
                           </div>
                         </div>
-                        <span className="text-[11px] font-mono text-cyan-300 shrink-0">
+                        <span className="text-[11px] font-mono tabular-nums text-cyan-400 shrink-0">
                           {formatFileSize(art.size) || 'Download'}
                         </span>
                       </a>
@@ -451,14 +451,14 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
           </section>
 
           {/* 2. Agent-Native Setup */}
-          <section id="agent-setup" className="scroll-mt-20 rounded-2xl border border-cyan-500/30 bg-gradient-to-br from-cyan-500/[0.07] via-[#0e121b] to-[#0e121b] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800/80 bg-[#111622]/90 flex flex-wrap items-center justify-between gap-3">
+          <section id="agent-setup" className="scroll-mt-20 exorig-panel rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.015] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
-                  <Sparkles className="w-4 h-4" />
+                <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+                  <Sparkles className="w-3.5 h-3.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-white">Agent-Native Setup</h2>
+                  <h2 className="text-sm font-semibold tracking-tight text-white">Agent-Native Setup</h2>
                   <p className="text-xs text-slate-400">
                     Paste one prompt into Claude Code, Codex, or Antigravity to set up ExoRig end-to-end
                   </p>
@@ -468,7 +468,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               <button
                 type="button"
                 onClick={() => void copyText(AGENT_SETUP_PROMPT, 'agent-prompt')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
               >
                 {copiedKey === 'agent-prompt' ? (
                   <>
@@ -485,12 +485,12 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
             </div>
 
             <div className="p-5 space-y-4">
-              <pre className="rounded-xl border border-slate-800 bg-[#090b10] p-4 font-mono text-[11px] text-slate-200 whitespace-pre-wrap leading-relaxed">
+              <pre className="exorig-well rounded-md p-4 font-mono text-[11px] text-slate-200 whitespace-pre-wrap leading-relaxed">
                 {AGENT_SETUP_PROMPT}
               </pre>
 
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-                <span className="text-slate-400">Machine-readable endpoints:</span>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                <span className="text-slate-400 mr-1">Machine-readable endpoints:</span>
                 {[
                   { label: '/llms.txt', href: '/llms.txt' },
                   { label: '/skill.md', href: '/skill.md' },
@@ -502,9 +502,9 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                     href={ep.href}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-slate-700 bg-slate-900 hover:border-cyan-400 text-cyan-300 transition"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white transition"
                   >
-                    <FileCode2 className="w-3 h-3" />
+                    <FileCode2 className="w-3 h-3 text-cyan-400" />
                     {ep.label}
                   </a>
                 ))}
@@ -513,14 +513,14 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
           </section>
 
           {/* 3. MCP Server */}
-          <section id="mcp" className="scroll-mt-20 rounded-2xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800/80 bg-[#111622] flex flex-wrap items-center justify-between gap-3">
+          <section id="mcp" className="scroll-mt-20 exorig-panel rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.015] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                  <Cpu className="w-4 h-4" />
+                <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-emerald-400">
+                  <Cpu className="w-3.5 h-3.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold text-white">MCP Server (exorig mcp)</h2>
+                  <h2 className="text-sm font-semibold tracking-tight text-white">MCP Server (exorig mcp)</h2>
                   <p className="text-xs text-slate-400">
                     Expose ExoRig as a native Model Context Protocol stdio tool server in Claude Code, Codex, or Antigravity
                   </p>
@@ -536,13 +536,13 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                     <button
                       type="button"
                       onClick={() => void copyText(MCP_JSON_SNIPPET, 'mcp-json')}
-                      className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
                     >
                       {copiedKey === 'mcp-json' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                       {copiedKey === 'mcp-json' ? 'Copied' : 'Copy JSON'}
                     </button>
                   </div>
-                  <pre className="rounded-xl border border-slate-800 bg-[#090b10] p-3.5 font-mono text-xs text-emerald-200 overflow-x-auto">
+                  <pre className="exorig-well rounded-md p-3.5 font-mono text-xs text-emerald-200 overflow-x-auto">
                     {MCP_JSON_SNIPPET}
                   </pre>
                 </div>
@@ -553,29 +553,29 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
                     <button
                       type="button"
                       onClick={() => void copyText('claude mcp add exorig -- exorig mcp', 'claude-mcp')}
-                      className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
                     >
                       {copiedKey === 'claude-mcp' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                       {copiedKey === 'claude-mcp' ? 'Copied' : 'Copy'}
                     </button>
                   </div>
-                  <pre className="rounded-xl border border-slate-800 bg-[#090b10] p-3.5 font-mono text-xs text-cyan-200 overflow-x-auto">
+                  <pre className="exorig-well rounded-md p-3.5 font-mono text-xs text-cyan-200 overflow-x-auto">
                     {`claude mcp add exorig -- exorig mcp\n\n# Verify stdio server responds cleanly\nexorig version --json`}
                   </pre>
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
+              <div className="overflow-x-auto exorig-well rounded-md">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[#111622] text-slate-400 font-mono text-[11px]">
+                  <thead className="bg-white/[0.02] text-slate-400 font-mono text-[11px]">
                     <tr>
-                      <th className="px-4 py-2.5 border-b border-slate-800">MCP Tool</th>
-                      <th className="px-4 py-2.5 border-b border-slate-800">Description</th>
+                      <th className="px-4 py-2.5 border-b border-white/[0.06]">MCP Tool</th>
+                      <th className="px-4 py-2.5 border-b border-white/[0.06]">Description</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70 bg-[#0a0d14]">
+                  <tbody className="divide-y divide-white/[0.05]">
                     {MCP_TOOLS.map((tool) => (
-                      <tr key={tool.name}>
+                      <tr key={tool.name} className="hover:bg-white/[0.02]">
                         <td className="px-4 py-2.5 font-mono text-cyan-300 whitespace-nowrap">{tool.name}</td>
                         <td className="px-4 py-2.5 text-slate-300">{tool.purpose}</td>
                       </tr>
@@ -587,13 +587,13 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
           </section>
 
           {/* 4. CLI Reference */}
-          <section id="cli" className="scroll-mt-20 rounded-2xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800/80 bg-[#111622] flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-cyan-400">
-                <Terminal className="w-4 h-4" />
+          <section id="cli" className="scroll-mt-20 exorig-panel rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.07] bg-white/[0.015] flex items-center gap-2.5">
+              <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
+                <Terminal className="w-3.5 h-3.5" />
               </div>
               <div>
-                <h2 className="text-sm font-semibold text-white">CLI Reference</h2>
+                <h2 className="text-sm font-semibold tracking-tight text-white">CLI Reference</h2>
                 <p className="text-xs text-slate-400">
                   Pass <code className="font-mono text-cyan-300">--json</code> before or after any command for structured output
                 </p>
@@ -601,17 +601,17 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
             </div>
 
             <div className="p-5">
-              <div className="overflow-x-auto rounded-xl border border-slate-800">
+              <div className="overflow-x-auto exorig-well rounded-md">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[#111622] text-slate-400 font-mono text-[11px]">
+                  <thead className="bg-white/[0.02] text-slate-400 font-mono text-[11px]">
                     <tr>
-                      <th className="px-4 py-2.5 border-b border-slate-800">Command</th>
-                      <th className="px-4 py-2.5 border-b border-slate-800">Purpose</th>
+                      <th className="px-4 py-2.5 border-b border-white/[0.06]">Command</th>
+                      <th className="px-4 py-2.5 border-b border-white/[0.06]">Purpose</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70 bg-[#0a0d14]">
+                  <tbody className="divide-y divide-white/[0.05]">
                     {CLI_COMMANDS.map((item) => (
-                      <tr key={item.cmd}>
+                      <tr key={item.cmd} className="hover:bg-white/[0.02]">
                         <td className="px-4 py-2.5 font-mono text-slate-100 whitespace-nowrap">{item.cmd}</td>
                         <td className="px-4 py-2.5 text-slate-300">{item.description}</td>
                       </tr>
@@ -624,11 +624,11 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
 
           {/* 5. Upgrades & Security */}
           <section id="upgrades-security" className="scroll-mt-20 grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="rounded-xl border border-slate-800/90 bg-[#0e121b] p-5 space-y-2">
-              <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-                <RefreshCw className="w-4 h-4" />
+            <div className="exorig-panel rounded-lg p-5 space-y-2">
+              <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
+                <RefreshCw className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm font-semibold text-white">SHA256-Verified Self-Upgrade</h3>
+              <h3 className="text-sm font-semibold tracking-tight text-white">SHA256-Verified Self-Upgrade</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
                 Run <code className="font-mono text-cyan-300">exorig upgrade</code> at any time. The CLI fetches{' '}
                 <code className="font-mono text-slate-300">/releases/latest.json</code>, verifies the SHA256 digest
@@ -636,11 +636,11 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-800/90 bg-[#0e121b] p-5 space-y-2">
-              <div className="h-8 w-8 rounded-lg bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-400">
-                <Sparkles className="w-4 h-4" />
+            <div className="exorig-panel rounded-lg p-5 space-y-2">
+              <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-violet-400">
+                <Sparkles className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm font-semibold text-white">Embedded Skill Parity</h3>
+              <h3 className="text-sm font-semibold tracking-tight text-white">Embedded Skill Parity</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
                 The <code className="font-mono text-slate-300">exorig-setup</code> agent skill is compiled directly into
                 the binary. Every install and upgrade automatically runs{' '}
@@ -649,11 +649,11 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-800/90 bg-[#0e121b] p-5 space-y-2">
-              <div className="h-8 w-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                <ShieldCheck className="w-4 h-4" />
+            <div className="exorig-panel rounded-lg p-5 space-y-2">
+              <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-emerald-400">
+                <ShieldCheck className="w-3.5 h-3.5" />
               </div>
-              <h3 className="text-sm font-semibold text-white">Zero-Secret Credential Sync</h3>
+              <h3 className="text-sm font-semibold tracking-tight text-white">Zero-Secret Credential Sync</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
                 <code className="font-mono text-cyan-300">exorig credentials sync</code> and{' '}
                 <code className="font-mono text-cyan-300">exorig git sync --from-gh</code> read tokens directly in Go

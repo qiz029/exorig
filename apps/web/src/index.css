@@ -4,6 +4,12 @@
   :root {
     color-scheme: dark;
     font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    --exorig-canvas: #07090d;
+    --exorig-chrome: #0a0d13;
+    --exorig-panel: #0e1218;
+    --exorig-well: #080a0f;
+    --exorig-modal: #11161f;
   }
 
   code, pre, .font-mono {
@@ -11,18 +17,52 @@
   }
 
   body {
-    background-color: #090b10;
+    background-color: #07090d;
     color: #e2e8f0;
     margin: 0;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 }
 
-/* Subtle engineering grid background */
-.exorig-grid-bg {
-  background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
-  background-size: 32px 32px;
+/* Precision Surface Hierarchy */
+.exorig-panel {
+  background-color: #0e1218;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 150ms ease;
+}
+
+.exorig-panel-interactive:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.exorig-well {
+  background-color: #080a0f;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.exorig-modal {
+  background-color: #11161f;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Subtle top radial ambient glow for hero/auth pages only */
+.exorig-hero-glow {
+  background-color: #07090d;
+  background-image: radial-gradient(
+    ellipse 70% 42% at 50% -8%,
+    rgba(34, 211, 238, 0.09),
+    rgba(34, 211, 238, 0.02) 45%,
+    transparent 72%
+  );
+}
+
+/* Tabular numerals for crisp telemetry alignment */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Custom crisp scrollbars */
@@ -32,14 +72,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #0d1017;
+  background: #080a0f;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232a3b;
+  background: rgba(255, 255, 255, 0.12);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: rgba(255, 255, 255, 0.22);
 }

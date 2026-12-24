@@ -522,20 +522,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   };
 
   return (
-    <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
-      <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
+    <section className="exorig-panel rounded-lg overflow-hidden">
+      <div className="px-4 py-3.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-white/[0.015]">
         <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
-            <Server className="w-4 h-4" />
+          <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
+            <Server className="w-3.5 h-3.5" />
           </div>
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-white tracking-tight">Project Agents &amp; Cloud Machines</h2>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
                 {activeCount} running
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500">
               Auto-snapshots state on idle · Pauses compute while waiting on you
             </p>
           </div>
@@ -545,7 +545,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           type="button"
           disabled={hardStopActive}
           onClick={() => setSpawnModalOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 text-xs font-semibold transition cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           New Agent
@@ -554,7 +554,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
       <div className="p-4 space-y-3">
         {workers.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+          <div className="inline-flex flex-wrap items-center gap-0.5 exorig-well p-0.5 rounded-md text-[11px] font-mono tabular-nums">
             {(
               [
                 { id: 'all', label: `All (${workers.length})` },
@@ -567,10 +567,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 type="button"
                 aria-pressed={workerFilter === tab.id}
                 onClick={() => setWorkerFilter(tab.id)}
-                className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded transition cursor-pointer ${
                   workerFilter === tab.id
-                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                    : 'bg-[#0a0d14] border-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'bg-white/[0.08] text-white'
+                    : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 {tab.label}
@@ -580,7 +580,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         )}
 
         {workers.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center space-y-2.5">
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-8 text-center space-y-2.5">
             <Server className="w-6 h-6 text-slate-500 mx-auto" />
             <div className="text-xs font-medium text-slate-300">No cloud agents running</div>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">
@@ -590,14 +590,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               type="button"
               disabled={hardStopActive}
               onClick={() => setSpawnModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Launch First Agent
             </button>
           </div>
         ) : visibleWorkers.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-400">
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-6 text-center text-xs text-slate-400">
             No {workerFilter} agents in this view.
           </div>
         ) : (
@@ -617,13 +617,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               <div
                 key={worker.worker_id}
                 data-testid={`worker-card-${worker.worker_id}`}
-                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 space-y-3 hover:border-slate-700 transition"
+                className="rounded-lg border border-white/[0.08] bg-[#0B0E14] p-3.5 space-y-3 hover:border-white/[0.14] transition"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-white">{worker.name}</span>
-                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-cyan-300">
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${st.dot}`} />
+                      <span className="text-sm font-semibold tracking-tight text-white">{worker.name}</span>
+                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300">
                         {presetLabelForWorker(worker)}
                       </span>
                       {(() => {
@@ -643,15 +644,15 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         );
                       })()}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono text-slate-400">
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] font-mono tabular-nums text-slate-400">
                       <span className="text-slate-200">{worker.agent}</span>
                       {worker.credential_label && (
                         <>
-                          <span>·</span>
-                          <span className="text-violet-300">{worker.credential_label}</span>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-slate-300">{worker.credential_label}</span>
                         </>
                       )}
-                      <span>·</span>
+                      <span className="text-slate-600">·</span>
                       <span className="inline-flex items-center gap-1">
                         {worker.spec.os === 'windows' ? (
                           <Monitor className="w-3 h-3 text-sky-400" />
@@ -660,71 +661,77 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         )}
                         {worker.spec.os}
                       </span>
-                      <span>·</span>
+                      <span className="text-slate-600">·</span>
                       <span className="inline-flex items-center gap-1">
-                        <Cpu className="w-3 h-3" />
+                        <Cpu className="w-3 h-3 text-slate-500" />
                         {worker.spec.compute}
                       </span>
-                      <span>·</span>
+                      <span className="text-slate-600">·</span>
                       <span className={worker.gpu_paused ? 'text-emerald-400' : 'text-slate-300'}>
                         {worker.gpu_paused ? '$0.00/h (paused)' : `$${worker.hourly_rate_usd.toFixed(2)}/h`}
                       </span>
                     </div>
-
-                    {/* Per-worker live telemetry pills: runtime, spend, snapshot #seq, branch/PR */}
-                    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[10px] font-mono text-slate-400">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800">
-                        <Clock className="w-2.5 h-2.5 text-slate-500" />
-                        {runtimeStr}
-                      </span>
-                      {worker.estimated_cost_usd !== undefined && (
-                        <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-cyan-300">
-                          Est. {formatUsd(worker.estimated_cost_usd)}
-                        </span>
-                      )}
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-slate-300">
-                        <Layers className="w-2.5 h-2.5 text-violet-400" />
-                        snap #{worker.snapshot_seq}
-                      </span>
-                      {pushedPrUrl ? (
-                        <a
-                          href={pushedPrUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:text-emerald-200"
-                        >
-                          <GitPullRequest className="w-2.5 h-2.5" />
-                          {pushedBranch || 'Open PR'}
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      ) : pushedBranch ? (
-                        <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-emerald-300">
-                          {pushedBranch}
-                        </span>
-                      ) : null}
-                    </div>
                   </div>
 
-                  <span
-                    className={`inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full border shrink-0 ${st.badge}`}
-                  >
-                    <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-                    {st.label}
-                  </span>
+                  {/* Right-aligned telemetry + state badge */}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums shrink-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
+                      <Clock className="w-2.5 h-2.5 text-slate-500" />
+                      {runtimeStr}
+                    </span>
+                    {worker.estimated_cost_usd !== undefined && (
+                      <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-cyan-300">
+                        Est. {formatUsd(worker.estimated_cost_usd)}
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
+                      <Layers className="w-2.5 h-2.5 text-slate-400" />
+                      snap #{worker.snapshot_seq}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded border ${st.badge}`}
+                    >
+                      {st.label}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="rounded-lg bg-[#0e121b] border border-slate-800/80 px-3 py-2 text-xs text-slate-300">
-                  {worker.current_task}
-                </div>
+                {/* Branch / PR badge row when present */}
+                {(pushedPrUrl || pushedBranch) && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                    {pushedPrUrl ? (
+                      <a
+                        href={pushedPrUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/[0.08] border border-emerald-500/25 text-emerald-300 hover:border-emerald-400/50 transition"
+                      >
+                        <GitPullRequest className="w-3 h-3" />
+                        {pushedBranch || 'Open PR'}
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    ) : pushedBranch ? (
+                      <span className="px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-emerald-300">
+                        {pushedBranch}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
+                {worker.current_task && (
+                  <div className="exorig-well rounded-md px-3 py-2 text-xs text-slate-300">
+                    {worker.current_task}
+                  </div>
+                )}
 
                 {worker.error_message && (
-                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                  <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
                     {worker.error_message}
                   </div>
                 )}
 
                 {worker.last_snapshot_error && (
-                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.08] px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                     <div>
                       <span className="font-semibold text-amber-100">Snapshot warning: </span>
@@ -748,7 +755,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       }
                       disabled={hardStopActive || sendingPromptWorkerId === worker.worker_id}
                       placeholder="Send quick follow-up instruction..."
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-[#090b10] border border-slate-800 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                      className="flex-1 px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                     />
                     <button
                       type="submit"
@@ -757,7 +764,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         sendingPromptWorkerId === worker.worker_id ||
                         !(promptDrafts[worker.worker_id] ?? '').trim()
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 disabled:opacity-40 text-cyan-200 text-xs font-medium transition cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer shrink-0"
                     >
                       {sendingPromptWorkerId === worker.worker_id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -769,44 +776,58 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </form>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
+                <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/[0.06]">
+                  {/* Primary Actions */}
                   {worker.spec.display === 'virtual-gui' && (
                     <button
                       type="button"
                       disabled={!worker.desktop_available || worker.state !== 'running'}
                       onClick={() => onOpenDesktop(worker)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-xs transition cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:bg-white/[0.04] disabled:text-slate-500 text-slate-950 font-medium text-xs transition cursor-pointer"
                     >
                       <Monitor className="w-3.5 h-3.5" />
                       Open Desktop
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={hardStopActive}
-                    onClick={() => openSwitchModal(worker)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-violet-300" />
-                    Switch Agent
-                  </button>
-
                   {worker.state !== 'stopped' && onPushWorker && (
                     <button
                       type="button"
                       disabled={pushingWorkerId === worker.worker_id}
                       onClick={() => void handlePushBranch(worker.worker_id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
                     >
                       {pushingWorkerId === worker.worker_id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <GitPullRequest className="w-3.5 h-3.5 text-emerald-300" />
+                        <GitPullRequest className="w-3.5 h-3.5" />
                       )}
                       {pushingWorkerId === worker.worker_id ? 'Pushing...' : 'Push Branch / PR'}
                     </button>
                   )}
+
+                  {worker.state === 'stopped' && (
+                    <button
+                      type="button"
+                      disabled={hardStopActive}
+                      onClick={() => onResumeWorker(worker.worker_id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      Resume
+                    </button>
+                  )}
+
+                  {/* Subtle Ghost Secondary Controls */}
+                  <button
+                    type="button"
+                    disabled={hardStopActive}
+                    onClick={() => openSwitchModal(worker)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3 text-slate-400" />
+                    Switch Agent
+                  </button>
 
                   {onFetchWorkerLogs && (
                     <button
@@ -814,13 +835,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       onClick={() =>
                         setOpenLogsWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
                       }
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
                         openLogsWorkerId === worker.worker_id
-                          ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                          : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          ? 'bg-white/[0.08] border-white/[0.18] text-white'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white'
                       }`}
                     >
-                      <ScrollText className="w-3.5 h-3.5 text-cyan-300" />
+                      <ScrollText className="w-3 h-3 text-slate-400" />
                       Logs
                     </button>
                   )}
@@ -831,13 +852,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       onClick={() =>
                         setOpenArtifactsWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
                       }
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
                         openArtifactsWorkerId === worker.worker_id
-                          ? 'bg-violet-500/15 border-violet-500/40 text-violet-200'
-                          : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200'
+                          ? 'bg-white/[0.08] border-white/[0.18] text-white'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white'
                       }`}
                     >
-                      <ImageIcon className="w-3.5 h-3.5 text-violet-300" />
+                      <ImageIcon className="w-3 h-3 text-slate-400" />
                       Artifacts
                     </button>
                   )}
@@ -846,7 +867,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     <div className="ml-auto flex items-center gap-1.5">
                       {onDeleteWorker &&
                         (confirmDeleteWorkerId === worker.worker_id ? (
-                          <div className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px]">
+                          <div className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/[0.08] px-1.5 py-0.5 text-[11px]">
                             <button
                               type="button"
                               disabled={deletingWorkerId === worker.worker_id}
@@ -867,28 +888,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteWorkerId(worker.worker_id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/40 text-slate-400 hover:text-rose-200 text-xs font-medium transition cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.02] hover:bg-rose-500/[0.1] border border-white/[0.08] hover:border-rose-500/35 text-slate-400 hover:text-rose-300 text-xs font-medium transition cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
                             Delete
                           </button>
                         ))}
-
-                      <button
-                        type="button"
-                        disabled={hardStopActive}
-                        onClick={() => onResumeWorker(worker.worker_id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
-                      >
-                        <Play className="w-3.5 h-3.5" />
-                        Resume
-                      </button>
                     </div>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onStopWorker(worker.worker_id)}
-                      className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200 text-xs font-medium transition cursor-pointer"
+                      className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.02] hover:bg-rose-500/[0.1] border border-white/[0.08] hover:border-rose-500/35 text-slate-400 hover:text-rose-300 text-xs font-medium transition cursor-pointer"
                     >
                       <Square className="w-3 h-3" />
                       Stop
@@ -897,13 +908,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </div>
 
                 {pushErrors[worker.worker_id] && (
-                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                  <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
                     {pushErrors[worker.worker_id]}
                   </div>
                 )}
 
                 {pushResults[worker.worker_id] && (
-                  <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                  <div className="rounded-md border border-emerald-500/30 bg-emerald-500/[0.08] px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono text-emerald-200">
                       {pushResults[worker.worker_id].status === 'no_changes'
                         ? `No uncommitted changes on ${pushResults[worker.worker_id].branch ?? 'workspace'}`
@@ -933,10 +944,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 {openLogsWorkerId === worker.worker_id && (
                   <div
                     data-testid={`worker-logs-drawer-${worker.worker_id}`}
-                    className="rounded-lg border border-slate-800 bg-[#07090e] overflow-hidden"
+                    className="exorig-well rounded-md overflow-hidden"
                   >
-                    <div className="px-3 py-2 border-b border-slate-800/90 bg-[#0d111a] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
-                      <span className="flex items-center gap-1.5">
+                    <div className="px-3 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                      <span className="flex items-center gap-1.5 tabular-nums">
                         <Terminal className="w-3 h-3 text-cyan-400" />
                         Live Output · {worker.worker_id}
                         <span className="text-slate-500">
@@ -945,25 +956,27 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       </span>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {(['all', 'agent', 'hub'] as LogSourceFilter[]).map((src) => (
-                          <button
-                            key={src}
-                            type="button"
-                            aria-pressed={logSourceFilter === src}
-                            onClick={() => setLogSourceFilter(src)}
-                            className={`px-2 py-0.5 rounded border text-[10px] capitalize cursor-pointer ${
-                              logSourceFilter === src
-                                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                            }`}
-                          >
-                            {src}
-                          </button>
-                        ))}
+                        <div className="inline-flex items-center rounded bg-[#080A0F] border border-white/[0.07] p-0.5">
+                          {(['all', 'agent', 'hub'] as LogSourceFilter[]).map((src) => (
+                            <button
+                              key={src}
+                              type="button"
+                              aria-pressed={logSourceFilter === src}
+                              onClick={() => setLogSourceFilter(src)}
+                              className={`px-1.5 py-0.5 rounded text-[10px] capitalize cursor-pointer transition ${
+                                logSourceFilter === src
+                                  ? 'bg-white/[0.1] text-white'
+                                  : 'text-slate-500 hover:text-slate-200'
+                              }`}
+                            >
+                              {src}
+                            </button>
+                          ))}
+                        </div>
                         <button
                           type="button"
                           onClick={() => setLogAutoScroll((v) => !v)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 bg-slate-900 hover:border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[10px] text-slate-300 cursor-pointer"
                         >
                           {logAutoScroll ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
                           {logAutoScroll ? 'Auto-scroll' : 'Paused'}
@@ -971,7 +984,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => setLogExpanded((v) => !v)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 bg-slate-900 hover:border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[10px] text-slate-300 cursor-pointer"
                         >
                           {logExpanded ? <Minimize2 className="w-2.5 h-2.5" /> : <Maximize2 className="w-2.5 h-2.5" />}
                           {logExpanded ? 'Compact' : 'Expand'}
@@ -979,7 +992,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => void handleCopyLogs(filteredLogs)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-800 bg-slate-900 hover:border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[10px] text-slate-300 cursor-pointer"
                         >
                           {copiedLogs ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
                           {copiedLogs ? 'Copied' : 'Copy Logs'}
@@ -988,7 +1001,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </div>
                     <div
                       ref={logContainerRef}
-                      className={`${logExpanded ? 'max-h-[460px]' : 'max-h-56'} overflow-y-auto p-3 font-mono text-[11px] space-y-1 leading-relaxed`}
+                      className={`${logExpanded ? 'max-h-[460px]' : 'max-h-56'} overflow-y-auto p-3 font-mono text-[11px] space-y-1 leading-relaxed bg-[#080A0F]`}
                     >
                       {logsError && <div className="text-rose-300">{logsError}</div>}
                       {filteredLogs.length === 0 && !logsLoading && !logsError ? (
@@ -1005,8 +1018,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                   : 'text-slate-200'
                             }
                           >
-                            <span className="text-slate-500 mr-1.5">[{entry.timestamp}]</span>
-                            <span className="text-cyan-400 mr-1.5">[{entry.source}]</span>
+                            <span className="text-slate-600 tabular-nums mr-1.5">[{entry.timestamp}]</span>
+                            <span className="text-slate-400 mr-1.5">[{entry.source}]</span>
                             <span className="whitespace-pre-wrap break-words">{entry.message}</span>
                           </div>
                         ))
@@ -1018,14 +1031,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 {openArtifactsWorkerId === worker.worker_id && (
                   <div
                     data-testid={`worker-artifacts-drawer-${worker.worker_id}`}
-                    className="rounded-lg border border-slate-800 bg-[#07090e] overflow-hidden"
+                    className="exorig-well rounded-md overflow-hidden"
                   >
-                    <div className="px-3 py-2 border-b border-slate-800/90 bg-[#0d111a] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+                    <div className="px-3 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
                       <span className="flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-violet-400" />
+                        <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
                         Artifacts · {worker.worker_id}
                       </span>
-                      <span className="text-slate-500">
+                      <span className="text-slate-500 tabular-nums">
                         {artifactsLoading ? 'Loading...' : `${workerArtifacts.length} files`}
                       </span>
                     </div>
@@ -1042,12 +1055,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             value={pullPathDraft}
                             onChange={(e) => setPullPathDraft(e.target.value)}
                             placeholder="Pull file from machine (e.g. /workspace/output/preview.png)"
-                            className="flex-1 px-2.5 py-1.5 rounded bg-[#0b0f17] border border-slate-800 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                            className="flex-1 px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                           />
                           <button
                             type="submit"
                             disabled={pullingArtifact || !pullPathDraft.trim()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 disabled:opacity-40 text-violet-200 text-[11px] font-medium cursor-pointer shrink-0"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] disabled:opacity-40 text-slate-200 text-[11px] font-medium cursor-pointer shrink-0"
                           >
                             {pullingArtifact ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
                             {pullingArtifact ? 'Pulling...' : 'Pull'}
@@ -1062,19 +1075,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           No artifacts uploaded yet.
                         </div>
                       ) : (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                           {workerArtifacts.map((art) => {
                             const isImage = art.content_type.startsWith('image/');
                             return (
                               <div
                                 key={art.key}
-                                className="rounded-lg border border-slate-800 bg-[#0d111a] overflow-hidden flex flex-col"
+                                className="rounded-md border border-white/[0.08] bg-[#0B0E14] overflow-hidden flex flex-col hover:border-white/[0.16] transition"
                               >
                                 {isImage && art.preview_url ? (
                                   <button
                                     type="button"
                                     onClick={() => setLightboxArtifact(art)}
-                                    className="h-24 bg-[#07090e] overflow-hidden flex items-center justify-center cursor-pointer hover:opacity-90 transition"
+                                    className="h-24 bg-[#07090D] overflow-hidden flex items-center justify-center cursor-pointer hover:opacity-90 transition"
                                   >
                                     <img
                                       src={art.preview_url}
@@ -1083,11 +1096,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                     />
                                   </button>
                                 ) : (
-                                  <div className="h-20 bg-[#07090e] flex items-center justify-center text-slate-500">
-                                    <FileText className="w-6 h-6" />
+                                  <div className="h-20 bg-[#07090D] flex items-center justify-center text-slate-500">
+                                    <FileText className="w-5 h-5" />
                                   </div>
                                 )}
-                                <div className="p-2 flex items-center justify-between gap-1.5 text-[10px] font-mono">
+                                <div className="p-2 flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums border-t border-white/[0.06]">
                                   <div className="min-w-0">
                                     <div className="text-slate-200 truncate" title={art.filename}>
                                       {art.filename}
@@ -1100,7 +1113,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                       target="_blank"
                                       rel="noreferrer"
                                       title="Download / Open"
-                                      className="p-1 rounded hover:bg-slate-800 text-cyan-300 shrink-0"
+                                      className="p-1 rounded hover:bg-white/[0.06] text-cyan-400 shrink-0"
                                     >
                                       <Download className="w-3 h-3" />
                                     </a>
@@ -1122,12 +1135,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
       {/* Switch Agent Modal */}
       {switchModalWorker && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md exorig-modal rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div className="flex items-center gap-2">
-                <Camera className="w-4 h-4 text-violet-400" />
-                <h3 className="text-sm font-semibold text-white">Save Snapshot &amp; Switch Agent</h3>
+                <Camera className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-semibold tracking-tight text-white">Save Snapshot &amp; Switch Agent</h3>
               </div>
               <button
                 type="button"
@@ -1149,10 +1162,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     key={ag}
                     type="button"
                     onClick={() => setTargetAgent(ag)}
-                    className={`px-2.5 py-2 rounded-lg border text-xs font-mono transition cursor-pointer ${
+                    className={`px-2.5 py-2 rounded-md border text-xs font-mono transition cursor-pointer ${
                       targetAgent === ag
-                        ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                        : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                        ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                        : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
                     }`}
                   >
                     {ag}
@@ -1164,14 +1177,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setSwitchModalWorker(null)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-700 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-xs text-slate-300 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmSwitch}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                  className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs cursor-pointer"
                 >
                   Snapshot &amp; Switch
                 </button>
@@ -1183,11 +1196,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
       {/* + New Agent Modal with 3 Preset Machine Cards + Collapsible Advanced */}
       {spawnModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-xl rounded-2xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden my-6">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-xl exorig-modal rounded-lg overflow-hidden my-6">
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div>
-                <h3 className="text-sm font-semibold text-white">Launch Cloud Agent</h3>
+                <h3 className="text-sm font-semibold tracking-tight text-white">Launch Cloud Agent</h3>
                 <p className="text-xs text-slate-400">Pick an agent and cloud machine preset</p>
               </div>
               <button
@@ -1207,7 +1220,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     required
                     value={spawnForm.name}
                     onChange={(e) => setSpawnForm({ ...spawnForm, name: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono"
+                    className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-slate-100 font-mono focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                   />
                 </label>
 
@@ -1225,10 +1238,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         key={ag.id}
                         type="button"
                         onClick={() => setSpawnForm({ ...spawnForm, agent: ag.id, credential_id: 'auto' })}
-                        className={`px-2 py-2 rounded-lg border font-medium transition cursor-pointer ${
+                        className={`px-2 py-2 rounded-md border font-medium transition cursor-pointer ${
                           spawnForm.agent === ag.id
-                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                            : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                            ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                            : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
                         }`}
                       >
                         {ag.label}
@@ -1245,7 +1258,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   aria-label="Select AI account for agent"
                   value={spawnForm.credential_id ?? 'auto'}
                   onChange={(e) => setSpawnForm({ ...spawnForm, credential_id: e.target.value })}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                  className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                 >
                   <option value="auto">Auto (balance across accounts)</option>
                   {credentials
@@ -1270,15 +1283,15 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         key={card.id}
                         type="button"
                         onClick={() => selectPreset(card.id)}
-                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                        className={`p-3 rounded-lg border text-left transition cursor-pointer ${
                           selected
-                            ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-[0_0_16px_rgba(34,211,238,0.12)]'
-                            : 'bg-[#090b10] border-slate-800 text-slate-300 hover:border-slate-600'
+                            ? 'bg-cyan-400/[0.06] border-cyan-400/70 text-white'
+                            : 'bg-[#0A0D13] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="font-semibold text-xs">{card.title}</span>
-                          <span className="font-mono text-[11px] text-cyan-300">{card.price}</span>
+                          <span className="font-semibold text-xs tracking-tight">{card.title}</span>
+                          <span className="font-mono tabular-nums text-[11px] text-cyan-400">{card.price}</span>
                         </div>
                         <div className="text-[11px] text-slate-400 mt-1.5 leading-snug">{card.specs}</div>
                       </button>
@@ -1288,7 +1301,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               </div>
 
               {/* Collapsible Advanced Options */}
-              <div className="rounded-xl border border-slate-800 bg-[#0a0d14] overflow-hidden">
+              <div className="exorig-well rounded-md overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setShowAdvanced((v) => !v)}
@@ -1299,7 +1312,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </button>
 
                 {showAdvanced && (
-                  <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-2 sm:grid-cols-5 gap-3 border-t border-slate-800/80">
+                  <div className="px-3.5 pb-3.5 pt-2 grid grid-cols-2 sm:grid-cols-5 gap-3 border-t border-white/[0.06]">
                     <label className="space-y-1 col-span-2 sm:col-span-2">
                       <span className="text-slate-400">Compute Provider</span>
                       <select
@@ -1308,7 +1321,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         onChange={(e) =>
                           setSpawnForm({ ...spawnForm, provider: e.target.value as MachineProviderKind })
                         }
-                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       >
                         <option value="auto">Auto (AWS + Modal)</option>
                         <option value="aws-ec2">AWS EC2</option>
@@ -1321,7 +1334,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <select
                         value={spawnForm.pricing}
                         onChange={(e) => setSpawnForm({ ...spawnForm, pricing: e.target.value as PricingMode })}
-                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       >
                         <option value="spot">Spot (cheaper)</option>
                         <option value="on-demand">On-Demand</option>
@@ -1333,7 +1346,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <select
                         value={spawnForm.compute}
                         onChange={(e) => setSpawnForm({ ...spawnForm, compute: e.target.value as ComputeTier })}
-                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       >
                         <option value="cpu-small">cpu-small</option>
                         <option value="cpu-large">cpu-large</option>
@@ -1352,7 +1365,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         onChange={(e) => setTtlIdleDraft(sanitizeIntegerDraft(e.target.value))}
                         onBlur={() => setTtlIdleDraft((prev) => normalizeIntegerDraftOnBlur(prev, 5, 120))}
                         placeholder="20"
-                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono tabular-nums text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       />
                     </label>
 
@@ -1361,7 +1374,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         type="checkbox"
                         checked={spawnForm.scratch_nvme}
                         onChange={(e) => setSpawnForm({ ...spawnForm, scratch_nvme: e.target.checked })}
-                        className="rounded border-slate-700 bg-[#090b10]"
+                        className="rounded border-white/[0.15] bg-[#0E1218]"
                       />
                       Fast NVMe Scratch
                     </label>
@@ -1369,7 +1382,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     {spawnForm.preset === 'code-cpu' && (
                       <div className="space-y-1.5 col-span-2 sm:col-span-5">
                         <span className="text-slate-400 block">CPU Cores (Code CPU)</span>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {([4, 8, 16] as const).map((cores) => {
                             const active = (spawnForm.vcpu ?? 4) === cores;
                             return (
@@ -1384,10 +1397,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                     memory_gb: cores * 2,
                                   })
                                 }
-                                className={`px-3 py-1.5 rounded-lg border font-mono text-xs transition cursor-pointer ${
+                                className={`px-3 py-1.5 rounded-md border font-mono tabular-nums text-xs transition cursor-pointer ${
                                   active
-                                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
-                                    : 'bg-[#090b10] border-slate-700 text-slate-300 hover:border-slate-500'
+                                    ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                                    : 'bg-[#0E1218] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
                                 }`}
                               >
                                 {cores} vCPU
@@ -1402,7 +1415,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-slate-400">Environment Image (optional)</span>
                         {projectDefaultImage?.trim() && (
-                          <span className="text-[10px] font-mono text-cyan-300 truncate max-w-[300px]">
+                          <span className="text-[10px] font-mono text-cyan-400 truncate max-w-[300px]">
                             Inherited from project: {projectDefaultImage.trim()}
                           </span>
                         )}
@@ -1417,7 +1430,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             : 'Default cloud image (or custom ECR/registry tag)'
                         }
                         spellCheck={false}
-                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                       />
                     </label>
                   </div>
@@ -1428,13 +1441,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setSpawnModalOpen(false)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
+                  className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium cursor-pointer"
                 >
                   Launch Machine
                 </button>
@@ -1447,21 +1460,21 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       {lightboxArtifact && lightboxArtifact.preview_url && (
         <div
           data-testid="artifact-lightbox"
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-6"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6"
           onClick={() => setLightboxArtifact(null)}
         >
           <div
-            className="max-w-4xl w-full rounded-2xl border border-slate-700 bg-[#0e121b] overflow-hidden shadow-2xl"
+            className="max-w-4xl w-full exorig-modal rounded-lg overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-[#111622] text-xs font-mono">
+            <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02] text-xs font-mono">
               <span className="text-white truncate">{lightboxArtifact.filename}</span>
               <div className="flex items-center gap-2">
                 <a
                   href={lightboxArtifact.preview_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Download
@@ -1476,7 +1489,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </button>
               </div>
             </div>
-            <div className="p-4 bg-[#07090e] flex items-center justify-center max-h-[75vh] overflow-auto">
+            <div className="p-4 bg-[#07090D] flex items-center justify-center max-h-[75vh] overflow-auto">
               <img
                 src={lightboxArtifact.preview_url}
                 alt={lightboxArtifact.filename}

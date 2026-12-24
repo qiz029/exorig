@@ -79,16 +79,16 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
           onSavePat={onSaveGitHubPat}
           onDeletePat={onDeleteGitHubPat}
         />
-        <section className="rounded-xl border border-dashed border-slate-800 bg-[#0e121b] p-10 text-center space-y-3">
-          <FolderGit2 className="w-8 h-8 text-slate-500 mx-auto" />
-          <h2 className="text-sm font-semibold text-white">No project selected</h2>
+        <section className="exorig-panel rounded-lg border-dashed p-10 text-center space-y-3">
+          <FolderGit2 className="w-7 h-7 text-slate-500 mx-auto" />
+          <h2 className="text-sm font-semibold tracking-tight text-white">No project selected</h2>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
             Create a project first to attach one or more Git repositories into a unified cloud workspace tree.
           </p>
           <button
             type="button"
             onClick={onCreateProjectClick}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             New Project
@@ -174,22 +174,22 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         onDeletePat={onDeleteGitHubPat}
       />
 
-      <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
-      <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
+      <section className="exorig-panel rounded-lg overflow-hidden">
+      <div className="px-5 py-3.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-white/[0.015]">
         <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-lg bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400">
-            <FolderGit2 className="w-4 h-4" />
+          <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
+            <FolderGit2 className="w-3.5 h-3.5" />
           </div>
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-white tracking-tight">
                 Mounted Repositories · {project.name}
               </h2>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
                 {project.repos.length} mounted
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500">
               All attached repositories mount into one unified <code className="font-mono text-slate-300">/workspace/</code>{' '}
               tree and export cleanly to per-repo GitHub PRs
             </p>
@@ -201,7 +201,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
             type="button"
             disabled={syncing || project.repos.length === 0}
             onClick={() => void handleSync()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-slate-200 text-xs font-medium transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] disabled:opacity-40 text-slate-200 text-xs font-medium transition cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
             {syncing ? 'Syncing...' : 'Sync Repos'}
@@ -209,7 +209,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             Attach Repo
@@ -219,7 +219,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
 
       <div className="p-5 space-y-4">
         {error && (
-          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200">
+          <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] p-3 text-xs text-rose-200">
             {error}
           </div>
         )}
@@ -227,20 +227,20 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         {/* Project Default Environment Image */}
         <form
           onSubmit={(e) => void handleSaveDefaultImage(e)}
-          className="rounded-xl border border-slate-800 bg-[#0a0d14] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+          className="exorig-well rounded-md p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-7 w-7 rounded-lg bg-slate-900 border border-slate-700 flex items-center justify-center text-cyan-400 shrink-0">
+            <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400 shrink-0">
               <Container className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-white">Default Environment Image</span>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-cyan-200 truncate max-w-[260px]">
+                <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-cyan-300 truncate max-w-[260px]">
                   {project.default_image_id?.trim() ? project.default_image_id : 'Platform Default'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-500">
                 Inherited automatically by every new agent launched in this project unless overridden.
               </p>
             </div>
@@ -255,12 +255,12 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                 setDefaultImageSaved(false);
               }}
               placeholder="ghcr.io/org/dev-env:latest (blank = Platform Default)"
-              className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
             />
             <button
               type="submit"
               disabled={!onUpdateProject || savingDefaultImage}
-              className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40 border border-cyan-500/40 text-cyan-200 font-semibold text-xs transition cursor-pointer shrink-0"
+              className="px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs transition cursor-pointer shrink-0"
             >
               {savingDefaultImage ? 'Saving...' : defaultImageSaved ? 'Saved' : 'Save Default'}
             </button>
@@ -268,9 +268,9 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         </form>
 
         {githubRepos.length > 0 && (
-          <div className="rounded-xl border border-cyan-500/25 bg-[#0a0d14] p-3.5 space-y-2.5 text-xs">
+          <div className="exorig-well rounded-md p-3.5 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-medium text-cyan-200">
+              <span className="font-medium text-slate-200">
                 One-Click Attach from Connected GitHub ({githubRepos.length} available)
               </span>
               <div className="relative w-56">
@@ -279,7 +279,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                   value={repoSearch}
                   onChange={(e) => setRepoSearch(e.target.value)}
                   placeholder="Search repositories..."
-                  className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-[#090b10] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+                  className="w-full pl-8 pr-2.5 py-1 rounded-md bg-[#0E1218] border border-white/[0.1] text-xs text-slate-200 focus:outline-none focus:border-cyan-400/70"
                 />
               </div>
             </div>
@@ -289,7 +289,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                   key={gh.id}
                   type="button"
                   onClick={() => handleSelectFromPicker(gh)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 font-mono text-[11px] text-slate-200 transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-white/[0.08] bg-[#0E1218] hover:border-white/[0.18] hover:text-white font-mono text-[11px] text-slate-300 transition cursor-pointer"
                 >
                   {gh.private && <Lock className="w-3 h-3 text-amber-300" />}
                   <span>{gh.full_name}</span>
@@ -303,7 +303,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         {showAddForm && (
           <form
             onSubmit={(e) => void handleAdd(e)}
-            className="rounded-xl border border-cyan-500/30 bg-[#0a0d14] p-4 space-y-3 text-xs"
+            className="exorig-well rounded-md p-4 space-y-3 text-xs"
           >
             <div className="font-semibold text-white">Attach External Git Repository</div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -317,7 +317,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                     if (!mountPath) setMountPath(e.target.value);
                   }}
                   placeholder="app"
-                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                  className="w-full px-3 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
               <label className="space-y-1">
@@ -327,7 +327,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                   value={gitUrl}
                   onChange={(e) => setGitUrl(e.target.value)}
                   placeholder="https://github.com/org/repo.git"
-                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                  className="w-full px-3 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
             </div>
@@ -338,12 +338,12 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                 <input
                   value={branch}
                   onChange={(e) => setBranch(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                  className="w-full px-3 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-slate-300">Mount Path</span>
-                <div className="flex items-center px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono">
+                <div className="flex items-center px-3 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono">
                   <span className="text-slate-500">/workspace/</span>
                   <input
                     required
@@ -359,7 +359,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                 <select
                   value={policy}
                   onChange={(e) => setPolicy(e.target.value as LargeFilePolicy)}
-                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                  className="w-full px-3 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                 >
                   <option value="inline">inline</option>
                   <option value="git-lfs">git-lfs</option>
@@ -372,14 +372,14 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowAddForm(false)}
-                className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                className="px-3 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold cursor-pointer"
+                className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium cursor-pointer"
               >
                 {busy ? 'Attaching...' : 'Attach Repository'}
               </button>
@@ -388,7 +388,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         )}
 
         {project.repos.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 p-8 text-center space-y-2">
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-8 text-center space-y-2">
             <GitBranch className="w-6 h-6 text-slate-500 mx-auto" />
             <div className="text-xs font-medium text-slate-300">No repositories attached yet</div>
             <p className="text-xs text-slate-500">
@@ -396,35 +396,35 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
             </p>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {project.repos.map((repo) => (
               <div
                 key={repo.repo_id}
-                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 flex flex-wrap items-center justify-between gap-3"
+                className="rounded-lg border border-white/[0.08] bg-[#0B0E14] p-3.5 flex flex-wrap items-center justify-between gap-3 hover:border-white/[0.14] transition"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-white">{repo.alias}</span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                    <span className="text-sm font-semibold tracking-tight text-white">{repo.alias}</span>
+                    <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-cyan-300">
                       /workspace/{repo.mount_path.replace(/^\/+/, '')}
                     </span>
-                    <span className={`text-[10px] font-mono px-2 py-0.5 rounded border ${policyBadge(repo.large_file_policy)}`}>
+                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${policyBadge(repo.large_file_policy)}`}>
                       {repo.large_file_policy}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
                     <span className="truncate">{repo.git_url}</span>
-                    <span>·</span>
+                    <span className="text-slate-600">·</span>
                     <span>branch:{repo.default_branch}</span>
                     {repo.last_synced_sha && (
                       <>
-                        <span>·</span>
+                        <span className="text-slate-600">·</span>
                         <span className="text-emerald-300">@{repo.last_synced_sha}</span>
                       </>
                     )}
                     {repo.last_synced_at && (
                       <>
-                        <span>·</span>
+                        <span className="text-slate-600">·</span>
                         <span>synced {repo.last_synced_at}</span>
                       </>
                     )}
@@ -434,7 +434,7 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => void onDeleteRepo(project.project_id, repo.repo_id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-800 hover:border-rose-500/40 bg-slate-900 hover:bg-rose-500/10 text-slate-400 hover:text-rose-300 text-xs transition cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.02] hover:bg-rose-500/[0.1] hover:border-rose-500/35 text-slate-400 hover:text-rose-300 text-xs transition cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Detach

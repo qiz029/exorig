@@ -43,21 +43,21 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     }
 
     return (
-      <div className="min-h-screen bg-[#090b10] text-slate-200 flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-2xl border border-slate-800 bg-[#0e121b] p-6 shadow-2xl space-y-4">
+      <div className="min-h-screen bg-[#07090D] text-slate-200 flex items-center justify-center p-6">
+        <div className="max-w-md w-full exorig-panel rounded-lg p-6 shadow-[0_24px_64px_rgba(0,0,0,0.65)] space-y-4">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-rose-500/15 border border-rose-500/35 flex items-center justify-center text-rose-400 shrink-0">
-              <AlertTriangle className="w-5 h-5" />
+            <div className="h-9 w-9 rounded-md bg-rose-500/12 border border-rose-500/30 flex items-center justify-center text-rose-400 shrink-0">
+              <AlertTriangle className="w-4 h-4" />
             </div>
             <div>
-              <h1 className="text-base font-semibold text-white">Something went wrong</h1>
+              <h1 className="text-sm font-semibold tracking-tight text-white">Something went wrong</h1>
               <p className="text-xs text-slate-400">
                 The ExoRig Console encountered an unexpected rendering error.
               </p>
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-800 bg-[#090b10] px-3 py-2.5 text-xs font-mono text-rose-300 break-words">
+          <div className="exorig-well rounded-md px-3 py-2.5 text-xs font-mono text-rose-300 break-words">
             {this.state.message}
           </div>
 
@@ -65,7 +65,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleReload}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Reload Console
@@ -73,7 +73,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleReset}
-              className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-600 bg-slate-900 text-slate-200 text-xs font-medium transition cursor-pointer"
+              className="px-4 py-2 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-200 text-xs font-medium transition cursor-pointer"
             >
               Try Again
             </button>

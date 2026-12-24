@@ -300,7 +300,7 @@ export const ConsoleShell: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#090b10] text-slate-300 flex items-center justify-center font-mono text-sm">
+      <div className="min-h-screen bg-[#07090D] text-slate-300 flex items-center justify-center font-mono text-sm">
         Signing you in...
       </div>
     );
@@ -1181,113 +1181,124 @@ export const ConsoleShell: React.FC = () => {
   const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
 
   return (
-    <div className="min-h-screen bg-[#090b10] text-slate-100 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#07090D] text-slate-100 flex flex-col lg:flex-row">
       {/* Sidebar */}
-      <aside className="w-full lg:w-64 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-800/90 bg-[#0c1018] flex flex-col justify-between">
-        <div className="p-4 space-y-5">
+      <aside className="w-full lg:w-60 shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.07] bg-[#0A0D13] flex flex-col justify-between">
+        <div className="p-3.5 space-y-5">
           {/* Brand */}
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
+          <div className="flex items-center gap-2.5 px-1">
+            <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
               <Boxes className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight text-white">ExoRig</div>
-              <div className="text-[11px] text-slate-400 truncate">
+              <div className="text-sm font-semibold tracking-tight text-white">ExoRig</div>
+              <div className="text-[11px] text-slate-500 truncate">
                 {tenantProfile.name || budget.tenant_name || 'Workspace'}
               </div>
             </div>
           </div>
 
-          {/* Workspace + Project Switcher */}
-          <div className="rounded-xl border border-slate-800 bg-[#090b10] p-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500">Project</span>
+          {/* Projects Section */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">Projects</span>
               <button
                 type="button"
                 onClick={() => setNewProjectOpen(true)}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
                 New Project
               </button>
             </div>
 
-            {projects.length > 0 ? (
-              <select
-                aria-label="Switch active project"
-                value={activeProject?.project_id ?? ''}
-                onChange={(e) => setActiveProjectId(e.target.value)}
-                className="w-full bg-[#111622] border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-cyan-500"
-              >
-                {projects.map((p) => (
-                  <option key={p.project_id} value={p.project_id}>
-                    {p.name} ({p.repos.length} {p.repos.length === 1 ? 'repo' : 'repos'})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setNewProjectOpen(true)}
-                className="w-full py-2 px-3 rounded-lg border border-dashed border-slate-700 hover:border-cyan-500/50 text-xs text-slate-400 hover:text-cyan-200 transition cursor-pointer"
-              >
-                + Create your first project
-              </button>
-            )}
-
-            {isDemo && (
-              <div className="pt-1 border-t border-slate-800/80">
+            <div className="exorig-well rounded-md p-2 space-y-2">
+              {projects.length > 0 ? (
                 <select
-                  aria-label="Switch sandbox workspace"
-                  value={session.user.tenant_id}
-                  onChange={(e) => switchDemoTenant(e.target.value)}
-                  className="w-full bg-[#0e121b] border border-slate-800 rounded px-2 py-1 text-[11px] font-mono text-amber-300"
+                  aria-label="Switch active project"
+                  value={activeProject?.project_id ?? ''}
+                  onChange={(e) => setActiveProjectId(e.target.value)}
+                  className="w-full bg-[#0E1218] border border-white/[0.09] rounded-md px-2.5 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                 >
-                  <option value="tenant-alpha">Demo: Alpha (57% spend)</option>
-                  <option value="tenant-beta">Demo: Beta (84% warning)</option>
+                  {projects.map((p) => (
+                    <option key={p.project_id} value={p.project_id}>
+                      {p.name} ({p.repos.length} {p.repos.length === 1 ? 'repo' : 'repos'})
+                    </option>
+                  ))}
                 </select>
-              </div>
-            )}
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setNewProjectOpen(true)}
+                  className="w-full py-1.5 px-2.5 rounded-md border border-dashed border-white/[0.12] hover:border-cyan-400/50 text-xs text-slate-400 hover:text-cyan-300 transition cursor-pointer"
+                >
+                  + Create your first project
+                </button>
+              )}
+
+              {isDemo && (
+                <div className="pt-1.5 border-t border-white/[0.06]">
+                  <select
+                    aria-label="Switch sandbox workspace"
+                    value={session.user.tenant_id}
+                    onChange={(e) => switchDemoTenant(e.target.value)}
+                    className="w-full bg-[#0E1218] border border-white/[0.08] rounded px-2 py-1 text-[11px] font-mono text-amber-300 focus:outline-none focus:border-cyan-400/70"
+                  >
+                    <option value="tenant-alpha">Demo: Alpha (57% spend)</option>
+                    <option value="tenant-beta">Demo: Beta (84% warning)</option>
+                  </select>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* 4-Tab Navigation */}
-          <nav className="space-y-1">
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition cursor-pointer ${
-                    active
-                      ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/30'
-                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/50 border border-transparent'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    {item.icon}
-                    {item.label}
-                  </span>
-                  {item.badge !== undefined && (
-                    <span
-                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
-                        item.id === 'studio'
-                          ? 'bg-amber-500/20 text-amber-300'
-                          : 'bg-slate-800 text-slate-300'
-                      }`}
-                    >
-                      {item.badge}
+          {/* Workspace Navigation */}
+          <div className="space-y-1.5">
+            <div className="px-1 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">Workspace</div>
+            <nav className="space-y-0.5">
+              {navItems.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`relative w-full flex items-center justify-between px-2.5 py-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? 'bg-white/[0.05] text-white'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-cyan-400"
+                      />
+                    )}
+                    <span className="flex items-center gap-2.5">
+                      <span className={active ? 'text-cyan-400' : 'text-slate-500'}>{item.icon}</span>
+                      {item.label}
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
+                          item.id === 'studio'
+                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                            : 'bg-white/[0.05] text-slate-300 border border-white/[0.08]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
         </div>
 
         {/* User footer */}
-        <div className="p-4 border-t border-slate-800/80">
+        <div className="px-3.5 py-3 border-t border-white/[0.07]">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-slate-200 truncate">{session.user.name}</div>
@@ -1297,9 +1308,9 @@ export const ConsoleShell: React.FC = () => {
               type="button"
               onClick={logout}
               title="Sign out"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-slate-800 transition cursor-pointer"
+              className="p-1.5 rounded-md text-slate-400 hover:text-rose-300 hover:bg-white/[0.05] transition cursor-pointer"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -1308,9 +1319,9 @@ export const ConsoleShell: React.FC = () => {
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar */}
-        <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#090b10]/90 backdrop-blur-md px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-sm font-semibold text-white tracking-tight">
+        <header className="sticky top-0 z-30 min-h-12 border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-5 py-2 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xs sm:text-sm font-semibold text-white tracking-tight">
               {activeProject ? activeProject.name : 'Workspace'}
               <span className="text-slate-500 font-normal">
                 {' '}
@@ -1318,7 +1329,7 @@ export const ConsoleShell: React.FC = () => {
               </span>
             </h1>
 
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-800 text-slate-300">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
@@ -1330,22 +1341,22 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-300 transition cursor-pointer"
             >
               <DollarSign className="w-3 h-3 text-cyan-400" />
               {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             {/* Localhost-only sandbox toggle — NEVER rendered on production hostnames */}
             {isLocalHost && (
               <button
                 type="button"
                 onClick={() => void toggleAuthMode()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-200 text-xs font-mono cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/30 bg-amber-500/[0.08] text-amber-200 text-xs font-mono cursor-pointer"
               >
-                {isDemo ? <ToggleLeft className="w-4 h-4 text-amber-400" /> : <ToggleRight className="w-4 h-4 text-emerald-400" />}
+                {isDemo ? <ToggleLeft className="w-3.5 h-3.5 text-amber-400" /> : <ToggleRight className="w-3.5 h-3.5 text-emerald-400" />}
                 {isDemo ? 'Local Demo' : 'Live Mode'}
               </button>
             )}
@@ -1353,7 +1364,7 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/docs')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-cyan-200 text-xs font-medium transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
               Docs &amp; CLI
@@ -1362,7 +1373,7 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={handleEmergencyStopAll}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-rose-200 text-xs font-semibold transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/[0.08] hover:bg-rose-500/[0.16] border border-rose-500/30 hover:border-rose-500/45 text-rose-300 text-xs font-medium transition cursor-pointer"
             >
               <OctagonAlert className="w-3.5 h-3.5" />
               Stop All
@@ -1373,7 +1384,7 @@ export const ConsoleShell: React.FC = () => {
         {/* Alerts, Toast & Getting Started Checklist */}
         <div className="px-5 pt-4 space-y-3">
           {authError && (
-            <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2">
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
               <span>{authError}</span>
               <button type="button" onClick={clearError} className="text-amber-300 hover:text-white cursor-pointer">
                 ✕
@@ -1382,17 +1393,17 @@ export const ConsoleShell: React.FC = () => {
           )}
 
           {toast && (
-            <div className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-4 py-2.5 text-xs font-mono text-cyan-200">
+            <div className="rounded-md border border-cyan-400/30 bg-cyan-400/[0.08] px-3.5 py-2 text-xs font-mono text-cyan-200">
               {toast}
             </div>
           )}
 
           {/* 3-Step Getting Started Checklist for fresh workspaces */}
           {showGettingStarted && activeTab === 'studio' && (
-            <div className="rounded-xl border border-cyan-500/25 bg-gradient-to-r from-cyan-500/[0.08] via-[#0e121b] to-[#0e121b] p-4 space-y-3">
+            <div className="exorig-panel rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-white">Getting Started with Your Workspace</div>
-                <span className="text-[11px] font-mono text-cyan-300">
+                <div className="text-xs font-semibold tracking-tight text-white">Getting Started with Your Workspace</div>
+                <span className="text-[11px] font-mono tabular-nums text-cyan-400">
                   {[hasAnyCredential, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3 complete
                 </span>
               </div>
@@ -1401,17 +1412,17 @@ export const ConsoleShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveTab('settings')}
-                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
+                  className="exorig-well flex items-center justify-between gap-2 p-3 rounded-md hover:border-white/[0.14] text-left transition cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
                     {hasAnyCredential ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
-                      <Circle className="w-4 h-4 text-slate-500 shrink-0" />
+                      <Circle className="w-4 h-4 text-slate-600 shrink-0" />
                     )}
                     <div>
                       <div className="text-xs font-medium text-white">1. Connect an AI Account</div>
-                      <div className="text-[11px] text-slate-400">Subscription or API Key</div>
+                      <div className="text-[11px] text-slate-500">Subscription or API Key</div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1420,17 +1431,17 @@ export const ConsoleShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => (projects.length === 0 ? setNewProjectOpen(true) : setActiveTab('repos'))}
-                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
+                  className="exorig-well flex items-center justify-between gap-2 p-3 rounded-md hover:border-white/[0.14] text-left transition cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
                     {hasProjectWithRepo ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
-                      <Circle className="w-4 h-4 text-slate-500 shrink-0" />
+                      <Circle className="w-4 h-4 text-slate-600 shrink-0" />
                     )}
                     <div>
                       <div className="text-xs font-medium text-white">2. Create Project &amp; Repos</div>
-                      <div className="text-[11px] text-slate-400">Mount 1..N Git repositories</div>
+                      <div className="text-[11px] text-slate-500">Mount 1..N Git repositories</div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1439,17 +1450,17 @@ export const ConsoleShell: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setRequestSpawnOpen(true)}
-                  className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
+                  className="exorig-well flex items-center justify-between gap-2 p-3 rounded-md hover:border-white/[0.14] text-left transition cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
                     {hasAnyWorker ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
-                      <Circle className="w-4 h-4 text-slate-500 shrink-0" />
+                      <Circle className="w-4 h-4 text-slate-600 shrink-0" />
                     )}
                     <div>
                       <div className="text-xs font-medium text-white">3. Launch your first Agent</div>
-                      <div className="text-[11px] text-slate-400">Code CPU, GPU Render, or Desktop</div>
+                      <div className="text-[11px] text-slate-500">Code CPU, GPU Render, or Desktop</div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1460,9 +1471,9 @@ export const ConsoleShell: React.FC = () => {
         </div>
 
         {/* 4 Clean Views */}
-        <main className="p-5 space-y-5 flex-1">
+        <main className="p-5 space-y-4 flex-1">
           {activeTab === 'studio' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <FleetSummaryBar
                 projectName={activeProject?.name}
                 workers={projectWorkers}
@@ -1472,7 +1483,7 @@ export const ConsoleShell: React.FC = () => {
                 onEmergencyStopAll={handleEmergencyStopAll}
               />
 
-              <div className="grid grid-cols-1 2xl:grid-cols-12 gap-5">
+              <div className="grid grid-cols-1 2xl:grid-cols-12 gap-4">
                 <div className="2xl:col-span-7">
                   <AcpStreamPanel
                     events={projectEvents}

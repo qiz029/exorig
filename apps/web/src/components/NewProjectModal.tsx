@@ -157,15 +157,15 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden my-8">
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl exorig-modal rounded-lg overflow-hidden my-8">
+        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
           <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+            <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
               <FolderPlus className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-white">New Project</h3>
+              <h3 className="text-sm font-semibold tracking-tight text-white">New Project</h3>
               <p className="text-xs text-slate-400">
                 Group mounted repositories, coordinator activity, and checkpoints — no machines are provisioned until you launch an agent
               </p>
@@ -183,7 +183,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4 text-xs">
           {error && (
-            <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-rose-200">{error}</div>
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] p-3 text-rose-200">{error}</div>
           )}
 
           <label className="block space-y-1.5">
@@ -193,7 +193,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Core Platform"
-              className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+              className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
             />
           </label>
 
@@ -203,7 +203,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Short summary of what agents work on in this project"
-              className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+              className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
             />
           </label>
 
@@ -214,7 +214,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Mounted Git Repositories</span>
                 {repos.length > 0 && (
-                  <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
+                  <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.05] text-cyan-300 border border-white/[0.08]">
                     {repos.length} selected
                   </span>
                 )}
@@ -222,17 +222,17 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               <button
                 type="button"
                 onClick={addCustomRepoRow}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-medium transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-200 font-medium transition cursor-pointer"
               >
-                <Plus className="w-3 h-3" />
+                <Plus className="w-3 h-3 text-cyan-400" />
                 Add Custom URL
               </button>
             </div>
 
             {githubRepos.length > 0 && (
-              <div className="rounded-lg border border-cyan-500/25 bg-[#0a0d14] p-3 space-y-2">
+              <div className="exorig-well rounded-md p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-cyan-200">
+                  <span className="text-[11px] font-medium text-slate-300">
                     Click repositories to mount or unmount
                   </span>
                   <div className="relative w-48">
@@ -241,7 +241,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       value={repoSearch}
                       onChange={(e) => setRepoSearch(e.target.value)}
                       placeholder="Filter repos..."
-                      className="w-full pl-7 pr-2 py-1 rounded bg-[#090b10] border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                      className="w-full pl-7 pr-2 py-1 rounded-md bg-[#0E1218] border border-white/[0.1] text-[11px] text-slate-200 focus:outline-none focus:border-cyan-400/70"
                     />
                   </div>
                 </div>
@@ -254,14 +254,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                         type="button"
                         aria-pressed={isSelected}
                         onClick={() => handleToggleGitHubRepo(gh)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] font-mono transition cursor-pointer ${
                           isSelected
-                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                            : 'border-slate-700 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 text-slate-200'
+                            ? 'border-cyan-400/70 bg-cyan-400/[0.1] text-cyan-100'
+                            : 'border-white/[0.08] bg-[#0E1218] hover:border-white/[0.16] text-slate-300 hover:text-white'
                         }`}
                       >
                         {isSelected ? (
-                          <Check className="w-2.5 h-2.5 text-cyan-300" />
+                          <Check className="w-2.5 h-2.5 text-cyan-400" />
                         ) : gh.private ? (
                           <Lock className="w-2.5 h-2.5 text-amber-300" />
                         ) : null}
@@ -274,7 +274,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             )}
 
             {repos.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-800 bg-[#090b10]/70 px-3.5 py-4 text-center text-[11px] text-slate-500">
+              <div className="rounded-md border border-dashed border-white/[0.1] bg-[#080A0F]/60 px-3.5 py-4 text-center text-[11px] text-slate-500">
                 {githubRepos.length > 0
                   ? 'No repositories mounted yet. Select one or more repositories above, or click "+ Add Custom URL".'
                   : 'No repositories mounted yet. Click "+ Add Custom URL" now or attach repositories later.'}
@@ -288,7 +288,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     <div
                       key={r.id}
                       data-testid="mounted-repo-row"
-                      className="rounded-lg border border-slate-800 bg-[#090b10] p-3 space-y-2"
+                      className="exorig-well rounded-md p-3 space-y-2"
                     >
                       <div className="flex items-center gap-2">
                         {r.custom ? (
@@ -305,7 +305,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                               });
                             }}
                             placeholder="https://github.com/org/repo.git"
-                            className="flex-1 px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                            className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                           />
                         ) : (
                           <div className="flex-1 min-w-0 flex items-center gap-2">
@@ -321,7 +321,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                         <button
                           type="button"
                           onClick={() => updateRepo(r.id, { showAdvanced: !r.showAdvanced })}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-800 bg-[#0e121b] hover:border-slate-600 text-[11px] text-slate-400 hover:text-slate-200 transition cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[11px] text-slate-400 hover:text-slate-200 transition cursor-pointer shrink-0"
                         >
                           Advanced
                           {r.showAdvanced ? (
@@ -343,20 +343,20 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       </div>
 
                       {r.showAdvanced && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800/70">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-white/[0.06]">
                           <label className="space-y-1">
                             <span className="text-[10px] uppercase tracking-wider text-slate-500">Branch</span>
                             <input
                               value={r.default_branch}
                               onChange={(e) => updateRepo(r.id, { default_branch: e.target.value })}
                               placeholder="main"
-                              className="w-full px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-200"
+                              className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-200 focus:outline-none focus:border-cyan-400/70"
                             />
                           </label>
 
                           <label className="space-y-1">
                             <span className="text-[10px] uppercase tracking-wider text-slate-500">Mount Path</span>
-                            <div className="flex items-center px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-400">
+                            <div className="flex items-center px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-400">
                               <span className="text-slate-500 mr-0.5">/workspace/</span>
                               <input
                                 value={r.mount_path}
@@ -376,7 +376,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                               onChange={(e) =>
                                 updateRepo(r.id, { large_file_policy: e.target.value as LargeFilePolicy })
                               }
-                              className="w-full px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-200"
+                              className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-200 focus:outline-none focus:border-cyan-400/70"
                             >
                               <option value="inline">inline (standard)</option>
                               <option value="git-lfs">git-lfs</option>
@@ -392,18 +392,18 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/80">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.07]">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || !name.trim()}
-              className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold cursor-pointer"
+              className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
             >
               {submitting ? 'Creating...' : 'Create Project'}
             </button>

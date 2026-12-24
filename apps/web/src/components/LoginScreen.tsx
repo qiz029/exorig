@@ -21,14 +21,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
   const isWorkOS = config.authProvider === 'workos';
 
   return (
-    <div className="min-h-screen bg-[#090b10] exorig-grid-bg text-slate-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0e121b]/95 shadow-2xl overflow-hidden">
-        <div className="px-7 pt-8 pb-6 text-center space-y-3 border-b border-slate-800/80 bg-[#111622]">
-          <div className="mx-auto h-12 w-12 rounded-2xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400 shadow-[0_0_24px_rgba(34,211,238,0.18)]">
-            <Boxes className="w-6 h-6" />
+    <div className="min-h-screen exorig-hero-glow text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-md exorig-panel rounded-lg overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.65)]">
+        <div className="px-7 pt-8 pb-6 text-center space-y-3 border-b border-white/[0.07] bg-white/[0.015]">
+          <div className="mx-auto h-11 w-11 rounded-lg bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+            <Boxes className="w-5 h-5" />
           </div>
           <div className="space-y-1">
-            <h1 className="text-xl font-bold tracking-tight text-white">ExoRig</h1>
+            <h1 className="text-xl font-semibold tracking-tight text-white">ExoRig</h1>
             <p className="text-xs text-slate-400">
               Elastic cloud workspaces for autonomous coding &amp; GPU agents
             </p>
@@ -37,7 +37,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
 
         <div className="p-7 space-y-5">
           {authError && (
-            <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-start justify-between gap-2">
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] p-3 text-xs text-rose-200 flex items-start justify-between gap-2">
               <span>{authError}</span>
               <button
                 type="button"
@@ -49,14 +49,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
             </div>
           )}
 
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {isWorkOS ? (
               <>
                 <button
                   type="button"
                   onClick={() => void loginWithGoogleSso('/')}
                   disabled={!oidcConfigured}
-                  className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-950 font-semibold text-sm shadow-sm transition cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 rounded-md bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-950 font-medium text-sm transition cursor-pointer"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -83,7 +83,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                   type="button"
                   onClick={() => void loginWithOidc('/')}
                   disabled={!oidcConfigured}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/90 disabled:opacity-40 text-slate-200 font-medium text-xs transition cursor-pointer"
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.09] hover:border-white/[0.15] disabled:opacity-40 text-slate-200 font-medium text-xs transition cursor-pointer"
                 >
                   <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
                   Sign in with WorkOS AuthKit
@@ -94,7 +94,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                 type="button"
                 onClick={() => void loginWithOidc('/')}
                 disabled={!oidcConfigured}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-sm transition cursor-pointer"
               >
                 <KeyRound className="w-4 h-4" />
                 Sign in with SSO
@@ -105,27 +105,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
             {isLocalHost && (
               <>
                 <div className="relative py-1.5 flex items-center">
-                  <div className="flex-grow border-t border-slate-800" />
-                  <span className="shrink mx-3 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+                  <div className="flex-grow border-t border-white/[0.07]" />
+                  <span className="shrink mx-3 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
                     Localhost Preview
                   </span>
-                  <div className="flex-grow border-t border-slate-800" />
+                  <div className="flex-grow border-t border-white/[0.07]" />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => enterDemoMode('tenant-alpha', false)}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-slate-100 font-medium text-xs transition cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.07] text-slate-100 font-medium text-xs transition cursor-pointer"
                   >
-                    <PlayCircle className="w-4 h-4 text-emerald-400" />
+                    <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
                     Local Demo Mode
                   </button>
 
                   <button
                     type="button"
                     onClick={() => enterDemoMode('', true)}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-800 bg-[#0a0d14] hover:bg-slate-800/80 text-slate-300 font-medium text-xs transition cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-white/[0.08] bg-[#080A0F] hover:bg-white/[0.05] text-slate-300 font-medium text-xs transition cursor-pointer"
                   >
                     <Ticket className="w-3.5 h-3.5 text-cyan-400" />
                     Preview Onboarding
@@ -135,7 +135,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
             )}
           </div>
 
-          <div className="pt-2 border-t border-slate-800/80 flex flex-col items-center gap-2.5">
+          <div className="pt-3 border-t border-white/[0.07] flex flex-col items-center gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -146,7 +146,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                   window.dispatchEvent(new PopStateEvent('popstate'));
                 }
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300 hover:text-cyan-200 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5" />
               Install CLI &amp; Docs

@@ -65,32 +65,32 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
   };
 
   return (
-    <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
-      <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
+    <section className="exorig-panel rounded-lg overflow-hidden">
+      <div className="px-5 py-3.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-white/[0.015]">
         <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-lg bg-violet-500/10 border border-violet-500/25 flex items-center justify-center text-violet-400">
-            <Layers className="w-4 h-4" />
+          <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
+            <Layers className="w-3.5 h-3.5" />
           </div>
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-white tracking-tight">Checkpoints &amp; Deliverables</h2>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+              <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
                 {checkpoints.length} saved
               </span>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500">
               Verified workspace snapshots with visual previews, active file locks &amp; split GitHub PR export
             </p>
           </div>
         </div>
       </div>
 
-      <div className="p-4 space-y-5">
+      <div className="p-4 space-y-4">
         {/* Active File Locks strip */}
         {locks.length > 0 && (
-          <div className="rounded-lg border border-slate-800 bg-[#0a0d14] p-3.5 space-y-2.5">
+          <div className="exorig-well rounded-md p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 tabular-nums">
                 <Lock className="w-3.5 h-3.5 text-amber-400" />
                 Active Exclusive File Locks ({locks.length})
               </div>
@@ -102,12 +102,12 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
               {locks.map((lock) => (
                 <div
                   key={lock.lock_id}
-                  className="rounded-md border border-slate-800/90 bg-[#0e121b] px-3 py-2 text-[11px] font-mono space-y-1"
+                  className="rounded-md border border-white/[0.08] bg-[#0E1218] px-3 py-2 text-[11px] font-mono space-y-1"
                 >
                   <div className="text-slate-100 truncate" title={lock.path}>
                     {lock.path}
                   </div>
-                  <div className="flex items-center justify-between text-slate-400">
+                  <div className="flex items-center justify-between text-slate-400 tabular-nums">
                     <span>{lock.worker_name}</span>
                     <span className="inline-flex items-center gap-1 text-amber-300">
                       <Clock className="w-3 h-3" />
@@ -122,8 +122,8 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
 
         {/* Checkpoints list */}
         {checkpoints.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 p-10 text-center space-y-2">
-            <Layers className="w-7 h-7 text-slate-500 mx-auto" />
+          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-10 text-center space-y-2">
+            <Layers className="w-6 h-6 text-slate-500 mx-auto" />
             <div className="text-xs font-medium text-slate-300">No checkpoints yet</div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               When agents finish a milestone, verified checkpoints appear here with visual captures and one-click
@@ -131,30 +131,30 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
             </p>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {checkpoints.map((cp) => (
               <article
                 key={cp.checkpoint_id}
-                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 space-y-3.5"
+                className="rounded-lg border border-white/[0.08] bg-[#0B0E14] p-4 space-y-3.5 hover:border-white/[0.14] transition"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-white">{cp.intent}</span>
-                      <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      <span className="text-sm font-semibold tracking-tight text-white">{cp.intent}</span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-300 border border-emerald-500/25">
                         <CheckCircle2 className="w-3 h-3" />
                         checks:{cp.test_status}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
-                      <span className="text-cyan-300">{cp.checkpoint_id}</span>
-                      <span>·</span>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
+                      <span className="text-cyan-400">{cp.checkpoint_id}</span>
+                      <span className="text-slate-600">·</span>
                       <span>rev {cp.revision}</span>
-                      <span>·</span>
+                      <span className="text-slate-600">·</span>
                       <span>
                         {cp.changed_files} files ({formatBytes(cp.binary_bytes)})
                       </span>
-                      <span>·</span>
+                      <span className="text-slate-600">·</span>
                       <span>{cp.created_at}</span>
                     </div>
                   </div>
@@ -169,7 +169,7 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                             href={entry.pr_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-xs font-mono hover:bg-emerald-500/25 transition"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-emerald-500/20 transition"
                           >
                             <GitPullRequest className="w-3.5 h-3.5" />
                             Open PR on GitHub ({entry.alias}
@@ -181,7 +181,7 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => setExportModalCp(cp)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
                       >
                         <GitPullRequest className="w-3.5 h-3.5" />
                         Export to GitHub PRs
@@ -252,12 +252,12 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
 
       {/* Export to GitHub PRs Modal (Multi-Repo Split Preview) */}
       {exportModalCp && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-[#0e121b] shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-[#111622]">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-lg exorig-modal rounded-lg overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div className="flex items-center gap-2">
                 <GitPullRequest className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold text-white">Export Checkpoint to GitHub PRs</h3>
+                <h3 className="text-sm font-semibold tracking-tight text-white">Export Checkpoint to GitHub PRs</h3>
               </div>
               <button
                 type="button"
@@ -277,11 +277,11 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
 
               {/* Per-Repo Split Preview */}
               <div className="space-y-2">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
                   Target Repositories ({projectRepos.length})
                 </div>
                 {projectRepos.length === 0 ? (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200">
+                  <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.08] p-3 text-amber-200">
                     Attach at least one Git repository in the Repos tab to export pull requests.
                   </div>
                 ) : (
@@ -289,14 +289,14 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                     {projectRepos.map((repo) => (
                       <div
                         key={repo.repo_id}
-                        className="rounded-lg border border-slate-800 bg-[#090b10] p-3 font-mono space-y-1"
+                        className="exorig-well rounded-md p-3 font-mono space-y-1"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-white font-semibold">
                             {repo.alias}{' '}
                             <span className="text-slate-500 font-normal">(/workspace/{repo.mount_path})</span>
                           </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-cyan-300">
                             {usePerRepoPolicies ? repo.large_file_policy : overridePolicy}
                           </span>
                         </div>
@@ -325,10 +325,10 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                       key={p}
                       type="button"
                       onClick={() => setOverridePolicy(p)}
-                      className={`p-2 rounded-lg border font-mono transition cursor-pointer ${
+                      className={`p-2 rounded-md border font-mono transition cursor-pointer ${
                         overridePolicy === p
-                          ? 'bg-cyan-500/15 border-cyan-400 text-cyan-200'
-                          : 'bg-[#090b10] border-slate-800 text-slate-400'
+                          ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                          : 'bg-[#080A0F] border-white/[0.08] text-slate-400'
                       }`}
                     >
                       {p}
@@ -341,14 +341,14 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setExportModalCp(null)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={projectRepos.length === 0}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold cursor-pointer"
+                  className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
                 >
                   Export {projectRepos.length} Repo{projectRepos.length === 1 ? '' : 's'} to PR
                 </button>

@@ -96,19 +96,19 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
   };
 
   return (
-    <div className="min-h-screen bg-[#090b10] exorig-grid-bg text-slate-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-lg rounded-xl border border-slate-800/90 bg-[#0e121b]/95 shadow-2xl overflow-hidden">
-        <div className="px-6 py-5 border-b border-slate-800/80 flex items-center justify-between bg-[#111622]">
+    <div className="min-h-screen exorig-hero-glow text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-lg exorig-panel rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.65)] overflow-hidden">
+        <div className="px-6 py-4 border-b border-white/[0.07] flex items-center justify-between bg-white/[0.015]">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-lg bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-              <Terminal className="w-5 h-5" />
+            <div className="h-8 w-8 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+              <Terminal className="w-4 h-4" />
             </div>
             <div>
-              <h1 className="text-base font-semibold text-white tracking-tight">CLI Device Authorization</h1>
+              <h1 className="text-sm font-semibold text-white tracking-tight">CLI Device Authorization</h1>
               <p className="text-xs text-slate-400">Approve terminal access to your ExoRig workspace</p>
             </div>
           </div>
-          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
             /cli-auth
           </span>
         </div>
@@ -176,7 +176,7 @@ export const CliAuthPage: React.FC<CliAuthPageProps> = ({ onReturnToConsole }) =
                     value={userCode}
                     onChange={(e) => setUserCode(e.target.value.toUpperCase())}
                     placeholder="ABCD-1234"
-                    className="w-full px-3.5 py-2.5 rounded-lg bg-[#090b10] border border-slate-700 text-center font-mono text-lg tracking-[0.25em] text-white focus:outline-none focus:border-cyan-500"
+                    className="w-full px-3.5 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-center font-mono text-lg tracking-[0.25em] text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                   />
                 </div>
               )}

@@ -128,15 +128,15 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
   };
 
   return (
-    <div className="min-h-screen bg-[#090b10] exorig-grid-bg text-slate-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-800/90 bg-[#0e121b]/95 shadow-2xl overflow-hidden">
-        <div className="px-6 py-5 border-b border-slate-800/80 bg-[#111622] flex items-center justify-between">
+    <div className="min-h-screen exorig-hero-glow text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-lg exorig-panel rounded-lg overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.65)]">
+        <div className="px-6 py-4 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
-              {isBootstrapAdmin ? <Sparkles className="w-5 h-5" /> : <Boxes className="w-5 h-5" />}
+            <div className="h-8 w-8 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+              {isBootstrapAdmin ? <Sparkles className="w-4 h-4" /> : <Boxes className="w-4 h-4" />}
             </div>
             <div>
-              <h1 className="text-base font-semibold text-white tracking-tight">
+              <h1 className="text-sm font-semibold text-white tracking-tight">
                 {isBootstrapAdmin ? 'Create Your Workspace' : 'Join a Workspace'}
               </h1>
               <p className="text-xs text-slate-400">
@@ -157,13 +157,13 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
         </div>
 
         <div className="p-6 space-y-5">
-          <div className="rounded-lg border border-slate-800 bg-[#0a0d14] px-3.5 py-2.5 flex items-center justify-between text-xs">
+          <div className="exorig-well rounded-md px-3.5 py-2.5 flex items-center justify-between text-xs">
             <span className="text-slate-400">Signed in as</span>
             <span className="font-mono text-cyan-300">{session.user.email}</span>
           </div>
 
           {error && (
-            <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200 flex items-start gap-2">
+            <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] p-3 text-xs text-rose-200 flex items-start gap-2">
               <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -171,14 +171,14 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
 
           {doneMessage ? (
             <div className="space-y-4">
-              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-4 flex items-start gap-2.5 text-xs text-emerald-200">
+              <div className="rounded-md border border-emerald-500/30 bg-emerald-500/[0.08] p-4 flex items-start gap-2.5 text-xs text-emerald-200">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>{doneMessage}</span>
               </div>
               <button
                 type="button"
                 onClick={() => void refreshSessionToken()}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-sm transition cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4" />
                 Enter Workspace
@@ -197,7 +197,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                   value={workspaceName}
                   onChange={(e) => setWorkspaceName(e.target.value)}
                   placeholder="Core Studio"
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090b10] border border-slate-700 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                  className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                 />
               </div>
 
@@ -213,7 +213,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                     onChange={(e) => setMonthlyBudgetDraft(sanitizeIntegerDraft(e.target.value))}
                     onBlur={() => setMonthlyBudgetDraft((prev) => normalizeIntegerDraftOnBlur(prev, 25, 5000))}
                     placeholder="150"
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white focus:outline-none focus:border-cyan-500"
+                    className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-sm text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                   />
                 </label>
 
@@ -228,7 +228,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                     onChange={(e) => setMaxMachinesDraft(sanitizeIntegerDraft(e.target.value))}
                     onBlur={() => setMaxMachinesDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 32))}
                     placeholder="4"
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white focus:outline-none focus:border-cyan-500"
+                    className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-sm text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                   />
                 </label>
               </div>
@@ -241,7 +241,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-sm transition cursor-pointer"
               >
                 {submitting ? 'Creating Workspace...' : 'Create Workspace & Continue'}
                 <ArrowRight className="w-4 h-4" />
@@ -263,7 +263,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                     onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                     placeholder="EXOR-XXXX-XXXX"
                     autoComplete="off"
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm tracking-wider text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                    className="w-full pl-9 pr-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-sm tracking-wider text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                   />
                 </div>
                 <p className="text-[11px] text-slate-400">
@@ -281,14 +281,14 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                   value={joinWorkspaceName}
                   onChange={(e) => setJoinWorkspaceName(e.target.value)}
                   placeholder="My Lab"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-sm text-white placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                  className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={submitting || !inviteCode.trim()}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-sm transition cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-sm transition cursor-pointer"
               >
                 {submitting ? 'Joining Workspace...' : 'Join Workspace'}
                 <ArrowRight className="w-4 h-4" />
@@ -296,7 +296,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
             </form>
           )}
 
-          <div className="pt-3 border-t border-slate-800/80 text-center text-[11px] text-slate-400">
+          <div className="pt-3 border-t border-white/[0.07] text-center text-[11px] text-slate-400">
             Prefer terminal or AI-guided setup?{' '}
             <button
               type="button"
@@ -308,7 +308,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                   window.dispatchEvent(new PopStateEvent('popstate'));
                 }
               }}
-              className="text-cyan-300 hover:text-cyan-200 font-medium transition cursor-pointer"
+              className="text-cyan-400 hover:text-cyan-300 font-medium transition cursor-pointer"
             >
               Install CLI &amp; Docs →
             </button>

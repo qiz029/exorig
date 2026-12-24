@@ -108,14 +108,14 @@ export const GitHubCallbackPage: React.FC<GitHubCallbackPageProps> = ({ onReturn
   const repoCount = result?.repos?.length ?? result?.repo_count ?? 0;
 
   return (
-    <div className="min-h-screen bg-[#090b10] exorig-grid-bg text-slate-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0e121b]/95 shadow-2xl overflow-hidden">
-        <div className="px-6 py-5 border-b border-slate-800/80 bg-[#111622] flex items-center gap-3">
-          <div className="h-9 w-9 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
-            <GitBranch className="w-5 h-5" />
+    <div className="min-h-screen exorig-hero-glow text-slate-100 flex items-center justify-center p-6">
+      <div className="w-full max-w-md exorig-panel rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.65)] overflow-hidden">
+        <div className="px-6 py-4 border-b border-white/[0.07] bg-white/[0.015] flex items-center gap-3">
+          <div className="h-8 w-8 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+            <GitBranch className="w-4 h-4" />
           </div>
           <div>
-            <h1 className="text-base font-semibold text-white tracking-tight">GitHub Connection</h1>
+            <h1 className="text-sm font-semibold text-white tracking-tight">GitHub Connection</h1>
             <p className="text-xs text-slate-400">Verifying repository access for your workspace</p>
           </div>
         </div>
