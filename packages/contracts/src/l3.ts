@@ -6,6 +6,7 @@ import {
   SchemaVersionSchema,
   TenantIdSchema,
 } from "./common.js";
+import { ActualMachineProviderSchema } from "./l1.js";
 import { ProjectRepoMountSchema } from "./l2.js";
 
 export const AgentAdapterKindSchema = z.enum([
@@ -38,6 +39,8 @@ export const WorkerRecordSchema = z
     adapter: AgentAdapterKindSchema,
     state: WorkerStateSchema,
     machine_id: IdentifierSchema.optional(),
+    actual_provider: ActualMachineProviderSchema.optional(),
+    routing_reason: z.string().min(1).max(256).optional(),
     acp_session_id: z.string().min(1).optional(),
     latest_snapshot_seq: z.number().int().min(0),
     latest_snapshot_uri: S3UriSchema.optional(),

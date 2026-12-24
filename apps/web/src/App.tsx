@@ -689,6 +689,21 @@ const ConsoleShell: React.FC = () => {
             return Number(b.is_default) - Number(a.is_default);
           })[0];
 
+    const resolvedProvider: WorkerRecord['actual_provider'] =
+      input.provider === 'modal'
+        ? 'modal'
+        : input.provider === 'aws-ec2'
+          ? 'aws-ec2'
+          : input.os === 'windows' && input.display === 'virtual-gui'
+            ? 'aws-ec2'
+            : 'modal';
+    const resolvedReason =
+      input.provider === 'auto'
+        ? resolvedProvider === 'aws-ec2'
+          ? 'windows_virtual_gui_requires_aws_ec2'
+          : 'auto_routed_to_modal_capacity'
+        : `explicit_provider_${input.provider}`;
+
     const created: WorkerRecord = {
       worker_id: `wrk-${Math.floor(100 + Math.random() * 899)}`,
       project_id: input.project_id ?? activeProject?.project_id,
@@ -697,6 +712,8 @@ const ConsoleShell: React.FC = () => {
       agent: input.agent,
       credential_id: pickedCred?.credential_id,
       credential_label: pickedCred?.label,
+      actual_provider: resolvedProvider,
+      routing_reason: resolvedReason,
       state: 'running',
       machine_id: `i-0${Math.random().toString(16).slice(2, 12)}`,
       instance_type: instanceMap[input.compute],

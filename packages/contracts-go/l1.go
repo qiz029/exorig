@@ -14,6 +14,22 @@ const (
 	MachineProviderMock      MachineProvider = "mock"
 )
 
+type MachineProviderKind string
+
+const (
+	MachineProviderKindAuto   MachineProviderKind = "auto"
+	MachineProviderKindAWSEC2 MachineProviderKind = "aws-ec2"
+	MachineProviderKindModal  MachineProviderKind = "modal"
+)
+
+type ActualMachineProvider string
+
+const (
+	ActualMachineProviderAWSEC2 ActualMachineProvider = "aws-ec2"
+	ActualMachineProviderModal  ActualMachineProvider = "modal"
+	ActualMachineProviderMock   ActualMachineProvider = "mock"
+)
+
 type MachineOS string
 
 const (
@@ -78,9 +94,9 @@ type MachineSpec struct {
 	Pricing        PricingModel      `json:"pricing"`
 	ImageID        string            `json:"image_id"`
 	TTLIdleMinutes int               `json:"ttl_idle_minutes"`
-	TTLMaxMinutes  int               `json:"ttl_max_minutes"`
-	Provider       MachineProvider   `json:"provider,omitempty"`
-	Labels         map[string]string `json:"labels,omitempty"`
+	TTLMaxMinutes  int                 `json:"ttl_max_minutes"`
+	Provider       MachineProviderKind `json:"provider,omitempty"`
+	Labels         map[string]string   `json:"labels,omitempty"`
 }
 
 func (s MachineSpec) Validate() error {
@@ -114,11 +130,29 @@ func (s MachineSpec) Validate() error {
 		return fmt.Errorf("ttl_max_minutes must be >= 1")
 	}
 	if s.Provider != "" {
-		if err := validateMachineProvider(s.Provider); err != nil {
+		if err := validateMachineProviderKind(s.Provider); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func validateMachineProviderKind(p MachineProviderKind) error {
+	switch p {
+	case MachineProviderKindAuto, MachineProviderKindAWSEC2, MachineProviderKindModal:
+		return nil
+	default:
+		return fmt.Errorf("invalid provider kind %q", p)
+	}
+}
+
+func validateActualMachineProvider(p ActualMachineProvider) error {
+	switch p {
+	case ActualMachineProviderAWSEC2, ActualMachineProviderModal, ActualMachineProviderMock:
+		return nil
+	default:
+		return fmt.Errorf("invalid actual_provider %q", p)
+	}
 }
 
 func validateMachineProvider(p MachineProvider) error {
@@ -134,8 +168,10 @@ type MachineRecord struct {
 	SchemaVersion      string          `json:"schema_version"`
 	MachineID          string          `json:"machine_id"`
 	TenantID           string          `json:"tenant_id"`
-	Provider           MachineProvider `json:"provider"`
-	ProviderInstanceID string          `json:"provider_instance_id"`
+	Provider           MachineProvider       `json:"provider"`
+	ActualProvider     ActualMachineProvider `json:"actual_provider,omitempty"`
+	RoutingReason      string                `json:"routing_reason,omitempty"`
+	ProviderInstanceID string                `json:"provider_instance_id"`
 	Spec               MachineSpec     `json:"spec"`
 	State              MachineState    `json:"state"`
 	PrivateIP          string          `json:"private_ip,omitempty"`
@@ -159,6 +195,14 @@ func (m MachineRecord) Validate() error {
 	}
 	if err := validateMachineProvider(m.Provider); err != nil {
 		return err
+	}
+	if m.ActualProvider != "" {
+		if err := validateActualMachineProvider(m.ActualProvider); err != nil {
+			return err
+		}
+	}
+	if len(m.RoutingReason) > 256 {
+		return fmt.Errorf("routing_reason exceeds max length 256")
 	}
 	if err := validateNonEmpty("provider_instance_id", m.ProviderInstanceID); err != nil {
 		return err

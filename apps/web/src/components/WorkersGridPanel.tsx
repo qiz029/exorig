@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActualMachineProvider,
   AgentType,
   ComputeTier,
   CredentialProfileMetadata,
@@ -21,6 +22,7 @@ import type {
   DisplayMode,
   MachineOS,
   MachinePreset,
+  MachineProviderKind,
   PricingMode,
   SpawnWorkerInput,
   WorkerRecord,
@@ -112,6 +114,28 @@ function providerForAgent(agent: AgentType): CredentialProvider {
   }
 }
 
+function providerBadgeInfo(provider?: ActualMachineProvider): { label: string; cls: string } | null {
+  switch (provider) {
+    case 'aws-ec2':
+      return {
+        label: 'AWS',
+        cls: 'bg-amber-500/10 border-amber-500/30 text-amber-200',
+      };
+    case 'modal':
+      return {
+        label: 'Modal',
+        cls: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200',
+      };
+    case 'mock':
+      return {
+        label: 'Simulated',
+        cls: 'bg-slate-800 border-slate-700 text-slate-300',
+      };
+    default:
+      return null;
+  }
+}
+
 export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   workers,
   credentials,
@@ -139,6 +163,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     agent: defaultAgent,
     credential_id: 'auto',
     preset: initialPreset.id,
+    provider: 'auto',
     os: initialPreset.os,
     compute: initialPreset.compute,
     display: initialPreset.display,
@@ -250,11 +275,27 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-white">{worker.name}</span>
                       <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-cyan-300">
                         {presetLabelForWorker(worker)}
                       </span>
+                      {(() => {
+                        const badge = providerBadgeInfo(worker.actual_provider);
+                        if (!badge) return null;
+                        return (
+                          <span
+                            title={
+                              worker.routing_reason
+                                ? `Routed via ${badge.label}: ${worker.routing_reason}`
+                                : `Compute provider: ${badge.label}`
+                            }
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono text-slate-400">
                       <span className="text-slate-200">{worker.agent}</span>
@@ -526,7 +567,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </button>
 
                 {showAdvanced && (
-                  <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-slate-800/80">
+                  <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-2 sm:grid-cols-5 gap-3 border-t border-slate-800/80">
+                    <label className="space-y-1 col-span-2 sm:col-span-2">
+                      <span className="text-slate-400">Compute Provider</span>
+                      <select
+                        aria-label="Compute Provider"
+                        value={spawnForm.provider}
+                        onChange={(e) =>
+                          setSpawnForm({ ...spawnForm, provider: e.target.value as MachineProviderKind })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
+                      >
+                        <option value="auto">Auto (AWS + Modal)</option>
+                        <option value="aws-ec2">AWS EC2</option>
+                        <option value="modal">Modal GPU</option>
+                      </select>
+                    </label>
+
                     <label className="space-y-1">
                       <span className="text-slate-400">Pricing</span>
                       <select

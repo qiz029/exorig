@@ -33,6 +33,7 @@ var (
 	validAuthProviders = []string{config.AuthProviderWorkOS, config.AuthProviderCognito}
 	validPresets       = []string{"code-cpu", "gpu-render", "desktop-gpu"}
 	validCredAuthModes = []string{"api_key", "oauth_token", "auth_bundle"}
+	validProviders     = []string{"auto", "aws-ec2", "modal"}
 )
 
 // Dependencies allows injecting IO, env lookup, home dir, HTTP client, session path, and browser launcher in tests.
@@ -581,6 +582,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	projectID := fs.String("project", "", "Optional project ID to associate this worker with")
 	agent := fs.String("agent", "claude-code", "Agent adapter: claude-code|codex|antigravity")
 	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
+	provider := fs.String("provider", "auto", "Compute provider: auto|aws-ec2|modal")
 	osName := fs.String("os", "linux", "Machine OS: windows|linux")
 	compute := fs.String("compute", "cpu-small", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "headless", "Display mode: headless|virtual-gui")
@@ -611,6 +613,9 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if err := validateEnum("--pricing", *pricing, validPricing); err != nil {
 		return err
 	}
+	if err := validateEnum("--provider", *provider, validProviders); err != nil {
+		return err
+	}
 
 	client, _, err := loadAuthenticatedClient(deps)
 	if err != nil {
@@ -622,6 +627,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Name:           *name,
 		Agent:          *agent,
 		CredentialID:   strings.TrimSpace(*credentialID),
+		Provider:       *provider,
 		OS:             *osName,
 		Compute:        *compute,
 		Display:        *display,
@@ -1373,10 +1379,14 @@ func loadAuthenticatedClient(deps Dependencies) (*api.Client, *config.Session, e
 
 func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tSTATE\tOS\tCOMPUTE\tDISPLAY\tGPU_PAUSED")
+	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tPROVIDER\tSTATE\tOS\tCOMPUTE\tDISPLAY\tGPU_PAUSED")
 	for _, wk := range workers {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
-			wk.WorkerID, wk.Name, wk.Agent, wk.State, wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, wk.GPUPaused)
+		prov := wk.ActualProvider
+		if prov == "" {
+			prov = fallbackStr(wk.Spec.Provider, "auto")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
+			wk.WorkerID, wk.Name, wk.Agent, prov, wk.State, wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, wk.GPUPaused)
 	}
 	return tw.Flush()
 }

@@ -492,3 +492,112 @@ describe('Wave 5: Hub Runtime WorkOS AuthKit parameterization vs Cognito default
     expect(userDataText).toContain('OIDC_ALLOWED_CLIENT_IDS=client_test_123');
   });
 });
+
+describe('Wave 9: Hub-only platform Modal secret IAM & Hybrid Machine Provider wiring', () => {
+  it('grants HubControlPlanePolicy read-only access to exorig/platform/modal* while L1 Worker role has ZERO access', () => {
+    const app = new cdk.App({ context: MOCK_CONTEXT });
+    const l0 = new ExorigL0SubstrateStack(app, 'TestModalL0', {
+      env: PRIMARY_ENV,
+      auth: { baseDomain: 'exorig.dev', enablePrefixDomain: false },
+    });
+    const l1 = new ExorigL1MachineRuntimeStack(app, 'TestModalL1', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      stateBucket: l0.storage.stateBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      machinesTable: l0.storage.machinesTable,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      tenantPermissionsBoundary: l0.tenantIsolation.tenantPermissionsBoundary,
+    });
+    const hub = new ExorigHubRuntimeStack(app, 'TestModalHub', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      userPool: l0.auth.userPool,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      webSpaClientId: l0.auth.webSpaClient.userPoolClientId,
+      cliClientId: l0.auth.cliClient.userPoolClientId,
+      stateBucket: l0.storage.stateBucket,
+      loreBlobsBucket: l0.storage.loreBlobsBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      tenantsTable: l0.storage.tenantsTable,
+      machinesTable: l0.storage.machinesTable,
+      leasesTable: l0.storage.leasesTable,
+      checkpointsTable: l0.storage.checkpointsTable,
+      workersTable: l0.storage.workersTable,
+      hubSecurityGroup: l1.securityGroups.hubSecurityGroup,
+      workerSecurityGroup: l1.securityGroups.workerSecurityGroup,
+      workerRole: l1.workerIdentity.role,
+      workerInstanceProfileArn: l1.workerIdentity.instanceProfile.instanceProfileArn,
+      linuxLaunchTemplateId: l1.launchTemplates.linuxHeadlessTemplate.launchTemplateId ?? '',
+      windowsLaunchTemplateId: l1.launchTemplates.windowsVirtualGuiTemplate.launchTemplateId ?? '',
+      dcvConfigParameterName: l1.dcvGateway.configParameter.parameterName,
+      domainName: 'exorig.dev',
+      machineProvider: 'hybrid',
+      modalSecretId: 'exorig/platform/modal',
+      awsGpuQuotaVcpus: 0,
+      modalMaxGpus: 10,
+    });
+
+    const hubTemplate = Template.fromStack(hub);
+    const l1Template = Template.fromStack(l1);
+
+    // Hub policy grants strictly read-only GetSecretValue/DescribeSecret on exorig/platform/modal*
+    hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowReadPlatformModalSecretOnly',
+            Effect: 'Allow',
+            Action: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':secretsmanager:us-east-2:908244052941:secret:exorig/platform/modal*',
+                ],
+              ],
+            },
+          }),
+        ]),
+      },
+    });
+
+    // Hub UserData carries Hybrid Machine Provider env vars
+    const lts = hubTemplate.findResources('AWS::EC2::LaunchTemplate');
+    const hubLt = Object.values(lts).find(
+      (lt) => lt.Properties.LaunchTemplateName === 'exorig-hub-runtime-x86-64',
+    );
+    expect(hubLt).toBeDefined();
+    const userDataText = JSON.stringify(hubLt!.Properties.LaunchTemplateData.UserData);
+    expect(userDataText).toContain('EXORIG_MACHINE_PROVIDER=hybrid');
+    expect(userDataText).toContain('EXORIG_MODAL_SECRET_ID=exorig/platform/modal');
+    expect(userDataText).toContain('EXORIG_AWS_GPU_QUOTA_VCPUS=0');
+    expect(userDataText).toContain('EXORIG_MODAL_MAX_GPUS=10');
+
+    // L1 Worker IAM Role MUST have ZERO access to exorig/platform/* or secretsmanager
+    const l1Policies = l1Template.findResources('AWS::IAM::Policy');
+    for (const policy of Object.values(l1Policies)) {
+      const json = JSON.stringify(policy.Properties.PolicyDocument);
+      expect(json).not.toContain('exorig/platform');
+      const statements = policy.Properties.PolicyDocument.Statement as Array<{
+        Effect: string;
+        Action: string | string[];
+      }>;
+      for (const stmt of statements) {
+        if (stmt.Effect === 'Allow') {
+          const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+          for (const action of actions) {
+            expect(action.toLowerCase()).not.toContain('secretsmanager');
+          }
+        }
+      }
+    }
+  });
+});

@@ -18,6 +18,7 @@ import { RegionalDomainCert, TENANT_SECRETS_PREFIX } from '../l0-substrate';
 
 export type HubAuthProvider = 'cognito' | 'workos';
 export type HubTenantMode = 'invite' | 'workos-org';
+export type HubMachineProvider = 'hybrid' | 'modal' | 'aws-ec2' | 'mock';
 
 export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
   readonly vpc: ec2.IVpc;
@@ -86,6 +87,26 @@ export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
    * @default 'invite'
    */
   readonly tenantMode?: HubTenantMode;
+  /**
+   * Compute machine provider routing mode (`'hybrid'`, `'modal'`, `'aws-ec2'`, or `'mock'`).
+   * @default 'hybrid'
+   */
+  readonly machineProvider?: HubMachineProvider;
+  /**
+   * Secrets Manager secret ID holding platform Modal API credentials (Hub-only read access).
+   * @default 'exorig/platform/modal'
+   */
+  readonly modalSecretId?: string;
+  /**
+   * Active AWS G/VT GPU vCPU quota used by HybridMachineRouter for capacity spillover.
+   * @default 0
+   */
+  readonly awsGpuQuotaVcpus?: number;
+  /**
+   * Maximum concurrent Modal GPUs permitted by HybridMachineRouter.
+   * @default 10
+   */
+  readonly modalMaxGpus?: number;
 }
 
 /**
@@ -216,6 +237,14 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
           ],
           resources: [
             `arn:${this.partition}:secretsmanager:${this.region}:${this.account}:secret:${TENANT_SECRETS_PREFIX}/*`,
+          ],
+        }),
+        new iam.PolicyStatement({
+          sid: 'AllowReadPlatformModalSecretOnly',
+          effect: iam.Effect.ALLOW,
+          actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+          resources: [
+            `arn:${this.partition}:secretsmanager:${this.region}:${this.account}:secret:exorig/platform/modal*`,
           ],
         }),
         new iam.PolicyStatement({
@@ -351,6 +380,10 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
 
     const authProvider: HubAuthProvider = props.authProvider ?? 'cognito';
     const tenantMode: HubTenantMode = props.tenantMode ?? 'invite';
+    const machineProvider: HubMachineProvider = props.machineProvider ?? 'hybrid';
+    const modalSecretId = props.modalSecretId ?? 'exorig/platform/modal';
+    const awsGpuQuotaVcpus = props.awsGpuQuotaVcpus ?? 0;
+    const modalMaxGpus = props.modalMaxGpus ?? 10;
     const effectiveIssuer = (props.oidcIssuerUrlOverride ?? props.oidcIssuerUrl).replace(/\/+$/, '');
     const effectiveJwksUrl =
       props.oidcJwksUrl ??
@@ -406,6 +439,10 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       'L2_LEASE_STORE=dynamodb',
       'ALLOW_TENANT_HEADER=false',
       `EXORIG_CORS_ORIGINS=${props.domainName ? `https://app.${props.domainName},http://localhost:5173` : 'http://localhost:5173'}`,
+      `EXORIG_MACHINE_PROVIDER=${machineProvider}`,
+      `EXORIG_MODAL_SECRET_ID=${modalSecretId}`,
+      `EXORIG_AWS_GPU_QUOTA_VCPUS=${awsGpuQuotaVcpus}`,
+      `EXORIG_MODAL_MAX_GPUS=${modalMaxGpus}`,
       'EOF',
       'chmod 0600 /opt/exorig-hub/.env',
     );

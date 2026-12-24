@@ -5,6 +5,8 @@ export type ComputeTier = 'cpu-small' | 'cpu-large' | 'gpu-l4' | 'gpu-a10g';
 export type DisplayMode = 'headless' | 'virtual-gui';
 export type PricingMode = 'spot' | 'on-demand';
 export type MachinePreset = 'code-cpu' | 'gpu-render' | 'desktop-gpu';
+export type MachineProviderKind = 'auto' | 'aws-ec2' | 'modal';
+export type ActualMachineProvider = 'aws-ec2' | 'modal' | 'mock';
 
 export type WorkerState =
   | 'idle'
@@ -21,6 +23,7 @@ export interface MachineSpec {
   os: MachineOS;
   compute: ComputeTier;
   display: DisplayMode;
+  provider?: MachineProviderKind;
   scratch_nvme: boolean;
   pricing: PricingMode;
   image_id: string;
@@ -82,6 +85,8 @@ export interface WorkerRecord {
   agent: AgentType;
   credential_id?: string;
   credential_label?: string;
+  actual_provider?: ActualMachineProvider;
+  routing_reason?: string;
   state: WorkerState;
   machine_id?: string;
   instance_type: string;
@@ -335,6 +340,7 @@ export interface SpawnWorkerInput {
   agent: AgentType;
   credential_id?: string;
   preset: MachinePreset;
+  provider: MachineProviderKind;
   os: MachineOS;
   compute: ComputeTier;
   display: DisplayMode;

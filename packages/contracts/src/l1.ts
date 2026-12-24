@@ -15,6 +15,16 @@ export const MachineProviderSchema = z.enum([
 ]);
 export type MachineProvider = z.infer<typeof MachineProviderSchema>;
 
+export const MachineProviderKindSchema = z.enum(["auto", "aws-ec2", "modal"]);
+export type MachineProviderKind = z.infer<typeof MachineProviderKindSchema>;
+
+export const ActualMachineProviderSchema = z.enum([
+  "aws-ec2",
+  "modal",
+  "mock",
+]);
+export type ActualMachineProvider = z.infer<typeof ActualMachineProviderSchema>;
+
 export const MachineOSSchema = z.enum(["windows", "linux"]);
 export type MachineOS = z.infer<typeof MachineOSSchema>;
 
@@ -54,7 +64,7 @@ export const MachineSpecSchema = z
     image_id: z.string().min(1),
     ttl_idle_minutes: z.number().int().min(1).default(20),
     ttl_max_minutes: z.number().int().min(1).default(240),
-    provider: MachineProviderSchema.default("aws-ec2").optional(),
+    provider: MachineProviderKindSchema.optional(),
     labels: ResourceTagsSchema.optional(),
   })
   .strict();
@@ -66,6 +76,8 @@ export const MachineRecordSchema = z
     machine_id: IdentifierSchema,
     tenant_id: TenantIdSchema,
     provider: MachineProviderSchema,
+    actual_provider: ActualMachineProviderSchema.optional(),
+    routing_reason: z.string().min(1).max(256).optional(),
     provider_instance_id: z.string().min(1),
     spec: MachineSpecSchema,
     state: MachineStateSchema,

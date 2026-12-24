@@ -12,20 +12,22 @@ import {
 } from './coordinator/index.js';
 import {
   AwsEc2MachineProvider,
+  HybridMachineRouter,
   InMemoryBudgetGate,
   MockMachineProvider,
+  ModalMachineProvider,
   type MachineProvider,
 } from './machines/index.js';
-import {
-  InMemorySnapshotIndexStore,
-  S3SnapshotIndexStore,
-  type SnapshotIndexStore,
-} from './snapshot/index.js';
 import {
   DynamoDbProjectStore,
   InMemoryProjectStore,
   ProjectService,
 } from './projects/index.js';
+import {
+  InMemorySnapshotIndexStore,
+  S3SnapshotIndexStore,
+  type SnapshotIndexStore,
+} from './snapshot/index.js';
 import {
   CognitoIdentityAdmin,
   DynamoDbTenantStore,
@@ -38,6 +40,8 @@ import {
   type IdentityAdmin,
   type TenantMode,
 } from './tenants/index.js';
+
+type MachineProviderMode = 'hybrid' | 'modal' | 'aws-ec2' | 'mock';
 
 function parseCsvEnv(value: string | undefined): string[] {
   if (!value) return [];
@@ -66,6 +70,25 @@ function parseTenantModeEnv(value: string | undefined): TenantMode {
   }
   throw new Error(
     `Unsupported EXORIG_TENANT_MODE="${value}" (expected "invite" or "workos-org")`,
+  );
+}
+
+function parseMachineProviderMode(
+  value: string | undefined,
+  defaultMode: MachineProviderMode,
+): MachineProviderMode {
+  if (!value || value.trim().length === 0) return defaultMode;
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized === 'hybrid' ||
+    normalized === 'modal' ||
+    normalized === 'aws-ec2' ||
+    normalized === 'mock'
+  ) {
+    return normalized;
+  }
+  throw new Error(
+    `Unsupported EXORIG_MACHINE_PROVIDER="${value}" (expected hybrid, modal, aws-ec2, or mock)`,
   );
 }
 
@@ -156,21 +179,74 @@ async function main(): Promise<void> {
       process.env.EXORIG_WORKER_SECURITY_GROUP_ID,
   );
   const sidecarPort = Number(process.env.EXORIG_SIDECAR_PORT ?? '9443');
+  const resolvedSidecarPort = Number.isFinite(sidecarPort) ? sidecarPort : 9443;
 
-  const machineProvider: MachineProvider = useAwsRuntime
-    ? new AwsEc2MachineProvider({
-        region,
-        budgetGate,
-        defaultSubnetId: workerSubnets[0],
-        defaultSecurityGroupIds:
-          workerSgIds.length > 0 ? workerSgIds : undefined,
-        defaultIamInstanceProfileArn:
-          process.env.EXORIG_WORKER_INSTANCE_PROFILE_ARN,
-        dcvGatewayBaseUrl: process.env.EXORIG_DCV_GATEWAY_URL,
-        sidecarPort: Number.isFinite(sidecarPort) ? sidecarPort : 9443,
-        artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
-      })
-    : new MockMachineProvider({ budgetGate });
+  const modalSecretId =
+    process.env.EXORIG_MODAL_SECRET_ID || 'exorig/platform/modal';
+  const awsGpuQuotaVcpus = Math.max(
+    0,
+    Number(process.env.EXORIG_AWS_GPU_QUOTA_VCPUS ?? '0') || 0,
+  );
+  const modalMaxGpus = Math.max(
+    1,
+    Number(process.env.EXORIG_MODAL_MAX_GPUS ?? '10') || 10,
+  );
+
+  const machineProviderMode = parseMachineProviderMode(
+    process.env.EXORIG_MACHINE_PROVIDER,
+    useAwsRuntime ? 'aws-ec2' : 'mock',
+  );
+
+  const buildAwsProvider = () =>
+    new AwsEc2MachineProvider({
+      region,
+      budgetGate,
+      defaultSubnetId: workerSubnets[0],
+      defaultSecurityGroupIds:
+        workerSgIds.length > 0 ? workerSgIds : undefined,
+      defaultIamInstanceProfileArn:
+        process.env.EXORIG_WORKER_INSTANCE_PROFILE_ARN,
+      dcvGatewayBaseUrl: process.env.EXORIG_DCV_GATEWAY_URL,
+      sidecarPort: resolvedSidecarPort,
+      artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
+    });
+
+  const buildModalProvider = () =>
+    new ModalMachineProvider({
+      budgetGate,
+      region,
+      secretId: modalSecretId,
+      appName: process.env.EXORIG_MODAL_APP_NAME || 'exorig-workers',
+      defaultImage: process.env.EXORIG_MODAL_DEFAULT_IMAGE || 'debian:bookworm-slim',
+      sidecarPort: resolvedSidecarPort,
+      artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
+    });
+
+  let machineProvider: MachineProvider;
+  switch (machineProviderMode) {
+    case 'hybrid': {
+      machineProvider = new HybridMachineRouter({
+        awsProvider: buildAwsProvider(),
+        modalProvider: buildModalProvider(),
+        awsGpuQuotaVcpus,
+        modalMaxConcurrentGpus: modalMaxGpus,
+      });
+      break;
+    }
+    case 'modal': {
+      machineProvider = buildModalProvider();
+      break;
+    }
+    case 'aws-ec2': {
+      machineProvider = buildAwsProvider();
+      break;
+    }
+    case 'mock':
+    default: {
+      machineProvider = new MockMachineProvider({ budgetGate });
+      break;
+    }
+  }
 
   const stateBucket = process.env.EXORIG_STATE_BUCKET;
   const snapshotStore: SnapshotIndexStore = stateBucket
@@ -241,6 +317,9 @@ async function main(): Promise<void> {
       url: info.url,
       authProvider: resolvedAuthProvider,
       tenantMode,
+      machineProvider: machineProviderMode,
+      awsGpuQuotaVcpus,
+      modalMaxGpus,
       region,
     }),
   );

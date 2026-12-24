@@ -2,6 +2,8 @@ export type MachineOS = 'windows' | 'linux';
 export type ComputeClass = 'cpu-small' | 'cpu-large' | 'gpu-l4' | 'gpu-a10g';
 export type DisplayMode = 'headless' | 'virtual-gui';
 export type PricingMode = 'spot' | 'on-demand';
+export type MachineProviderKind = 'auto' | 'aws-ec2' | 'modal';
+export type ActualMachineProvider = 'aws-ec2' | 'modal' | 'mock';
 
 export interface MachineSpec {
   os: MachineOS;
@@ -9,6 +11,7 @@ export interface MachineSpec {
   display: DisplayMode;
   scratchNvme: boolean;
   pricing: PricingMode;
+  provider?: MachineProviderKind;
   imageId: string;
   ttlIdleMinutes: number;
   ttlMaxMinutes: number;
@@ -30,6 +33,10 @@ export interface MachineHandle {
   tenantId: string;
   spec: MachineSpec;
   status: MachineStatus;
+  actualProvider?: ActualMachineProvider;
+  actual_provider?: ActualMachineProvider;
+  routingReason?: string;
+  routing_reason?: string;
   privateIp?: string;
   sidecarWsUrl?: string;
   createdAt: string;
@@ -140,6 +147,10 @@ export interface WorkerRecord {
   agentProfile: AgentProfileId;
   machineSpec: MachineSpec;
   machineId?: string;
+  actualProvider?: ActualMachineProvider;
+  actual_provider?: ActualMachineProvider;
+  routingReason?: string;
+  routing_reason?: string;
   state: WorkerState;
   acpSessionId?: string;
   resumeMode?: ResumeMode;

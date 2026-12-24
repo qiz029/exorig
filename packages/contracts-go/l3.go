@@ -55,8 +55,10 @@ type WorkerRecord struct {
 	Role              string           `json:"role,omitempty"`
 	Adapter           AgentAdapterKind `json:"adapter"`
 	State             WorkerState      `json:"state"`
-	MachineID         string           `json:"machine_id,omitempty"`
-	ACPSessionID      string           `json:"acp_session_id,omitempty"`
+	MachineID         string                `json:"machine_id,omitempty"`
+	ActualProvider    ActualMachineProvider `json:"actual_provider,omitempty"`
+	RoutingReason     string                `json:"routing_reason,omitempty"`
+	ACPSessionID      string                `json:"acp_session_id,omitempty"`
 	LatestSnapshotSeq int              `json:"latest_snapshot_seq"`
 	LatestSnapshotURI string           `json:"latest_snapshot_uri,omitempty"`
 	RepoID            string           `json:"repo_id,omitempty"`
@@ -103,6 +105,14 @@ func (w WorkerRecord) Validate() error {
 		if err := validateIdentifier("credential_id", w.CredentialID); err != nil {
 			return err
 		}
+	}
+	if w.ActualProvider != "" {
+		if err := validateActualMachineProvider(w.ActualProvider); err != nil {
+			return err
+		}
+	}
+	if len(w.RoutingReason) > 256 {
+		return fmt.Errorf("routing_reason exceeds max length 256")
 	}
 	if err := validateTimestamp("created_at", w.CreatedAt); err != nil {
 		return err

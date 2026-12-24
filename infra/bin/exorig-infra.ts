@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib';
-import { ExorigHubRuntimeStack, type HubAuthProvider, type HubTenantMode } from '../hub';
+import {
+  ExorigHubRuntimeStack,
+  type HubAuthProvider,
+  type HubMachineProvider,
+  type HubTenantMode,
+} from '../hub';
 import { ExorigEdgeCertsStack, ExorigL0SubstrateStack } from '../l0-substrate';
 import { ExorigL1MachineRuntimeStack } from '../l1-machine-runtime';
 import { ExorigWebEdgeStack } from '../web-edge';
@@ -47,6 +52,32 @@ const tenantMode: HubTenantMode = rawTenantMode;
 const oidcIssuerUrlOverride = app.node.tryGetContext('oidcIssuerUrl') as string | undefined;
 const oidcJwksUrl = app.node.tryGetContext('oidcJwksUrl') as string | undefined;
 const oidcClientIds = app.node.tryGetContext('oidcClientIds') as string | undefined;
+
+const rawMachineProvider =
+  (app.node.tryGetContext('machineProvider') as string | undefined) ?? 'hybrid';
+if (
+  rawMachineProvider !== 'hybrid' &&
+  rawMachineProvider !== 'modal' &&
+  rawMachineProvider !== 'aws-ec2' &&
+  rawMachineProvider !== 'mock'
+) {
+  throw new Error(
+    `Invalid CDK context machineProvider="${rawMachineProvider}" (expected "hybrid", "modal", "aws-ec2", or "mock")`,
+  );
+}
+const machineProvider: HubMachineProvider = rawMachineProvider;
+const modalSecretId =
+  (app.node.tryGetContext('modalSecretId') as string | undefined) ?? 'exorig/platform/modal';
+const awsGpuQuotaVcpus = Number(
+  (app.node.tryGetContext('awsGpuQuotaVcpus') as string | undefined) ?? '0',
+);
+const modalMaxGpus = Number((app.node.tryGetContext('modalMaxGpus') as string | undefined) ?? '10');
+if (!Number.isFinite(awsGpuQuotaVcpus) || awsGpuQuotaVcpus < 0) {
+  throw new Error(`Invalid CDK context awsGpuQuotaVcpus="${awsGpuQuotaVcpus}"`);
+}
+if (!Number.isFinite(modalMaxGpus) || modalMaxGpus < 0) {
+  throw new Error(`Invalid CDK context modalMaxGpus="${modalMaxGpus}"`);
+}
 
 const edgeCertsStack =
   domainName && !edgeCertArn
@@ -136,6 +167,10 @@ const hubRuntimeStack = new ExorigHubRuntimeStack(app, 'ExorigHubRuntimeStack', 
   oidcJwksUrl,
   oidcClientIds,
   tenantMode,
+  machineProvider,
+  modalSecretId,
+  awsGpuQuotaVcpus,
+  modalMaxGpus,
 });
 hubRuntimeStack.addStackDependency(l0Stack);
 hubRuntimeStack.addStackDependency(l1Stack);

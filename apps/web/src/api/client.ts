@@ -1,5 +1,6 @@
 import type {
   ActivityEvent,
+  ActualMachineProvider,
   AddRepoInput,
   AgentType,
   ApprovalRequest,
@@ -350,6 +351,12 @@ export class ExoRigApiClient {
         : raw.credentialLabel
           ? String(raw.credentialLabel)
           : undefined,
+      actual_provider: (raw.actual_provider ?? raw.actualProvider) as ActualMachineProvider | undefined,
+      routing_reason: raw.routing_reason
+        ? String(raw.routing_reason)
+        : raw.routingReason
+          ? String(raw.routingReason)
+          : undefined,
       state,
       machine_id: raw.machineId ? String(raw.machineId) : raw.machine_id ? String(raw.machine_id) : undefined,
       instance_type: String(raw.instance_type ?? (compute.startsWith('gpu') ? 'g6.2xlarge' : 'c7i.xlarge')),
@@ -395,12 +402,14 @@ export class ExoRigApiClient {
         name: input.name,
         agentProfile: input.agent,
         agent: input.agent,
+        provider: input.provider,
         ...(input.credential_id ? { credential_id: input.credential_id } : {}),
         objective: 'Workspace agent ready',
         machineSpec: {
           os: input.os,
           compute: input.compute,
           display: input.display,
+          provider: input.provider,
           scratch_nvme: input.scratch_nvme,
           pricing: input.pricing,
           image_id: input.os === 'windows' ? 'ami-windows-desktop-default' : 'ami-linux-default',

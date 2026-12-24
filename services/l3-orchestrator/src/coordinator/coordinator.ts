@@ -478,6 +478,16 @@ export class CoordinatorEngine extends EventEmitter {
       }
 
       rt.record.machineId = handle.machineId;
+      if (handle.actualProvider ?? handle.actual_provider) {
+        const provider = handle.actualProvider ?? handle.actual_provider;
+        rt.record.actualProvider = provider;
+        rt.record.actual_provider = provider;
+      }
+      if (handle.routingReason ?? handle.routing_reason) {
+        const reason = handle.routingReason ?? handle.routing_reason;
+        rt.record.routingReason = reason;
+        rt.record.routing_reason = reason;
+      }
       this.transition(rt, 'restoring', 'attach_acp_and_restore_state');
 
       const wsUrl = handle.sidecarWsUrl;

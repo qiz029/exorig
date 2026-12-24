@@ -9,6 +9,16 @@
       "enum": ["aws-ec2", "modal", "bare-metal", "mock"],
       "description": "Pluggable L1 compute provider identifier."
     },
+    "MachineProviderKind": {
+      "type": "string",
+      "enum": ["auto", "aws-ec2", "modal"],
+      "description": "Requested compute provider routing preference on MachineSpec."
+    },
+    "ActualMachineProvider": {
+      "type": "string",
+      "enum": ["aws-ec2", "modal", "mock"],
+      "description": "Resolved compute provider that actually provisioned the machine."
+    },
     "MachineOS": {
       "type": "string",
       "enum": ["windows", "linux"]
@@ -82,8 +92,8 @@
           "default": 240
         },
         "provider": {
-          "$ref": "#/$defs/MachineProvider",
-          "default": "aws-ec2"
+          "$ref": "#/$defs/MachineProviderKind",
+          "default": "auto"
         },
         "labels": {
           "$ref": "common.schema.json#/$defs/ResourceTags"
@@ -117,6 +127,14 @@
         },
         "provider": {
           "$ref": "#/$defs/MachineProvider"
+        },
+        "actual_provider": {
+          "$ref": "#/$defs/ActualMachineProvider"
+        },
+        "routing_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         },
         "provider_instance_id": {
           "type": "string",

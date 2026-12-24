@@ -64,6 +64,14 @@
         "machine_id": {
           "$ref": "common.schema.json#/$defs/Identifier"
         },
+        "actual_provider": {
+          "$ref": "l1-machine.schema.json#/$defs/ActualMachineProvider"
+        },
+        "routing_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "acp_session_id": {
           "type": "string",
           "minLength": 1

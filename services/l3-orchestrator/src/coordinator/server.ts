@@ -2,7 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AcpPermissionOutcome } from '../acp/index.js';
-import { BudgetExceededError } from '../machines/index.js';
+import { BudgetExceededError, estimateModalHourlyUsd } from '../machines/index.js';
 import {
   ProjectError,
   type AddProjectRepoInput,
@@ -22,9 +22,11 @@ import {
   type UpdateCredentialInput,
 } from '../tenants/index.js';
 import type {
+  ActualMachineProvider,
   AgentProfileId,
   ComputeClass,
   DisplayStreamOptions,
+  MachineProviderKind,
   MachineSpec,
 } from '../types.js';
 import {
@@ -63,7 +65,13 @@ const ESTIMATED_HOURLY_USD: Record<ComputeClass, number> = {
   'gpu-a10g': 1.01,
 };
 
-function estimateWorkerHourlyUsd(spec: MachineSpec): number {
+function estimateWorkerHourlyUsd(
+  spec: MachineSpec,
+  actualProvider?: ActualMachineProvider,
+): number {
+  if (actualProvider === 'modal') {
+    return estimateModalHourlyUsd(spec.compute);
+  }
   const base = ESTIMATED_HOURLY_USD[spec.compute] ?? 0.18;
   const compute = spec.pricing === 'spot' ? base * 0.4 : base;
   const osSurcharge = spec.os === 'windows' ? 0.184 : 0;
@@ -563,6 +571,7 @@ export class ControlPlaneServer {
           project_id?: string;
           credentialId?: string;
           credential_id?: string;
+          provider?: MachineProviderKind;
           agentProfile: AgentProfileId;
           machineSpec: MachineSpec;
           objective: string;
@@ -586,6 +595,13 @@ export class ControlPlaneServer {
           selectedCredId = undefined;
         }
 
+        const mergedSpec: MachineSpec = {
+          ...body.machineSpec,
+          ...(body.provider && !body.machineSpec.provider
+            ? { provider: body.provider }
+            : {}),
+        };
+
         const worker = await this.coordinator.createWorker({
           workerId: body.workerId,
           tenantId,
@@ -593,7 +609,7 @@ export class ControlPlaneServer {
           credentialId: selectedCredId,
           credentialLabel: selectedCredLabel,
           agentProfile: body.agentProfile,
-          machineSpec: body.machineSpec,
+          machineSpec: mergedSpec,
           objective: body.objective ?? '',
           cwd: body.cwd,
         });
@@ -744,7 +760,10 @@ export class ControlPlaneServer {
     let hourlyBurnRateUsd = 0;
     const byCompute: Record<string, { count: number; hourly_usd: number }> = {};
     for (const w of activeWorkers) {
-      const rate = estimateWorkerHourlyUsd(w.machineSpec);
+      const rate = estimateWorkerHourlyUsd(
+        w.machineSpec,
+        w.actual_provider ?? w.actualProvider,
+      );
       hourlyBurnRateUsd += rate;
       const tier = w.machineSpec.compute;
       const existing = byCompute[tier] ?? { count: 0, hourly_usd: 0 };

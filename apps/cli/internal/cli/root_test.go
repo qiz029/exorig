@@ -49,25 +49,29 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 			var req api.SpawnWorkerRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(api.Worker{
-				WorkerID:     "wrk-new-99",
-				Name:         "wrk-new-99",
-				Agent:        req.Agent,
-				CredentialID: req.CredentialID,
-				State:        "provisioning",
+				WorkerID:       "wrk-new-99",
+				Name:           "wrk-new-99",
+				Agent:          req.Agent,
+				CredentialID:   req.CredentialID,
+				ActualProvider: req.Provider,
+				State:          "provisioning",
 				Spec: api.MachineSpec{
-					OS:      req.OS,
-					Compute: req.Compute,
-					Display: req.Display,
-					Pricing: req.Pricing,
+					OS:       req.OS,
+					Compute:  req.Compute,
+					Display:  req.Display,
+					Provider: req.Provider,
+					Pricing:  req.Pricing,
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":
 			_ = json.NewEncoder(w).Encode([]api.Worker{
 				{
-					WorkerID: "wrk-win-01",
-					Name:     "viewport-01",
-					Agent:    "claude-code",
-					State:    "running",
+					WorkerID:       "wrk-win-01",
+					Name:           "viewport-01",
+					Agent:          "claude-code",
+					ActualProvider: "modal",
+					RoutingReason:  "aws_gpu_quota_zero_spillover_modal",
+					State:          "running",
 					Spec: api.MachineSpec{
 						OS:      "windows",
 						Compute: "gpu-l4",
@@ -621,9 +625,20 @@ func TestCLICredentialsMultiAccountAndSync(t *testing.T) {
 		t.Fatalf("credentials delete failed: err=%v out=%q", err, out)
 	}
 
-	// worker spawn --credential
-	out, _, err = runCreds("", nil, "worker", "spawn", "--agent", "claude-code", "--credential", "cred-claude-01", "--json")
-	if err != nil || !strings.Contains(out, `"credential_id": "cred-claude-01"`) {
-		t.Fatalf("worker spawn --credential failed: err=%v out=%q", err, out)
+	// worker spawn --credential & --provider
+	out, _, err = runCreds("", nil, "worker", "spawn", "--agent", "claude-code", "--credential", "cred-claude-01", "--provider", "modal", "--json")
+	if err != nil || !strings.Contains(out, `"credential_id": "cred-claude-01"`) || !strings.Contains(out, `"actual_provider": "modal"`) {
+		t.Fatalf("worker spawn --credential --provider failed: err=%v out=%q", err, out)
+	}
+
+	// worker spawn invalid --provider
+	if _, _, err := runCreds("", nil, "worker", "spawn", "--provider", "invalid-cloud"); err == nil {
+		t.Fatal("expected error for invalid --provider")
+	}
+
+	// worker list displays active provider column
+	out, _, err = runCreds("", nil, "worker", "list")
+	if err != nil || !strings.Contains(out, "PROVIDER") || !strings.Contains(out, "modal") {
+		t.Fatalf("worker list missing provider column: err=%v out=%q", err, out)
 	}
 }

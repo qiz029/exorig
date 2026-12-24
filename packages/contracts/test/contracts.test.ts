@@ -688,3 +688,86 @@ describe("Wave 8 Multi-Account Credential Pool contracts", () => {
     );
   });
 });
+
+describe("Wave 9 Hybrid Machine Provider (AWS EC2 + Modal) contracts", () => {
+  it("validates MachineProviderKind on MachineSpec and actual_provider/routing_reason on MachineRecord & WorkerRecord", () => {
+    const autoSpec = MachineSpecSchema.parse({
+      os: "linux",
+      compute: "gpu-l4",
+      display: "headless",
+      scratch_nvme: false,
+      pricing: "spot",
+      image_id: "ubuntu:24.04",
+      ttl_idle_minutes: 15,
+      ttl_max_minutes: 60,
+      provider: "auto",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l1-machine.schema.json#/$defs/MachineSpec",
+      autoSpec
+    );
+
+    const modalSpec = MachineSpecSchema.parse({
+      ...autoSpec,
+      provider: "modal",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l1-machine.schema.json#/$defs/MachineSpec",
+      modalSpec
+    );
+
+    assert.throws(() => {
+      MachineSpecSchema.parse({
+        ...autoSpec,
+        provider: "invalid-provider",
+      });
+    });
+
+    const machineRec = MachineRecordSchema.parse({
+      schema_version: CONTRACT_SCHEMA_VERSION,
+      machine_id: "mach-modal-01",
+      tenant_id: "tenant-alpha",
+      provider: "modal",
+      actual_provider: "modal",
+      routing_reason: "aws_gpu_quota_zero_spillover_modal",
+      provider_instance_id: "sb-0123456789abcdef",
+      spec: autoSpec,
+      state: "running",
+      hourly_rate_usd: 0.98,
+      worker_id: "wrk-hybrid-01",
+      created_at: "2026-12-23T20:00:00Z",
+      last_active_at: "2026-12-23T20:01:00Z",
+      expires_at: "2026-12-23T21:00:00Z",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l1-machine.schema.json#/$defs/MachineRecord",
+      machineRec
+    );
+
+    const workerRec = WorkerRecordSchema.parse({
+      schema_version: CONTRACT_SCHEMA_VERSION,
+      worker_id: "wrk-hybrid-01",
+      tenant_id: "tenant-alpha",
+      name: "executor-hybrid",
+      adapter: "claude-code",
+      state: "running",
+      machine_id: "mach-modal-01",
+      actual_provider: "modal",
+      routing_reason: "aws_gpu_quota_zero_spillover_modal",
+      latest_snapshot_seq: 0,
+      created_at: "2026-12-23T20:00:00Z",
+      updated_at: "2026-12-23T20:01:00Z",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/WorkerRecord",
+      workerRec
+    );
+
+    assert.throws(() => {
+      WorkerRecordSchema.parse({
+        ...workerRec,
+        actual_provider: "auto",
+      });
+    });
+  });
+});

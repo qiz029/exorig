@@ -44,6 +44,7 @@ type MachineSpec struct {
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`
+	Provider       string `json:"provider,omitempty"`
 	ScratchNVMe    bool   `json:"scratch_nvme"`
 	Pricing        string `json:"pricing"`
 	ImageID        string `json:"image_id,omitempty"`
@@ -58,6 +59,8 @@ type Worker struct {
 	Agent           string      `json:"agent"`
 	CredentialID    string      `json:"credential_id,omitempty"`
 	CredentialLabel string      `json:"credential_label,omitempty"`
+	ActualProvider  string      `json:"actual_provider,omitempty"`
+	RoutingReason   string      `json:"routing_reason,omitempty"`
 	State           string      `json:"state"`
 	MachineID    string      `json:"machine_id,omitempty"`
 	InstanceType string      `json:"instance_type,omitempty"`
@@ -77,6 +80,7 @@ type SpawnWorkerRequest struct {
 	Name           string `json:"name,omitempty"`
 	Agent          string `json:"agent"`
 	CredentialID   string `json:"credential_id,omitempty"`
+	Provider       string `json:"provider,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`

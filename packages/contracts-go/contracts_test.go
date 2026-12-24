@@ -100,7 +100,7 @@ func TestL1Contracts(t *testing.T) {
 		ImageID:        "ami-0123456789abcdef0",
 		TTLIdleMinutes: 20,
 		TTLMaxMinutes:  240,
-		Provider:       MachineProviderAWSEC2,
+		Provider:       MachineProviderKindAWSEC2,
 	}
 	if err := roundTrip(t, spec).Validate(); err != nil {
 		t.Fatalf("valid MachineSpec failed: %v", err)
@@ -605,5 +605,74 @@ func TestWave8CredentialPoolContracts(t *testing.T) {
 	}
 	if err := roundTrip(t, worker).Validate(); err != nil {
 		t.Fatalf("valid WorkerRecord with credential_id failed: %v", err)
+	}
+}
+
+func TestWave9HybridMachineProviderContracts(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+
+	spec := MachineSpec{
+		OS:             MachineOSLinux,
+		Compute:        ComputeProfileGPUL4,
+		Display:        DisplayModeHeadless,
+		ScratchNVMe:    false,
+		Pricing:        PricingModelSpot,
+		ImageID:        "ubuntu:24.04",
+		TTLIdleMinutes: 15,
+		TTLMaxMinutes:  60,
+		Provider:       MachineProviderKindAuto,
+	}
+	if err := roundTrip(t, spec).Validate(); err != nil {
+		t.Fatalf("valid auto MachineSpec failed: %v", err)
+	}
+
+	badSpec := spec
+	badSpec.Provider = MachineProviderKind("unknown")
+	if err := badSpec.Validate(); err == nil {
+		t.Fatalf("expected error for invalid MachineSpec provider kind")
+	}
+
+	rec := MachineRecord{
+		SchemaVersion:      SchemaVersion,
+		MachineID:          "mach-modal-01",
+		TenantID:           "tenant-alpha",
+		Provider:           MachineProviderModal,
+		ActualProvider:     ActualMachineProviderModal,
+		RoutingReason:      "aws_gpu_quota_zero_spillover_modal",
+		ProviderInstanceID: "sb-0123456789abcdef",
+		Spec:               spec,
+		State:              MachineStateRunning,
+		HourlyRateUSD:      0.98,
+		WorkerID:           "wrk-hybrid-01",
+		CreatedAt:          now,
+		LastActiveAt:       now,
+		ExpiresAt:          now.Add(time.Hour),
+	}
+	if err := roundTrip(t, rec).Validate(); err != nil {
+		t.Fatalf("valid hybrid MachineRecord failed: %v", err)
+	}
+
+	worker := WorkerRecord{
+		SchemaVersion:     SchemaVersion,
+		WorkerID:          "wrk-hybrid-01",
+		TenantID:          "tenant-alpha",
+		Name:              "executor-hybrid",
+		Adapter:           AgentAdapterClaudeCode,
+		State:             WorkerStateRunning,
+		MachineID:         "mach-modal-01",
+		ActualProvider:    ActualMachineProviderModal,
+		RoutingReason:     "aws_gpu_quota_zero_spillover_modal",
+		LatestSnapshotSeq: 0,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := roundTrip(t, worker).Validate(); err != nil {
+		t.Fatalf("valid hybrid WorkerRecord failed: %v", err)
+	}
+
+	badWorker := worker
+	badWorker.ActualProvider = ActualMachineProvider("auto")
+	if err := badWorker.Validate(); err == nil {
+		t.Fatalf("expected error when actual_provider is auto")
 	}
 }
