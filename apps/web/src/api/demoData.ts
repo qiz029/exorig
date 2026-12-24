@@ -4,6 +4,8 @@ import type {
   ByokProviderStatus,
   CredentialProfileMetadata,
   FileLock,
+  GitHubAccessibleRepo,
+  GitHubConnectionStatus,
   Project,
   SemanticCheckpoint,
   TenantInvite,
@@ -19,6 +21,8 @@ export interface WorkspaceDataset {
   invites: TenantInvite[];
   byokProviders: ByokProviderStatus[];
   credentials: CredentialProfileMetadata[];
+  githubStatus: GitHubConnectionStatus;
+  githubRepos: GitHubAccessibleRepo[];
   workers: WorkerRecord[];
   events: ActivityEvent[];
   approvals: ApprovalRequest[];
@@ -66,6 +70,12 @@ export function createEmptyLiveDataset(tenantId: string, tenantName?: string): W
       { provider: 'google', configured: false },
     ],
     credentials: [],
+    githubStatus: {
+      app_configured: false,
+      installations: [],
+      pat_configured: false,
+    },
+    githubRepos: [],
     workers: [],
     events: [],
     approvals: [],
@@ -467,6 +477,55 @@ export function createInitialDemoDataset(tenantId: string): WorkspaceDataset {
         updated_at: '2026-12-23T11:10:00Z',
         active_workers: 1,
         status: 'active',
+      },
+    ],
+    githubStatus: {
+      app_configured: true,
+      app_slug: 'exorig-cloud',
+      install_url: 'https://github.com/apps/exorig-cloud/installations/new',
+      installations: [
+        {
+          installation_id: 9014281,
+          tenant_id: budget.tenant_id,
+          account_login: 'demo-studio',
+          account_type: 'Organization',
+          repository_selection: 'selected',
+          installed_at: '2026-12-20T10:00:00Z',
+          updated_at: '2026-12-23T12:00:00Z',
+        },
+      ],
+      pat_configured: false,
+    },
+    githubRepos: [
+      {
+        id: 1001,
+        full_name: 'demo-studio/renderer-app',
+        name: 'renderer-app',
+        owner: 'demo-studio',
+        private: true,
+        default_branch: 'main',
+        clone_url: 'https://github.com/demo-studio/renderer-app.git',
+        html_url: 'https://github.com/demo-studio/renderer-app',
+      },
+      {
+        id: 1002,
+        full_name: 'demo-studio/studio-assets',
+        name: 'studio-assets',
+        owner: 'demo-studio',
+        private: true,
+        default_branch: 'main',
+        clone_url: 'https://github.com/demo-studio/studio-assets.git',
+        html_url: 'https://github.com/demo-studio/studio-assets',
+      },
+      {
+        id: 1003,
+        full_name: 'demo-studio/cloud-sdk',
+        name: 'cloud-sdk',
+        owner: 'demo-studio',
+        private: false,
+        default_branch: 'main',
+        clone_url: 'https://github.com/demo-studio/cloud-sdk.git',
+        html_url: 'https://github.com/demo-studio/cloud-sdk',
       },
     ],
     workers,

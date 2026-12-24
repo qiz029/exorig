@@ -618,3 +618,93 @@ func (r CreateCredentialRequest) Validate() error {
 	}
 	return nil
 }
+
+type GitHubAccountType string
+
+const (
+	GitHubAccountTypeUser         GitHubAccountType = "User"
+	GitHubAccountTypeOrganization GitHubAccountType = "Organization"
+)
+
+type GitHubRepositorySelection string
+
+const (
+	GitHubRepositorySelectionAll      GitHubRepositorySelection = "all"
+	GitHubRepositorySelectionSelected GitHubRepositorySelection = "selected"
+)
+
+type GitHubInstallationRecord struct {
+	InstallationID      int64                     `json:"installation_id"`
+	TenantID            string                    `json:"tenant_id"`
+	AccountLogin        string                    `json:"account_login"`
+	AccountType         GitHubAccountType         `json:"account_type"`
+	RepositorySelection GitHubRepositorySelection `json:"repository_selection"`
+	InstalledAt         time.Time                 `json:"installed_at"`
+	UpdatedAt           time.Time                 `json:"updated_at"`
+}
+
+func (r GitHubInstallationRecord) Validate() error {
+	if r.InstallationID < 1 {
+		return fmt.Errorf("installation_id must be >= 1")
+	}
+	if err := validateTenantID(r.TenantID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("account_login", r.AccountLogin); err != nil {
+		return err
+	}
+	switch r.AccountType {
+	case GitHubAccountTypeUser, GitHubAccountTypeOrganization:
+	default:
+		return fmt.Errorf("invalid account_type %q", r.AccountType)
+	}
+	switch r.RepositorySelection {
+	case GitHubRepositorySelectionAll, GitHubRepositorySelectionSelected:
+	default:
+		return fmt.Errorf("invalid repository_selection %q", r.RepositorySelection)
+	}
+	if err := validateTimestamp("installed_at", r.InstalledAt); err != nil {
+		return err
+	}
+	return validateTimestamp("updated_at", r.UpdatedAt)
+}
+
+type GitHubConnectionStatus struct {
+	AppConfigured bool                       `json:"app_configured"`
+	AppSlug       string                     `json:"app_slug,omitempty"`
+	InstallURL    string                     `json:"install_url,omitempty"`
+	Installations []GitHubInstallationRecord `json:"installations"`
+	PATConfigured bool                       `json:"pat_configured"`
+	PATLast4      string                     `json:"pat_last4,omitempty"`
+}
+
+func (s GitHubConnectionStatus) Validate() error {
+	if len(s.PATLast4) > 8 {
+		return fmt.Errorf("pat_last4 exceeds max length 8")
+	}
+	for i, inst := range s.Installations {
+		if err := inst.Validate(); err != nil {
+			return fmt.Errorf("installations[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+type GitHubCallbackRequest struct {
+	Code           string `json:"code"`
+	InstallationID int64  `json:"installation_id"`
+	SetupAction    string `json:"setup_action,omitempty"`
+}
+
+func (r GitHubCallbackRequest) Validate() error {
+	if err := validateNonEmpty("code", r.Code); err != nil {
+		return err
+	}
+	if r.InstallationID < 1 {
+		return fmt.Errorf("installation_id must be >= 1")
+	}
+	if len(r.SetupAction) > 64 {
+		return fmt.Errorf("setup_action exceeds max length 64")
+	}
+	return nil
+}

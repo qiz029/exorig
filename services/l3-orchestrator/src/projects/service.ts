@@ -301,6 +301,7 @@ export class ProjectService {
     tenantId: string,
     projectId: string,
     authHeader?: string,
+    gitAuthToken?: string,
   ): Promise<ProjectRepoSyncResult> {
     const project = await this.getProject(tenantId, projectId);
     const now = new Date().toISOString();
@@ -325,11 +326,13 @@ export class ProjectService {
               'Content-Type': 'application/json',
               'X-Tenant-Id': tenantId,
               ...(authHeader ? { Authorization: authHeader } : {}),
+              ...(gitAuthToken ? { 'X-Git-Auth-Token': gitAuthToken } : {}),
             },
             body: JSON.stringify({
               project_id: project.project_id,
               branch: 'main',
               repos: project.repos,
+              ...(gitAuthToken ? { auth_token: gitAuthToken } : {}),
             }),
           },
         );

@@ -11,6 +11,12 @@ import {
   type JwtVerifier,
 } from './coordinator/index.js';
 import {
+  GitHubAppClient,
+  GitHubService,
+  InMemoryGitHubPatVault,
+  SecretsManagerGitHubPatVault,
+} from './github/index.js';
+import {
   AwsEc2MachineProvider,
   HybridMachineRouter,
   InMemoryBudgetGate,
@@ -283,6 +289,22 @@ async function main(): Promise<void> {
     ? new SecretsManagerByokVault({ region })
     : new InMemoryByokVault();
 
+  const githubAppSecretId =
+    process.env.EXORIG_GITHUB_APP_SECRET_ID || 'exorig/platform/github-app';
+  const githubAppClient = new GitHubAppClient({
+    secretId: githubAppSecretId,
+    region,
+  });
+  const githubPatVault = useAwsRuntime
+    ? new SecretsManagerGitHubPatVault({ region })
+    : new InMemoryGitHubPatVault();
+  const githubService = new GitHubService({
+    appClient: githubAppClient,
+    tenantStore,
+    patVault: githubPatVault,
+    l2GatewayUrl,
+  });
+
   const tenantService = new TenantService({
     store: tenantStore,
     identityAdmin,
@@ -304,6 +326,7 @@ async function main(): Promise<void> {
     jwtVerifier,
     tenantService,
     projectService,
+    githubService,
     l2GatewayUrl,
     corsAllowedOrigins:
       corsAllowedOrigins.length > 0 ? corsAllowedOrigins : undefined,

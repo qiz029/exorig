@@ -231,3 +231,37 @@ export const MultiRepoExportResultSchema = z
   })
   .strict();
 export type MultiRepoExportResult = z.infer<typeof MultiRepoExportResultSchema>;
+
+export const GitHubAccessibleRepoSchema = z
+  .object({
+    id: z.number().int().positive(),
+    full_name: z.string().min(3).max(256),
+    name: z.string().min(1).max(128),
+    owner: z.string().min(1).max(128),
+    private: z.boolean(),
+    default_branch: z.string().min(1),
+    clone_url: z.string().url(),
+    html_url: z.string().url(),
+  })
+  .strict();
+export type GitHubAccessibleRepo = z.infer<typeof GitHubAccessibleRepoSchema>;
+
+export const GitHubPullRequestResultSchema = z
+  .object({
+    repo_id: IdentifierSchema,
+    alias: z.string().min(1).max(64),
+    branch: z.union([z.literal(""), ExportBranchSchema]),
+    pr_number: z.number().int().positive().optional(),
+    pr_url: z.string().url().optional(),
+    title: z.string().min(1).optional(),
+    skipped: z.boolean(),
+    reason: z.string().optional(),
+  })
+  .strict()
+  .refine(
+    (item) => item.skipped || item.branch.length > 0,
+    "Non-skipped GitHubPullRequestResult must specify an exorig/cp-* branch"
+  );
+export type GitHubPullRequestResult = z.infer<
+  typeof GitHubPullRequestResultSchema
+>;

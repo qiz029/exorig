@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ type Dependencies struct {
 	SessionPath string
 	HTTPClient  *http.Client
 	OpenBrowser func(url string) error
+	RunCommand  func(ctx context.Context, name string, args ...string) ([]byte, error)
 	Now         func() time.Time
 	Getenv      func(string) string
 	HomeDir     func() (string, error)
@@ -63,6 +65,11 @@ func (d *Dependencies) normalize() {
 	}
 	if d.OpenBrowser == nil {
 		d.OpenBrowser = auth.OpenBrowserURL
+	}
+	if d.RunCommand == nil {
+		d.RunCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).Output()
+		}
 	}
 	if d.Now == nil {
 		d.Now = time.Now
@@ -115,6 +122,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		return runTenant(ctx, args[1:], deps)
 	case "project":
 		return runProject(ctx, args[1:], deps)
+	case "git":
+		return runGit(ctx, args[1:], deps)
 	case "credentials", "creds":
 		return runCredentials(ctx, args[1:], deps)
 	case "byok":
@@ -149,6 +158,10 @@ Commands:
   project list                         List projects and mounted repositories in your workspace
   project create <name> [flags]        Create a new project (--preset code-cpu|gpu-render|desktop-gpu)
   project repo add <project-id> [...]  Attach an external Git repository to a project
+  git status                           Show GitHub App installations and PAT fallback status
+  git connect [--no-open]              Open the GitHub App installation URL to authorize repos
+  git repos                            List private and public GitHub repos accessible to this workspace
+  git sync [--from-env VAR|--from-gh]  Upload a Fine-Grained GitHub PAT securely (never prints plaintext)
   credentials list [--provider ...]    List multi-account AI subscriptions & API keys (alias: creds)
   credentials add <claude|codex|antigravity> [flags]  Add a subscription token/bundle or API key
   credentials sync <claude|codex|antigravity> [flags] Sync local subscription credentials securely
@@ -1108,6 +1121,196 @@ func runProjectRepoAdd(ctx context.Context, args []string, deps Dependencies) er
 	}
 	fmt.Fprintf(deps.Out, "Attached repo %s (%s) to project %s at /workspace/%s (branch=%s, policy=%s)\n",
 		repo.Alias, repo.GitURL, projectID, repo.MountPath, repo.DefaultBranch, repo.LargeFilePolicy)
+	return nil
+}
+
+func runGit(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("git requires a subcommand: status | connect | repos | sync")
+	}
+	switch args[0] {
+	case "status":
+		return runGitStatus(ctx, args[1:], deps)
+	case "connect":
+		return runGitConnect(ctx, args[1:], deps)
+	case "repos":
+		return runGitRepos(ctx, args[1:], deps)
+	case "sync":
+		return runGitSync(ctx, args[1:], deps)
+	default:
+		return fmt.Errorf("unknown git subcommand %q (expected status, connect, repos, or sync)", args[0])
+	}
+}
+
+func runGitStatus(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("git status", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	status, err := client.GetGitHubStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, status)
+	}
+
+	fmt.Fprintf(deps.Out, "GitHub App Configured: %v\n", status.AppConfigured)
+	if status.AppSlug != "" {
+		fmt.Fprintf(deps.Out, "GitHub App Slug:       %s\n", status.AppSlug)
+	}
+	if status.InstallURL != "" {
+		fmt.Fprintf(deps.Out, "Install URL:           %s\n", status.InstallURL)
+	}
+	if status.PATConfigured {
+		fmt.Fprintf(deps.Out, "PAT Fallback:          configured (masked: ••••%s)\n", fallbackStr(status.PATLast4, "****"))
+	} else {
+		fmt.Fprintf(deps.Out, "PAT Fallback:          not configured\n")
+	}
+	if len(status.Installations) == 0 {
+		fmt.Fprintln(deps.Out, "Installations:         none (run `exorig git connect` to authorize repos)")
+		return nil
+	}
+	fmt.Fprintln(deps.Out, "\nInstallations:")
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "INSTALLATION_ID\tACCOUNT\tTYPE\tREPOS")
+	for _, inst := range status.Installations {
+		fmt.Fprintf(tw, "%d\t@%s\t%s\t%s\n", inst.InstallationID, inst.AccountLogin, inst.AccountType, inst.RepositorySelection)
+	}
+	return tw.Flush()
+}
+
+func runGitConnect(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("git connect", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	noOpen := fs.Bool("no-open", false, "Print the GitHub App install URL without launching a browser")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	status, err := client.GetGitHubStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if !status.AppConfigured || status.InstallURL == "" {
+		return errors.New("GitHub App is not configured on this control plane; use `exorig git sync --from-gh` or `--from-env GITHUB_TOKEN` instead")
+	}
+
+	opened := false
+	if !*noOpen {
+		if err := deps.OpenBrowser(status.InstallURL); err != nil {
+			fmt.Fprintf(deps.ErrOut, "Warning: could not open browser (%v)\n", err)
+		} else {
+			opened = true
+		}
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, map[string]any{
+			"app_slug":    status.AppSlug,
+			"install_url": status.InstallURL,
+			"opened":      opened,
+		})
+	}
+	fmt.Fprintf(deps.Out, "Open this URL to install the ExoRig GitHub App and select repositories:\n  %s\n", status.InstallURL)
+	return nil
+}
+
+func runGitRepos(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("git repos", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	repos, err := client.ListGitHubRepos(ctx)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, map[string]any{"repos": repos})
+	}
+	if len(repos) == 0 {
+		fmt.Fprintln(deps.Out, "No authorized GitHub repositories found. Run `exorig git connect` or `exorig git sync --from-gh`.")
+		return nil
+	}
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "FULL_NAME\tVISIBILITY\tDEFAULT_BRANCH\tCLONE_URL")
+	for _, r := range repos {
+		vis := "public"
+		if r.Private {
+			vis = "private"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.FullName, vis, fallbackStr(r.DefaultBranch, "main"), r.CloneURL)
+	}
+	return tw.Flush()
+}
+
+func runGitSync(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("git sync", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	fromEnv := fs.String("from-env", "", "Read Fine-Grained GitHub PAT from the named environment variable")
+	fromGH := fs.Bool("from-gh", false, "Read GitHub token directly from `gh auth token` (never prints plaintext)")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *fromEnv != "" && *fromGH {
+		return errors.New("specify at most one of --from-env or --from-gh")
+	}
+
+	var token string
+	switch {
+	case *fromGH:
+		raw, err := deps.RunCommand(ctx, "gh", "auth", "token")
+		if err != nil {
+			return errors.New("failed to read token from `gh auth token`; ensure GitHub CLI is installed and authenticated (`gh auth login`)")
+		}
+		token = strings.TrimSpace(string(raw))
+		if token == "" {
+			return errors.New("`gh auth token` returned an empty token")
+		}
+	case *fromEnv != "":
+		token = strings.TrimSpace(deps.Getenv(*fromEnv))
+		if token == "" {
+			return fmt.Errorf("environment variable %s is unset or empty", *fromEnv)
+		}
+	default:
+		var err error
+		token, err = ReadSecret(deps.In, deps.ErrOut, "Enter Fine-Grained GitHub PAT (hidden): ")
+		if err != nil {
+			return err
+		}
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.SetGitHubPAT(ctx, token)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Synced GitHub PAT securely to workspace vault (masked: ••••%s)\n", fallbackStr(res.PATLast4, "****"))
 	return nil
 }
 

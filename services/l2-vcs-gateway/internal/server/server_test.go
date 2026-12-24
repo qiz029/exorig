@@ -336,4 +336,21 @@ func TestHTTPProjectMultiRepoBridgeEndpoints(t *testing.T) {
 	if len(expRes.Exports) != 2 || expRes.Exports[0].Skipped || expRes.Exports[0].Branch != "exorig/cp-http-cp-1" || !expRes.Exports[1].Skipped {
 		t.Fatalf("unexpected project export response: %+v", expRes)
 	}
+
+	// 4. Verify X-Git-Auth-Token header is accepted on bridge endpoints and NEVER echoed in responses.
+	secretTok := "ghs_http_header_transient_secret_42"
+	headersWithGitTok := map[string]string{
+		"X-Tenant-Id":      "tenant-proj",
+		"X-Git-Auth-Token": secretTok,
+	}
+	impWithTokRec := doReq(t, srv, http.MethodPost, "/v1/projects/proj-1/bridge/import", headersWithGitTok, map[string]any{
+		"branch": "main",
+		"repos":  mounts,
+	})
+	if impWithTokRec.Code != http.StatusOK {
+		t.Fatalf("project bridge import with X-Git-Auth-Token failed: %d %s", impWithTokRec.Code, impWithTokRec.Body.String())
+	}
+	if bytes.Contains(impWithTokRec.Body.Bytes(), []byte(secretTok)) {
+		t.Fatalf("SECURITY VIOLATION: response echoed X-Git-Auth-Token")
+	}
 }

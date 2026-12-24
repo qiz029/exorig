@@ -14,6 +14,9 @@ import type {
   CredentialProvider,
   DisplayStreamTicket,
   FileLock,
+  GitHubAccessibleRepo,
+  GitHubCallbackResult,
+  GitHubConnectionStatus,
   LargeFilePolicy,
   MeResponse,
   Project,
@@ -228,6 +231,58 @@ export class ExoRigApiClient {
     await this.request(`/api/v1/tenant/credentials/${encodeURIComponent(credentialId)}`, {
       method: 'DELETE',
     });
+  }
+
+  // --- GitHub App Multi-Tenant Connection & PAT Fallback ---
+  async getGitHubStatus(): Promise<GitHubConnectionStatus> {
+    const raw = await this.request<Record<string, unknown>>('/api/v1/tenant/github/status');
+    const st = (raw.status && typeof raw.status === 'object' ? raw.status : raw) as Record<string, unknown>;
+    return {
+      app_configured: Boolean(st.app_configured),
+      app_slug: st.app_slug ? String(st.app_slug) : undefined,
+      install_url: st.install_url ? String(st.install_url) : undefined,
+      installations: Array.isArray(st.installations)
+        ? (st.installations as GitHubConnectionStatus['installations'])
+        : [],
+      pat_configured: Boolean(st.pat_configured),
+      pat_last4: st.pat_last4 ? String(st.pat_last4) : undefined,
+    };
+  }
+
+  async completeGitHubCallback(input: {
+    code: string;
+    installation_id: number;
+    setup_action?: string;
+  }): Promise<GitHubCallbackResult> {
+    return this.request<GitHubCallbackResult>('/api/v1/tenant/github/callback', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
+  async listGitHubRepos(): Promise<GitHubAccessibleRepo[]> {
+    const raw = await this.request<
+      GitHubAccessibleRepo[] | { repos?: GitHubAccessibleRepo[]; repositories?: GitHubAccessibleRepo[] }
+    >('/api/v1/tenant/github/repos');
+    if (Array.isArray(raw)) return raw;
+    return raw.repos ?? raw.repositories ?? [];
+  }
+
+  async disconnectGitHubInstallation(installationId: number): Promise<void> {
+    await this.request(`/api/v1/tenant/github/installations/${encodeURIComponent(String(installationId))}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async setGitHubPat(token: string): Promise<{ pat_configured: boolean; pat_last4?: string }> {
+    return this.request<{ pat_configured: boolean; pat_last4?: string }>('/api/v1/tenant/github/pat', {
+      method: 'PUT',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async deleteGitHubPat(): Promise<void> {
+    await this.request('/api/v1/tenant/github/pat', { method: 'DELETE' });
   }
 
   // --- Projects & Multi-Repo Mounts ---
@@ -515,8 +570,11 @@ export class ExoRigApiClient {
     repos: ProjectRepoMount[],
     overridePolicy?: LargeFilePolicy,
   ): Promise<CheckpointExportEntry[]> {
-    const raw = await this.request<{ exports?: CheckpointExportEntry[] }>(
-      `/api/v1/checkpoints/${encodeURIComponent(checkpointId)}/export`,
+    const raw = await this.request<{
+      exports?: CheckpointExportEntry[];
+      pull_requests?: CheckpointExportEntry[];
+    }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints/${encodeURIComponent(checkpointId)}/export`,
       {
         method: 'POST',
         body: JSON.stringify({
@@ -528,6 +586,6 @@ export class ExoRigApiClient {
         }),
       },
     );
-    return raw.exports ?? [];
+    return raw.exports ?? raw.pull_requests ?? [];
   }
 }

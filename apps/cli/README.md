@@ -52,6 +52,13 @@ exorig project create "Renderer Pipeline" --preset desktop-gpu
 exorig project repo add prj-123 --alias app --url https://github.com/org/app.git --mount app --branch main --policy inline
 exorig project repo add prj-123 --alias assets --url https://github.com/org/assets.git --mount assets --policy manifest-pointer
 
+# GitHub App & private repository access (PAT fallback never prints plaintext)
+exorig git status
+exorig git connect
+exorig git repos
+exorig git sync --from-gh
+exorig git sync --from-env GITHUB_TOKEN
+
 # Manage cloud workers (optionally scoped to project, account credential, and compute provider)
 exorig worker spawn --project prj-123 --agent claude-code --credential auto --provider auto --os windows --compute gpu-l4 --display virtual-gui
 exorig worker list --project prj-123

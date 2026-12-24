@@ -20,15 +20,18 @@ import type {
   CredentialAuthMode,
   CredentialProfileMetadata,
   CredentialProvider,
+  GitHubConnectionStatus,
   TenantInvite,
   TenantProfile,
 } from '../types/exorig';
+import { GitHubConnectionCard } from './GitHubConnectionCard';
 
 interface TenantSettingsPanelProps {
   tenant: TenantProfile;
   isAdmin: boolean;
   invites: TenantInvite[];
   credentials: CredentialProfileMetadata[];
+  githubStatus: GitHubConnectionStatus;
   cliLoginSnippet: string;
   onUpdateTenant: (patch: { budget_usd_monthly: number; max_concurrent_machines: number }) => Promise<void>;
   onCreateInvite: (input: {
@@ -39,6 +42,9 @@ interface TenantSettingsPanelProps {
   onCreateCredential: (input: CreateCredentialInput) => Promise<void>;
   onSetDefaultCredential: (credentialId: string) => Promise<void>;
   onDeleteCredential: (credentialId: string) => Promise<void>;
+  onDisconnectGitHub: (installationId: number) => Promise<void>;
+  onSaveGitHubPat: (token: string) => Promise<void>;
+  onDeleteGitHubPat: () => Promise<void>;
 }
 
 const PROVIDER_SECTIONS: Array<{
@@ -98,12 +104,16 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   isAdmin,
   invites,
   credentials,
+  githubStatus,
   cliLoginSnippet,
   onUpdateTenant,
   onCreateInvite,
   onCreateCredential,
   onSetDefaultCredential,
   onDeleteCredential,
+  onDisconnectGitHub,
+  onSaveGitHubPat,
+  onDeleteGitHubPat,
 }) => {
   const [budgetCap, setBudgetCap] = useState<number>(tenant.budget_usd_monthly);
   const [maxWorkers, setMaxWorkers] = useState<number>(tenant.max_concurrent_machines);
@@ -650,6 +660,14 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
           })}
         </div>
       </section>
+
+      {/* 1.5 GitHub Connection */}
+      <GitHubConnectionCard
+        status={githubStatus}
+        onDisconnectInstallation={onDisconnectGitHub}
+        onSavePat={onSaveGitHubPat}
+        onDeletePat={onDeleteGitHubPat}
+      />
 
       {/* 2. Workspace Spend Cap & Concurrency Limits */}
       <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">

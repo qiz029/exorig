@@ -8,6 +8,11 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type {
+  GitHubAccountType,
+  GitHubInstallationRecord,
+  GitHubRepositorySelection,
+} from '../github/types.js';
+import type {
   CredentialAuthMode,
   CredentialProfileMetadata,
   CredentialProvider,
@@ -56,6 +61,16 @@ export interface TenantStore {
   ): Promise<CredentialProfileMetadata | undefined>;
   putCredential(credential: CredentialProfileMetadata): Promise<void>;
   deleteCredential(tenantId: string, credentialId: string): Promise<boolean>;
+  listGitHubInstallations(tenantId: string): Promise<GitHubInstallationRecord[]>;
+  getGitHubInstallation(
+    tenantId: string,
+    installationId: number,
+  ): Promise<GitHubInstallationRecord | undefined>;
+  putGitHubInstallation(record: GitHubInstallationRecord): Promise<void>;
+  deleteGitHubInstallation(
+    tenantId: string,
+    installationId: number,
+  ): Promise<boolean>;
 }
 
 export class InviteError extends Error {
@@ -73,9 +88,17 @@ export class InMemoryTenantStore implements TenantStore {
   private readonly invites = new Map<string, InviteRecord>();
   private readonly memberships = new Map<string, UserMembershipRecord>();
   private readonly credentials = new Map<string, CredentialProfileMetadata>();
+  private readonly githubInstallations = new Map<
+    string,
+    GitHubInstallationRecord
+  >();
 
   private credKey(tenantId: string, credentialId: string): string {
     return `${tenantId}::${credentialId}`;
+  }
+
+  private ghInstKey(tenantId: string, installationId: number): string {
+    return `${tenantId}::${installationId}`;
   }
 
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
@@ -195,6 +218,45 @@ export class InMemoryTenantStore implements TenantStore {
   ): Promise<boolean> {
     return this.credentials.delete(this.credKey(tenantId, credentialId));
   }
+
+  async listGitHubInstallations(
+    tenantId: string,
+  ): Promise<GitHubInstallationRecord[]> {
+    const out: GitHubInstallationRecord[] = [];
+    for (const rec of this.githubInstallations.values()) {
+      if (rec.tenant_id === tenantId) {
+        out.push(structuredClone(rec));
+      }
+    }
+    out.sort((a, b) => a.installed_at.localeCompare(b.installed_at));
+    return out;
+  }
+
+  async getGitHubInstallation(
+    tenantId: string,
+    installationId: number,
+  ): Promise<GitHubInstallationRecord | undefined> {
+    const found = this.githubInstallations.get(
+      this.ghInstKey(tenantId, installationId),
+    );
+    return found ? structuredClone(found) : undefined;
+  }
+
+  async putGitHubInstallation(record: GitHubInstallationRecord): Promise<void> {
+    this.githubInstallations.set(
+      this.ghInstKey(record.tenant_id, record.installation_id),
+      structuredClone(record),
+    );
+  }
+
+  async deleteGitHubInstallation(
+    tenantId: string,
+    installationId: number,
+  ): Promise<boolean> {
+    return this.githubInstallations.delete(
+      this.ghInstKey(tenantId, installationId),
+    );
+  }
 }
 
 export interface DynamoDbTenantStoreConfig {
@@ -216,6 +278,13 @@ export function credentialPartitionKey(
   credentialId: string,
 ): string {
   return `CRED#${tenantId}#${credentialId}`;
+}
+
+export function githubInstallationPartitionKey(
+  tenantId: string,
+  installationId: number,
+): string {
+  return `GHINST#${tenantId}#${installationId}`;
 }
 
 export class DynamoDbTenantStore implements TenantStore {
@@ -506,6 +575,115 @@ export class DynamoDbTenantStore implements TenantStore {
       }),
     );
     return true;
+  }
+
+  async listGitHubInstallations(
+    tenantId: string,
+  ): Promise<GitHubInstallationRecord[]> {
+    const items: GitHubInstallationRecord[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+
+    do {
+      const res = await this.doc.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          FilterExpression: 'item_type = :type AND owner_tenant_id = :tid',
+          ExpressionAttributeValues: {
+            ':type': 'github_installation',
+            ':tid': tenantId,
+          },
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const raw of res.Items ?? []) {
+        items.push(this.toGitHubInstallationRecord(raw));
+      }
+      exclusiveStartKey = res.LastEvaluatedKey as
+        | Record<string, unknown>
+        | undefined;
+    } while (exclusiveStartKey);
+
+    items.sort((a, b) => a.installed_at.localeCompare(b.installed_at));
+    return items;
+  }
+
+  async getGitHubInstallation(
+    tenantId: string,
+    installationId: number,
+  ): Promise<GitHubInstallationRecord | undefined> {
+    const res = await this.doc.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: {
+          tenant_id: githubInstallationPartitionKey(tenantId, installationId),
+        },
+      }),
+    );
+    if (
+      !res.Item ||
+      res.Item.item_type !== 'github_installation' ||
+      res.Item.owner_tenant_id !== tenantId
+    ) {
+      return undefined;
+    }
+    return this.toGitHubInstallationRecord(res.Item);
+  }
+
+  async putGitHubInstallation(record: GitHubInstallationRecord): Promise<void> {
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: {
+          tenant_id: githubInstallationPartitionKey(
+            record.tenant_id,
+            record.installation_id,
+          ),
+          item_type: 'github_installation',
+          owner_tenant_id: record.tenant_id,
+          installation_id: record.installation_id,
+          account_login: record.account_login,
+          account_type: record.account_type,
+          repository_selection: record.repository_selection,
+          installed_at: record.installed_at,
+          updated_at: record.updated_at,
+        },
+      }),
+    );
+  }
+
+  async deleteGitHubInstallation(
+    tenantId: string,
+    installationId: number,
+  ): Promise<boolean> {
+    const existing = await this.getGitHubInstallation(tenantId, installationId);
+    if (!existing) return false;
+    await this.doc.send(
+      new DeleteCommand({
+        TableName: this.tableName,
+        Key: {
+          tenant_id: githubInstallationPartitionKey(tenantId, installationId),
+        },
+      }),
+    );
+    return true;
+  }
+
+  private toGitHubInstallationRecord(
+    item: Record<string, unknown>,
+  ): GitHubInstallationRecord {
+    const accountType: GitHubAccountType =
+      item.account_type === 'Organization' ? 'Organization' : 'User';
+    const repoSelection: GitHubRepositorySelection =
+      item.repository_selection === 'all' ? 'all' : 'selected';
+    return {
+      installation_id: Number(item.installation_id ?? 0),
+      tenant_id: String(item.owner_tenant_id ?? ''),
+      account_login: String(item.account_login ?? ''),
+      account_type: accountType,
+      repository_selection: repoSelection,
+      installed_at: String(item.installed_at ?? ''),
+      updated_at: String(item.updated_at ?? ''),
+    };
   }
 
   private toCredentialRecord(

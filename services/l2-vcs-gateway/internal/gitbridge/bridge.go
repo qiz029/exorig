@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,12 +54,13 @@ func (p LargeFilePolicy) Valid() bool {
 
 // ImportRequest imports an external Git repository ref into an internal L2 workspace branch.
 type ImportRequest struct {
-	TenantID string `json:"tenant_id"`
-	RepoID   string `json:"repo_id"`
-	Branch   string `json:"branch"`
-	GitURL   string `json:"git_url"`
-	Ref      string `json:"ref,omitempty"`
-	Author   string `json:"author,omitempty"`
+	TenantID  string `json:"tenant_id"`
+	RepoID    string `json:"repo_id"`
+	Branch    string `json:"branch"`
+	GitURL    string `json:"git_url"`
+	Ref       string `json:"ref,omitempty"`
+	Author    string `json:"author,omitempty"`
+	AuthToken string `json:"auth_token,omitempty"` // Transient Git HTTPS auth token; never logged or persisted
 }
 
 // ImportResult describes a completed Git -> Internal VCS import.
@@ -81,6 +84,7 @@ type ExportRequest struct {
 	ArtifactBaseURL         string          `json:"artifact_base_url,omitempty"`
 	AuthorName              string          `json:"author_name,omitempty"`
 	AuthorEmail             string          `json:"author_email,omitempty"`
+	AuthToken               string          `json:"auth_token,omitempty"` // Transient Git HTTPS auth token; never logged or persisted
 }
 
 // LargeFileRecord captures metadata for an oversized artifact handled by the export policy.
@@ -129,6 +133,9 @@ type ExportResult struct {
 	PR                PRMetadata        `json:"pr"`
 }
 
+// GitExecFunc executes a git command and returns stdout, stderr, and error.
+type GitExecFunc func(ctx context.Context, workdir string, args ...string) (stdout string, stderr string, err error)
+
 // Bridge implements bidirectional synchronization between external Git repositories
 // and the internal L2 VcsDriver.
 type Bridge struct {
@@ -136,6 +143,7 @@ type Bridge struct {
 	checkpoints     *checkpoint.Manager
 	gitBinary       string
 	artifactBaseURL string
+	gitExec         GitExecFunc
 }
 
 // NewBridge creates a new Git <-> Internal VCS Bridge.
@@ -143,12 +151,14 @@ func NewBridge(vcs driver.VcsDriver, checkpoints *checkpoint.Manager, artifactBa
 	if artifactBaseURL == "" {
 		artifactBaseURL = "s3://exorig-artifacts"
 	}
-	return &Bridge{
+	b := &Bridge{
 		vcs:             vcs,
 		checkpoints:     checkpoints,
 		gitBinary:       "git",
 		artifactBaseURL: strings.TrimRight(artifactBaseURL, "/"),
 	}
+	b.gitExec = b.defaultGitExec
+	return b
 }
 
 // Import clones an external Git repository ref and imports its clean working tree into an internal branch.
@@ -172,14 +182,14 @@ func (b *Bridge) Import(ctx context.Context, req ImportRequest) (*ImportResult, 
 	defer os.RemoveAll(tmpDir)
 
 	cloneDir := filepath.Join(tmpDir, "src")
-	if _, err := b.runGit(ctx, tmpDir, "clone", "--no-hardlinks", req.GitURL, cloneDir); err != nil {
-		return nil, fmt.Errorf("git clone %q: %w", req.GitURL, err)
+	if _, err := b.runGitWithAuth(ctx, tmpDir, req.GitURL, req.AuthToken, "clone", "--no-hardlinks", req.GitURL, cloneDir); err != nil {
+		return nil, fmt.Errorf("git clone %q: %w", redactURLUserinfo(req.GitURL), err)
 	}
 
 	if req.Ref != "" {
 		if _, err := b.runGit(ctx, cloneDir, "checkout", req.Ref); err != nil {
 			// Try fetching the ref explicitly if it was not part of default refspec.
-			if _, fetchErr := b.runGit(ctx, cloneDir, "fetch", "origin", req.Ref); fetchErr != nil {
+			if _, fetchErr := b.runGitWithAuth(ctx, cloneDir, req.GitURL, req.AuthToken, "fetch", "origin", req.Ref); fetchErr != nil {
 				return nil, fmt.Errorf("git checkout/fetch ref %q: %w", req.Ref, err)
 			}
 			if _, coErr := b.runGit(ctx, cloneDir, "checkout", "FETCH_HEAD"); coErr != nil {
@@ -213,16 +223,17 @@ func (b *Bridge) Import(ctx context.Context, req ImportRequest) (*ImportResult, 
 		}
 	}
 
+	safeURL := redactURLUserinfo(req.GitURL)
 	impRes, err := b.vcs.ImportTree(ctx, driver.ImportTreeRequest{
 		TenantID:  req.TenantID,
 		RepoID:    req.RepoID,
 		Branch:    branch,
 		SourceDir: cloneDir,
-		Message:   fmt.Sprintf("git bridge import from %s (%s)", req.GitURL, sha),
+		Message:   fmt.Sprintf("git bridge import from %s (%s)", safeURL, sha),
 		Author:    author,
 		Replace:   true,
 		Metadata: map[string]string{
-			"source_git_url": req.GitURL,
+			"source_git_url": safeURL,
 			"source_git_ref": req.Ref,
 			"source_git_sha": sha,
 		},
@@ -277,8 +288,8 @@ func (b *Bridge) ExportCheckpoint(ctx context.Context, req ExportRequest) (*Expo
 	defer os.RemoveAll(tmpDir)
 
 	workDir := filepath.Join(tmpDir, "target")
-	if _, err := b.runGit(ctx, tmpDir, "clone", "--no-hardlinks", req.TargetGitURL, workDir); err != nil {
-		return nil, fmt.Errorf("git clone target %q: %w", req.TargetGitURL, err)
+	if _, err := b.runGitWithAuth(ctx, tmpDir, req.TargetGitURL, req.AuthToken, "clone", "--no-hardlinks", req.TargetGitURL, workDir); err != nil {
+		return nil, fmt.Errorf("git clone target %q: %w", redactURLUserinfo(req.TargetGitURL), err)
 	}
 
 	baseBranch := req.BaseBranch
@@ -365,7 +376,7 @@ func (b *Bridge) ExportCheckpoint(ctx context.Context, req ExportRequest) (*Expo
 
 	// SAFETY INVARIANT: Push ONLY to refs/heads/exorig/cp-<id>, NEVER with --force, NEVER to main/master.
 	refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", pushBranch, pushBranch)
-	if _, err := b.runGit(ctx, workDir, "push", "origin", refspec); err != nil {
+	if _, err := b.runGitWithAuth(ctx, workDir, req.TargetGitURL, req.AuthToken, "push", "origin", refspec); err != nil {
 		return nil, fmt.Errorf("git push %s: %w", pushBranch, err)
 	}
 
@@ -521,16 +532,100 @@ func (b *Bridge) applyLargeFilePolicy(
 	}
 }
 
-func (b *Bridge) runGit(ctx context.Context, workdir string, args ...string) (string, error) {
+func (b *Bridge) defaultGitExec(ctx context.Context, workdir string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, b.gitBinary, args...)
 	cmd.Dir = workdir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func (b *Bridge) runGit(ctx context.Context, workdir string, args ...string) (string, error) {
+	return b.runGitWithAuth(ctx, workdir, "", "", args...)
+}
+
+// runGitWithAuth runs a git command, passing a transient process-only http.extraHeader
+// BEFORE the git subcommand when authToken is non-empty and remoteURL is HTTPS.
+// Tokens are never persisted to .git/config and are always scrubbed from error strings.
+func (b *Bridge) runGitWithAuth(ctx context.Context, workdir, remoteURL, authToken string, args ...string) (string, error) {
+	execFn := b.gitExec
+	if execFn == nil {
+		execFn = b.defaultGitExec
 	}
-	return strings.TrimSpace(stdout.String()), nil
+
+	authArgs := gitAuthArgs(remoteURL, authToken)
+	fullArgs := make([]string, 0, len(authArgs)+len(args))
+	fullArgs = append(fullArgs, authArgs...)
+	fullArgs = append(fullArgs, args...)
+
+	stdout, stderr, err := execFn(ctx, workdir, fullArgs...)
+	if err != nil {
+		safeArgs := sanitizeGitArgsForLog(fullArgs)
+		safeErr := scrubSecrets(err.Error(), authToken)
+		safeStderr := scrubSecrets(strings.TrimSpace(stderr), authToken)
+		return "", fmt.Errorf("git %s: %s (%s)", strings.Join(safeArgs, " "), safeErr, safeStderr)
+	}
+	return strings.TrimSpace(stdout), nil
+}
+
+func isHTTPSURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "https")
+}
+
+func gitAuthBasicValue(authToken string) string {
+	return base64.StdEncoding.EncodeToString([]byte("x-access-token:" + authToken))
+}
+
+func gitAuthArgs(remoteURL, authToken string) []string {
+	tok := strings.TrimSpace(authToken)
+	if tok == "" || !isHTTPSURL(remoteURL) {
+		return nil
+	}
+	return []string{"-c", "http.extraHeader=Authorization: Basic " + gitAuthBasicValue(tok)}
+}
+
+var authHeaderPattern = regexp.MustCompile(`(?i)(Authorization:\s*(?:Basic|Bearer)\s+)[^\s"']+`)
+
+func scrubSecrets(text string, authToken string) string {
+	if text == "" {
+		return ""
+	}
+	out := authHeaderPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	tok := strings.TrimSpace(authToken)
+	if tok != "" {
+		encoded := gitAuthBasicValue(tok)
+		out = strings.ReplaceAll(out, encoded, "[REDACTED]")
+		out = strings.ReplaceAll(out, tok, "[REDACTED]")
+	}
+	return out
+}
+
+func sanitizeGitArgsForLog(args []string) []string {
+	safe := make([]string, len(args))
+	for i, a := range args {
+		if strings.HasPrefix(strings.ToLower(a), "http.extraheader=") {
+			safe[i] = "http.extraHeader=[REDACTED]"
+		} else {
+			safe[i] = redactURLUserinfo(a)
+		}
+	}
+	return safe
+}
+
+func redactURLUserinfo(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = url.User("[REDACTED]")
+	return u.String()
 }
 
 var branchSanitizer = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)

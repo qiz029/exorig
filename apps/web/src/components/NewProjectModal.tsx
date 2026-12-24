@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
-import { FolderPlus, GitBranch, Plus, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { FolderPlus, GitBranch, Lock, Plus, Search, Trash2, X } from 'lucide-react';
 import type {
   AddRepoInput,
   AgentType,
   CreateProjectInput,
+  GitHubAccessibleRepo,
   LargeFilePolicy,
   MachinePreset,
 } from '../types/exorig';
 
 interface NewProjectModalProps {
   open: boolean;
+  githubRepos: GitHubAccessibleRepo[];
   onClose: () => void;
   onCreate: (input: CreateProjectInput) => Promise<void>;
 }
@@ -20,16 +22,48 @@ const PRESETS: Array<{ id: MachinePreset; title: string; subtitle: string; price
   { id: 'desktop-gpu', title: 'Desktop GPU', subtitle: 'Windows · L4 GPU · Remote Desktop', price: '~$1.35/h' },
 ];
 
-export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onClose, onCreate }) => {
+export const NewProjectModal: React.FC<NewProjectModalProps> = ({
+  open,
+  githubRepos,
+  onClose,
+  onCreate,
+}) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [preset, setPreset] = useState<MachinePreset>('code-cpu');
   const [agent, setAgent] = useState<AgentType>('claude-code');
+  const [repoSearch, setRepoSearch] = useState('');
   const [repos, setRepos] = useState<AddRepoInput[]>([
     { alias: 'app', git_url: '', default_branch: 'main', mount_path: 'app', large_file_policy: 'inline' },
   ]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const filteredGitHubRepos = useMemo(() => {
+    const q = repoSearch.trim().toLowerCase();
+    if (!q) return githubRepos;
+    return githubRepos.filter((r) => r.full_name.toLowerCase().includes(q));
+  }, [githubRepos, repoSearch]);
+
+  const handlePickGitHubRepo = (ghRepo: GitHubAccessibleRepo) => {
+    setRepos((prev) => {
+      const nextEntry: AddRepoInput = {
+        alias: ghRepo.name,
+        git_url: ghRepo.clone_url,
+        default_branch: ghRepo.default_branch || 'main',
+        mount_path: ghRepo.name,
+        large_file_policy: 'inline',
+      };
+      // Replace first empty row if present, else append if not already selected
+      if (prev.some((r) => r.git_url === ghRepo.clone_url)) {
+        return prev;
+      }
+      if (prev.length === 1 && !prev[0].git_url.trim()) {
+        return [nextEntry];
+      }
+      return [...prev, nextEntry];
+    });
+  };
 
   if (!open) return null;
 
@@ -191,6 +225,38 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ open, onClose,
                 Add Repo
               </button>
             </div>
+
+            {githubRepos.length > 0 && (
+              <div className="rounded-lg border border-cyan-500/25 bg-[#0a0d14] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-cyan-200">
+                    Pick from your connected GitHub repositories
+                  </span>
+                  <div className="relative w-48">
+                    <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={repoSearch}
+                      onChange={(e) => setRepoSearch(e.target.value)}
+                      placeholder="Filter repos..."
+                      className="w-full pl-7 pr-2 py-1 rounded bg-[#090b10] border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {filteredGitHubRepos.map((gh) => (
+                    <button
+                      key={gh.id}
+                      type="button"
+                      onClick={() => handlePickGitHubRepo(gh)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-700 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 text-[11px] font-mono text-slate-200 transition cursor-pointer"
+                    >
+                      {gh.private && <Lock className="w-2.5 h-2.5 text-amber-300" />}
+                      <span>{gh.full_name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
               {repos.map((r, idx) => (

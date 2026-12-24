@@ -172,7 +172,8 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-xs font-mono hover:bg-emerald-500/25 transition"
                           >
                             <GitPullRequest className="w-3.5 h-3.5" />
-                            {entry.alias} PR ({entry.policy})
+                            Open PR on GitHub ({entry.alias}
+                            {entry.pr_number ? ` #${entry.pr_number}` : ''})
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         ))

@@ -1,9 +1,21 @@
-import React, { useState } from 'react';
-import { FolderGit2, GitBranch, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import type { AddRepoInput, LargeFilePolicy, Project } from '../types/exorig';
+import React, { useMemo, useState } from 'react';
+import { FolderGit2, GitBranch, Lock, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import type {
+  AddRepoInput,
+  GitHubAccessibleRepo,
+  GitHubConnectionStatus,
+  LargeFilePolicy,
+  Project,
+} from '../types/exorig';
+import { GitHubConnectionCard } from './GitHubConnectionCard';
 
 interface ReposPanelProps {
   project: Project | null;
+  githubStatus: GitHubConnectionStatus;
+  githubRepos: GitHubAccessibleRepo[];
+  onDisconnectGitHub: (installationId: number) => Promise<void>;
+  onSaveGitHubPat: (token: string) => Promise<void>;
+  onDeleteGitHubPat: () => Promise<void>;
   onCreateProjectClick: () => void;
   onAddRepo: (projectId: string, input: AddRepoInput) => Promise<void>;
   onDeleteRepo: (projectId: string, repoId: string) => Promise<void>;
@@ -12,12 +24,18 @@ interface ReposPanelProps {
 
 export const ReposPanel: React.FC<ReposPanelProps> = ({
   project,
+  githubStatus,
+  githubRepos,
+  onDisconnectGitHub,
+  onSaveGitHubPat,
+  onDeleteGitHubPat,
   onCreateProjectClick,
   onAddRepo,
   onDeleteRepo,
   onSyncRepos,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
+  const [repoSearch, setRepoSearch] = useState('');
   const [alias, setAlias] = useState('');
   const [gitUrl, setGitUrl] = useState('');
   const [branch, setBranch] = useState('main');
@@ -27,23 +45,45 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const filteredGitHubRepos = useMemo(() => {
+    const q = repoSearch.trim().toLowerCase();
+    if (!q) return githubRepos;
+    return githubRepos.filter((r) => r.full_name.toLowerCase().includes(q));
+  }, [githubRepos, repoSearch]);
+
+  const handleSelectFromPicker = (gh: GitHubAccessibleRepo) => {
+    setAlias(gh.name);
+    setGitUrl(gh.clone_url);
+    setBranch(gh.default_branch || 'main');
+    setMountPath(gh.name);
+    setShowAddForm(true);
+  };
+
   if (!project) {
     return (
-      <section className="rounded-xl border border-dashed border-slate-800 bg-[#0e121b] p-10 text-center space-y-3">
-        <FolderGit2 className="w-8 h-8 text-slate-500 mx-auto" />
-        <h2 className="text-sm font-semibold text-white">No project selected</h2>
-        <p className="text-xs text-slate-400 max-w-md mx-auto">
-          Create a project first to attach one or more Git repositories into a unified cloud workspace tree.
-        </p>
-        <button
-          type="button"
-          onClick={onCreateProjectClick}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          New Project
-        </button>
-      </section>
+      <div className="space-y-5">
+        <GitHubConnectionCard
+          status={githubStatus}
+          onDisconnectInstallation={onDisconnectGitHub}
+          onSavePat={onSaveGitHubPat}
+          onDeletePat={onDeleteGitHubPat}
+        />
+        <section className="rounded-xl border border-dashed border-slate-800 bg-[#0e121b] p-10 text-center space-y-3">
+          <FolderGit2 className="w-8 h-8 text-slate-500 mx-auto" />
+          <h2 className="text-sm font-semibold text-white">No project selected</h2>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Create a project first to attach one or more Git repositories into a unified cloud workspace tree.
+          </p>
+          <button
+            type="button"
+            onClick={onCreateProjectClick}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            New Project
+          </button>
+        </section>
+      </div>
     );
   }
 
@@ -97,7 +137,15 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
   };
 
   return (
-    <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
+    <div className="space-y-5">
+      <GitHubConnectionCard
+        status={githubStatus}
+        onDisconnectInstallation={onDisconnectGitHub}
+        onSavePat={onSaveGitHubPat}
+        onDeletePat={onDeleteGitHubPat}
+      />
+
+      <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
       <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
         <div className="flex items-center gap-2.5">
           <div className="h-8 w-8 rounded-lg bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400">
@@ -144,6 +192,39 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         {error && (
           <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200">
             {error}
+          </div>
+        )}
+
+        {githubRepos.length > 0 && (
+          <div className="rounded-xl border border-cyan-500/25 bg-[#0a0d14] p-3.5 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-cyan-200">
+                One-Click Attach from Connected GitHub ({githubRepos.length} available)
+              </span>
+              <div className="relative w-56">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={repoSearch}
+                  onChange={(e) => setRepoSearch(e.target.value)}
+                  placeholder="Search repositories..."
+                  className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-[#090b10] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+              {filteredGitHubRepos.map((gh) => (
+                <button
+                  key={gh.id}
+                  type="button"
+                  onClick={() => handleSelectFromPicker(gh)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 font-mono text-[11px] text-slate-200 transition cursor-pointer"
+                >
+                  {gh.private && <Lock className="w-3 h-3 text-amber-300" />}
+                  <span>{gh.full_name}</span>
+                  <span className="text-slate-500">({gh.default_branch})</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
@@ -292,5 +373,6 @@ export const ReposPanel: React.FC<ReposPanelProps> = ({
         )}
       </div>
     </section>
+    </div>
   );
 };

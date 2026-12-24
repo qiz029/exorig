@@ -31,6 +31,7 @@ type ProjectRepoMount struct {
 	LargeFilePolicy LargeFilePolicy `json:"large_file_policy"`
 	LastSyncedAt    string          `json:"last_synced_at,omitempty"`
 	LastSyncedSHA   string          `json:"last_synced_sha,omitempty"`
+	AuthToken       string          `json:"auth_token,omitempty"` // Optional transient per-repo Git HTTPS auth token
 }
 
 // ImportProjectReposRequest imports 1..N external Git repositories into a unified project workspace branch.
@@ -40,6 +41,7 @@ type ImportProjectReposRequest struct {
 	Branch    string             `json:"branch,omitempty"`
 	Repos     []ProjectRepoMount `json:"repos"`
 	Author    string             `json:"author,omitempty"`
+	AuthToken string             `json:"auth_token,omitempty"` // Transient Git HTTPS auth token; never logged or persisted
 }
 
 // ImportedRepoStatus reports the sync result for a single mounted repository.
@@ -73,6 +75,7 @@ type ExportProjectCheckpointRequest struct {
 	ArtifactBaseURL         string             `json:"artifact_base_url,omitempty"`
 	AuthorName              string             `json:"author_name,omitempty"`
 	AuthorEmail             string             `json:"author_email,omitempty"`
+	AuthToken               string             `json:"auth_token,omitempty"` // Transient Git HTTPS auth token; never logged or persisted
 }
 
 // RepoExportOutcome captures the per-repo split export result (or clean skip when untouched).
@@ -231,13 +234,14 @@ func (b *Bridge) ImportProjectRepos(ctx context.Context, req ImportProjectReposR
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	for i, m := range mounts {
+		repoToken := resolveMountAuthToken(m.AuthToken, req.AuthToken)
 		cloneDir := filepath.Join(tmpDir, fmt.Sprintf("clone-%d", i))
-		if _, err := b.runGit(ctx, tmpDir, "clone", "--no-hardlinks", m.GitURL, cloneDir); err != nil {
-			return nil, fmt.Errorf("git clone repo %q (%s): %w", m.Alias, m.GitURL, err)
+		if _, err := b.runGitWithAuth(ctx, tmpDir, m.GitURL, repoToken, "clone", "--no-hardlinks", m.GitURL, cloneDir); err != nil {
+			return nil, fmt.Errorf("git clone repo %q (%s): %w", m.Alias, redactURLUserinfo(m.GitURL), err)
 		}
 		if m.DefaultBranch != "" {
 			if _, err := b.runGit(ctx, cloneDir, "checkout", m.DefaultBranch); err != nil {
-				if _, fetchErr := b.runGit(ctx, cloneDir, "fetch", "origin", m.DefaultBranch); fetchErr == nil {
+				if _, fetchErr := b.runGitWithAuth(ctx, cloneDir, m.GitURL, repoToken, "fetch", "origin", m.DefaultBranch); fetchErr == nil {
 					_, _ = b.runGit(ctx, cloneDir, "checkout", "FETCH_HEAD")
 				}
 			}
@@ -399,9 +403,10 @@ func (b *Bridge) ExportProjectCheckpoint(ctx context.Context, req ExportProjectC
 			continue
 		}
 
+		repoToken := resolveMountAuthToken(m.AuthToken, req.AuthToken)
 		workDir := filepath.Join(tmpDir, fmt.Sprintf("target-%d", i))
-		if _, err := b.runGit(ctx, tmpDir, "clone", "--no-hardlinks", m.GitURL, workDir); err != nil {
-			return nil, fmt.Errorf("git clone target repo %q (%s): %w", m.Alias, m.GitURL, err)
+		if _, err := b.runGitWithAuth(ctx, tmpDir, m.GitURL, repoToken, "clone", "--no-hardlinks", m.GitURL, workDir); err != nil {
+			return nil, fmt.Errorf("git clone target repo %q (%s): %w", m.Alias, redactURLUserinfo(m.GitURL), err)
 		}
 
 		baseBranch := m.DefaultBranch
@@ -508,8 +513,9 @@ func (b *Bridge) ExportProjectCheckpoint(ctx context.Context, req ExportProjectC
 		}
 
 		// SAFETY INVARIANT: Push ONLY to refs/heads/exorig/cp-<id>, NEVER --force, NEVER main/master.
+		repoToken := resolveMountAuthToken(p.mount.AuthToken, req.AuthToken)
 		refspec := fmt.Sprintf("refs/heads/%s:refs/heads/%s", pushBranch, pushBranch)
-		if _, err := b.runGit(ctx, p.workDir, "push", "origin", refspec); err != nil {
+		if _, err := b.runGitWithAuth(ctx, p.workDir, p.mount.GitURL, repoToken, "push", "origin", refspec); err != nil {
 			return nil, fmt.Errorf("repo %q git push %s: %w", p.mount.Alias, pushBranch, err)
 		}
 
@@ -541,6 +547,13 @@ func (b *Bridge) ExportProjectCheckpoint(ctx context.Context, req ExportProjectC
 		PushBranch:   pushBranch,
 		Exports:      outcomes,
 	}, nil
+}
+
+func resolveMountAuthToken(mountToken, requestToken string) string {
+	if trimmed := strings.TrimSpace(mountToken); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(requestToken)
 }
 
 func stagedChangedFiles(ctx context.Context, b *Bridge, workDir string, hasHead bool) ([]string, error) {

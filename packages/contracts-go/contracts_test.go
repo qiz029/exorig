@@ -676,3 +676,85 @@ func TestWave9HybridMachineProviderContracts(t *testing.T) {
 		t.Fatalf("expected error when actual_provider is auto")
 	}
 }
+
+func TestWave11GitHubAppIntegrationContracts(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 50, 0, 0, time.UTC)
+
+	inst := GitHubInstallationRecord{
+		InstallationID:      98765432,
+		TenantID:            "tenant-alpha",
+		AccountLogin:        "alpha-org",
+		AccountType:         GitHubAccountTypeOrganization,
+		RepositorySelection: GitHubRepositorySelectionSelected,
+		InstalledAt:         now,
+		UpdatedAt:           now,
+	}
+	if err := roundTrip(t, inst).Validate(); err != nil {
+		t.Fatalf("valid GitHubInstallationRecord failed: %v", err)
+	}
+
+	repo := GitHubAccessibleRepo{
+		ID:            123456789,
+		FullName:      "alpha-org/core-app",
+		Name:          "core-app",
+		Owner:         "alpha-org",
+		Private:       true,
+		DefaultBranch: "main",
+		CloneURL:      "https://github.com/alpha-org/core-app.git",
+		HTMLURL:       "https://github.com/alpha-org/core-app",
+	}
+	if err := roundTrip(t, repo).Validate(); err != nil {
+		t.Fatalf("valid GitHubAccessibleRepo failed: %v", err)
+	}
+
+	status := GitHubConnectionStatus{
+		AppConfigured: true,
+		AppSlug:       "exorig-cloud",
+		InstallURL:    "https://github.com/apps/exorig-cloud/installations/new",
+		Installations: []GitHubInstallationRecord{inst},
+		PATConfigured: true,
+		PATLast4:      "a1b2",
+	}
+	if err := roundTrip(t, status).Validate(); err != nil {
+		t.Fatalf("valid GitHubConnectionStatus failed: %v", err)
+	}
+
+	cb := GitHubCallbackRequest{
+		Code:           "oauth-temp-code",
+		InstallationID: 98765432,
+		SetupAction:    "install",
+	}
+	if err := roundTrip(t, cb).Validate(); err != nil {
+		t.Fatalf("valid GitHubCallbackRequest failed: %v", err)
+	}
+
+	prCreated := GitHubPullRequestResult{
+		RepoID:   "repo-app",
+		Alias:    "app",
+		Branch:   "exorig/cp-20261223-11",
+		PRNumber: 42,
+		PRURL:    "https://github.com/alpha-org/core-app/pull/42",
+		Title:    "Checkpoint cp-20261223-11 (app)",
+		Skipped:  false,
+	}
+	if err := roundTrip(t, prCreated).Validate(); err != nil {
+		t.Fatalf("valid GitHubPullRequestResult failed: %v", err)
+	}
+
+	prSkipped := GitHubPullRequestResult{
+		RepoID:  "repo-assets",
+		Alias:   "assets",
+		Branch:  "",
+		Skipped: true,
+		Reason:  "No changes in mounted subtree",
+	}
+	if err := roundTrip(t, prSkipped).Validate(); err != nil {
+		t.Fatalf("valid skipped GitHubPullRequestResult failed: %v", err)
+	}
+
+	badPR := prCreated
+	badPR.Branch = "main"
+	if err := badPR.Validate(); err == nil {
+		t.Fatalf("expected error when GitHubPullRequestResult targets main directly")
+	}
+}

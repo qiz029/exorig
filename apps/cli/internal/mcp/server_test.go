@@ -139,6 +139,38 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 				PRURL:           "https://github.com/org/repo/pull/9",
 				LargeFilePolicy: "manifest-pointer",
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/github/status":
+			_ = json.NewEncoder(w).Encode(api.GitHubConnectionStatus{
+				AppConfigured: true,
+				AppSlug:       "exorig-dev",
+				InstallURL:    "https://github.com/apps/exorig-dev/installations/new",
+				Installations: []api.GitHubInstallationRecord{
+					{
+						InstallationID:      5501,
+						TenantID:            "tenant-alpha",
+						AccountLogin:        "acme-labs",
+						AccountType:         "Organization",
+						RepositorySelection: "selected",
+					},
+				},
+				PATConfigured: false,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/github/repos":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id": "tenant-alpha",
+				"repos": []api.GitHubAccessibleRepo{
+					{
+						ID:            701,
+						FullName:      "acme-labs/private-app",
+						Name:          "private-app",
+						Owner:         "acme-labs",
+						Private:       true,
+						DefaultBranch: "main",
+						CloneURL:      "https://github.com/acme-labs/private-app.git",
+						HTMLURL:       "https://github.com/acme-labs/private-app",
+					},
+				},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -234,6 +266,8 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 		"exorig_list_credentials",
 		"exorig_sync_credential",
 		"exorig_list_projects",
+		"exorig_github_status",
+		"exorig_list_github_repos",
 		"exorig_create_project",
 		"exorig_add_project_repo",
 		"exorig_list_workers",
@@ -347,6 +381,22 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 	}, true)
 	if !strings.Contains(bootResp, "tenant-bootstrapped") {
 		t.Fatalf("unexpected bootstrap response: %s", bootResp)
+	}
+
+	ghStatusResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 26, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_github_status"},
+	}, true)
+	if !strings.Contains(ghStatusResp, "exorig-dev") || !strings.Contains(ghStatusResp, "acme-labs") {
+		t.Fatalf("unexpected exorig_github_status response: %s", ghStatusResp)
+	}
+
+	ghReposResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 27, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_list_github_repos"},
+	}, true)
+	if !strings.Contains(ghReposResp, "acme-labs/private-app") {
+		t.Fatalf("unexpected exorig_list_github_repos response: %s", ghReposResp)
 	}
 
 	_ = inW.Close()

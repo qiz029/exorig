@@ -272,6 +272,16 @@ func (s *Server) listTools() []toolDefinition {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
+			Name:        "exorig_github_status",
+			Description: "Check GitHub App connection status, installed accounts, install URL, and masked PAT fallback status for the current workspace.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "exorig_list_github_repos",
+			Description: "List private and public GitHub repositories authorized for the current workspace via GitHub App or PAT fallback.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
 			Name:        "exorig_create_project",
 			Description: "Create a new ExoRig project with a default machine preset and coding agent.",
 			InputSchema: map[string]any{
@@ -530,6 +540,16 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			return nil, err
 		}
 		return map[string]any{"projects": projects}, nil
+
+	case "exorig_github_status":
+		return client.GetGitHubStatus(ctx)
+
+	case "exorig_list_github_repos":
+		repos, err := client.ListGitHubRepos(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"repos": repos}, nil
 
 	case "exorig_create_project":
 		projName := strings.TrimSpace(strArg(args, "name", ""))

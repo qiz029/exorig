@@ -512,3 +512,49 @@ export const CreateCredentialRequestSchema = z
 export type CreateCredentialRequest = z.infer<
   typeof CreateCredentialRequestSchema
 >;
+
+export const GitHubAccountTypeSchema = z.enum(["User", "Organization"]);
+export type GitHubAccountType = z.infer<typeof GitHubAccountTypeSchema>;
+
+export const GitHubRepositorySelectionSchema = z.enum(["all", "selected"]);
+export type GitHubRepositorySelection = z.infer<
+  typeof GitHubRepositorySelectionSchema
+>;
+
+export const GitHubInstallationRecordSchema = z
+  .object({
+    installation_id: z.number().int().positive(),
+    tenant_id: TenantIdSchema,
+    account_login: z.string().min(1).max(128),
+    account_type: GitHubAccountTypeSchema,
+    repository_selection: GitHubRepositorySelectionSchema,
+    installed_at: IsoTimestampSchema,
+    updated_at: IsoTimestampSchema,
+  })
+  .strict();
+export type GitHubInstallationRecord = z.infer<
+  typeof GitHubInstallationRecordSchema
+>;
+
+export const GitHubConnectionStatusSchema = z
+  .object({
+    app_configured: z.boolean(),
+    app_slug: z.string().min(1).max(128).optional(),
+    install_url: z.string().url().optional(),
+    installations: z.array(GitHubInstallationRecordSchema),
+    pat_configured: z.boolean(),
+    pat_last4: z.string().min(1).max(8).optional(),
+  })
+  .strict();
+export type GitHubConnectionStatus = z.infer<
+  typeof GitHubConnectionStatusSchema
+>;
+
+export const GitHubCallbackRequestSchema = z
+  .object({
+    code: z.string().min(1),
+    installation_id: z.number().int().positive(),
+    setup_action: z.string().min(1).max(64).optional(),
+  })
+  .strict();
+export type GitHubCallbackRequest = z.infer<typeof GitHubCallbackRequestSchema>;

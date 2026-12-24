@@ -285,6 +285,54 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 			})
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tenant/credentials/"):
 			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/github/status":
+			_ = json.NewEncoder(w).Encode(api.GitHubConnectionStatus{
+				AppConfigured: true,
+				AppSlug:       "exorig-dev",
+				InstallURL:    "https://github.com/apps/exorig-dev/installations/new",
+				Installations: []api.GitHubInstallationRecord{
+					{
+						InstallationID:      88101,
+						TenantID:            "tenant-alpha",
+						AccountLogin:        "acme-labs",
+						AccountType:         "Organization",
+						RepositorySelection: "selected",
+						InstalledAt:         "2026-12-23T19:00:00Z",
+						UpdatedAt:           "2026-12-23T19:00:00Z",
+					},
+				},
+				PATConfigured: false,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/github/repos":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id": "tenant-alpha",
+				"repos": []api.GitHubAccessibleRepo{
+					{
+						ID:            901,
+						FullName:      "acme-labs/private-core",
+						Name:          "private-core",
+						Owner:         "acme-labs",
+						Private:       true,
+						DefaultBranch: "main",
+						CloneURL:      "https://github.com/acme-labs/private-core.git",
+						HTMLURL:       "https://github.com/acme-labs/private-core",
+					},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/tenant/github/pat":
+			var req api.SetGitHubPATRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			last4 := "0000"
+			if len(req.Token) >= 4 {
+				last4 = req.Token[len(req.Token)-4:]
+			}
+			_ = json.NewEncoder(w).Encode(api.SetGitHubPATResponse{
+				PATConfigured: true,
+				PATLast4:      last4,
+				UpdatedAt:     "2026-12-23T20:30:00Z",
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/tenant/github/pat":
+			_ = json.NewEncoder(w).Encode(map[string]any{"pat_configured": false})
 		default:
 			http.NotFound(w, r)
 		}
@@ -677,5 +725,104 @@ func TestCLICredentialsMultiAccountAndSync(t *testing.T) {
 	out, _, err = runCreds(mcpIn, nil, "mcp")
 	if err != nil || !strings.Contains(out, `"protocolVersion":"2024-11-05"`) {
 		t.Fatalf("exorig mcp command failed: err=%v out=%q", err, out)
+	}
+}
+
+func TestCLIGitCommandsNoPlaintextLeak(t *testing.T) {
+	srv, sessPath := setupMockControlPlane(t)
+	var openedURL string
+	ghSecret := "github_pat_11ABCDEF_super_secret_gh_7788"
+	envSecret := "github_pat_11XYZ_super_secret_env_4321"
+	stdinSecret := "github_pat_11STDIN_super_secret_9900"
+
+	runGitCmd := func(in string, env map[string]string, args ...string) (string, string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			In:          strings.NewReader(in),
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessPath,
+			HTTPClient:  srv.Client(),
+			OpenBrowser: func(u string) error {
+				openedURL = u
+				return nil
+			},
+			RunCommand: func(_ context.Context, name string, cmdArgs ...string) ([]byte, error) {
+				if name == "gh" && len(cmdArgs) == 2 && cmdArgs[0] == "auth" && cmdArgs[1] == "token" {
+					return []byte(ghSecret + "\n"), nil
+				}
+				return nil, os.ErrNotExist
+			},
+			Getenv: func(k string) string {
+				if env != nil {
+					return env[k]
+				}
+				return ""
+			},
+		})
+		return out.String(), errOut.String(), err
+	}
+
+	// git status
+	out, _, err := runGitCmd("", nil, "git", "status")
+	if err != nil || !strings.Contains(out, "@acme-labs") || !strings.Contains(out, "exorig-dev") {
+		t.Fatalf("git status failed: err=%v out=%q", err, out)
+	}
+
+	// git connect
+	out, _, err = runGitCmd("", nil, "git", "connect")
+	if err != nil || !strings.Contains(out, "https://github.com/apps/exorig-dev/installations/new") {
+		t.Fatalf("git connect failed: err=%v out=%q", err, out)
+	}
+	if openedURL != "https://github.com/apps/exorig-dev/installations/new" {
+		t.Fatalf("expected OpenBrowser to receive install_url, got %q", openedURL)
+	}
+
+	// git repos
+	out, _, err = runGitCmd("", nil, "git", "repos")
+	if err != nil || !strings.Contains(out, "acme-labs/private-core") || !strings.Contains(out, "private") {
+		t.Fatalf("git repos failed: err=%v out=%q", err, out)
+	}
+
+	// git repos --json
+	out, _, err = runGitCmd("", nil, "--json", "git", "repos")
+	if err != nil || !strings.Contains(out, `"full_name": "acme-labs/private-core"`) {
+		t.Fatalf("git repos --json failed: err=%v out=%q", err, out)
+	}
+
+	// git sync --from-gh — MUST NOT leak plaintext
+	out, errOut, err := runGitCmd("", nil, "git", "sync", "--from-gh")
+	if err != nil {
+		t.Fatalf("git sync --from-gh failed: %v", err)
+	}
+	if strings.Contains(out, ghSecret) || strings.Contains(errOut, ghSecret) {
+		t.Fatalf("SECURITY VIOLATION: plaintext gh token leaked: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(out, "••••7788") {
+		t.Fatalf("expected masked last4 ••••7788, got %q", out)
+	}
+
+	// git sync --from-env — MUST NOT leak plaintext
+	out, errOut, err = runGitCmd("", map[string]string{"GITHUB_TOKEN": envSecret}, "git", "sync", "--from-env", "GITHUB_TOKEN")
+	if err != nil {
+		t.Fatalf("git sync --from-env failed: %v", err)
+	}
+	if strings.Contains(out, envSecret) || strings.Contains(errOut, envSecret) {
+		t.Fatalf("SECURITY VIOLATION: plaintext env GitHub PAT leaked: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(out, "••••4321") {
+		t.Fatalf("expected masked last4 ••••4321, got %q", out)
+	}
+
+	// git sync via hidden stdin — MUST NOT leak plaintext
+	out, errOut, err = runGitCmd(stdinSecret+"\n", nil, "git", "sync")
+	if err != nil {
+		t.Fatalf("git sync via stdin failed: %v", err)
+	}
+	if strings.Contains(out, stdinSecret) || strings.Contains(errOut, stdinSecret) {
+		t.Fatalf("SECURITY VIOLATION: plaintext stdin GitHub PAT leaked: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(out, "••••9900") {
+		t.Fatalf("expected masked last4 ••••9900, got %q", out)
 	}
 }

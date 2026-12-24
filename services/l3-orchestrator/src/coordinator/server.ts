@@ -2,6 +2,11 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { AcpPermissionOutcome } from '../acp/index.js';
+import {
+  GitHubError,
+  type GitHubCallbackRequest,
+  type GitHubService,
+} from '../github/index.js';
 import { BudgetExceededError, estimateModalHourlyUsd } from '../machines/index.js';
 import {
   ProjectError,
@@ -48,6 +53,7 @@ export interface ControlPlaneServerConfig {
   jwtVerifier: JwtVerifier;
   tenantService?: TenantService;
   projectService?: ProjectService;
+  githubService?: GitHubService;
   l2GatewayUrl?: string;
   corsAllowedOrigins?: string[];
 }
@@ -108,6 +114,7 @@ export class ControlPlaneServer {
   private readonly jwtVerifier: JwtVerifier;
   private readonly tenantService?: TenantService;
   private readonly projectService?: ProjectService;
+  private readonly githubService?: GitHubService;
   private readonly l2GatewayUrl?: string;
   private readonly corsAllowedOrigins: ReadonlySet<string>;
   private readonly httpServer: http.Server;
@@ -119,6 +126,7 @@ export class ControlPlaneServer {
     this.jwtVerifier = config.jwtVerifier;
     this.tenantService = config.tenantService;
     this.projectService = config.projectService;
+    this.githubService = config.githubService;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.corsAllowedOrigins = new Set(
       config.corsAllowedOrigins ?? [
@@ -349,6 +357,60 @@ export class ControlPlaneServer {
         return;
       }
 
+      // --- GitHub App & PAT Fallback routes (strictly tenant-scoped) ---
+      if (method === 'GET' && path === '/api/v1/tenant/github/status') {
+        const gh = this.requireGitHubService();
+        const status = await gh.getStatus(tenantId);
+        sendJson(res, 200, status, cors);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/v1/tenant/github/callback') {
+        const gh = this.requireGitHubService();
+        const body = await readJsonBody<GitHubCallbackRequest>(req);
+        const result = await gh.handleCallback(tenantId, body);
+        sendJson(res, 200, result, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/tenant/github/repos') {
+        const gh = this.requireGitHubService();
+        const repos = await gh.listRepos(tenantId);
+        sendJson(res, 200, { tenant_id: tenantId, repos }, cors);
+        return;
+      }
+
+      const ghInstMatch = path.match(
+        /^\/api\/v1\/tenant\/github\/installations\/([^/]+)$/,
+      );
+      if (method === 'DELETE' && ghInstMatch) {
+        const gh = this.requireGitHubService();
+        const installationId = Number(decodeURIComponent(ghInstMatch[1]));
+        await gh.removeInstallation(tenantId, installationId);
+        sendJson(
+          res,
+          200,
+          { deleted: true, installation_id: installationId },
+          cors,
+        );
+        return;
+      }
+
+      if (path === '/api/v1/tenant/github/pat') {
+        const gh = this.requireGitHubService();
+        if (method === 'PUT') {
+          const body = await readJsonBody<{ token?: string; pat?: string }>(req);
+          const meta = await gh.setPat(tenantId, body.token ?? body.pat ?? '');
+          sendJson(res, 200, { pat_configured: meta.configured, pat_last4: meta.last4, updated_at: meta.updated_at }, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          await gh.deletePat(tenantId);
+          sendJson(res, 200, { pat_configured: false }, cors);
+          return;
+        }
+      }
+
       if (method === 'GET' && path === '/api/v1/tenant/credentials') {
         const svc = this.requireTenantService();
         const provider = url.searchParams.get('provider') ?? undefined;
@@ -515,8 +577,42 @@ export class ControlPlaneServer {
             typeof req.headers.authorization === 'string'
               ? req.headers.authorization
               : undefined;
-          const syncRes = await svc.syncRepos(tenantId, projectId, authHeader);
+          let gitToken: string | undefined;
+          if (this.githubService) {
+            try {
+              gitToken =
+                await this.githubService.resolveTransientGitToken(tenantId);
+            } catch {
+              gitToken = undefined;
+            }
+          }
+          const syncRes = await svc.syncRepos(
+            tenantId,
+            projectId,
+            authHeader,
+            gitToken,
+          );
           sendJson(res, 200, syncRes, cors);
+          return;
+        }
+        const cpExportMatch = subPath.match(
+          /^\/checkpoints\/([^/]+)\/export$/,
+        );
+        if (method === 'POST' && cpExportMatch) {
+          const gh = this.requireGitHubService();
+          const checkpointId = decodeURIComponent(cpExportMatch[1]);
+          const project = await svc.getProject(tenantId, projectId);
+          const authHeader =
+            typeof req.headers.authorization === 'string'
+              ? req.headers.authorization
+              : undefined;
+          const exported = await gh.exportProjectCheckpoint(
+            tenantId,
+            project,
+            checkpointId,
+            authHeader,
+          );
+          sendJson(res, 200, exported, cors);
           return;
         }
         const repoMatch = subPath.match(/^\/repos\/([^/]+)$/);
@@ -714,7 +810,11 @@ export class ControlPlaneServer {
         sendJson(res, err.statusCode, { error: err.message }, cors);
         return;
       }
-      if (err instanceof InviteError || err instanceof ProjectError) {
+      if (
+        err instanceof InviteError ||
+        err instanceof ProjectError ||
+        err instanceof GitHubError
+      ) {
         sendJson(res, err.statusCode, { error: err.message }, cors);
         return;
       }
@@ -850,5 +950,15 @@ export class ControlPlaneServer {
       );
     }
     return this.projectService;
+  }
+
+  private requireGitHubService(): GitHubService {
+    if (!this.githubService) {
+      throw new GitHubError(
+        'GitHub integration service is not configured on this server',
+        503,
+      );
+    }
+    return this.githubService;
   }
 }

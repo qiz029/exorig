@@ -24,6 +24,7 @@ import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
+import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -42,6 +43,8 @@ import type {
   CredentialProvider,
   DisplayStreamTicket,
   FileLock,
+  GitHubAccessibleRepo,
+  GitHubConnectionStatus,
   LargeFilePolicy,
   Project,
   ProjectRepoMount,
@@ -95,6 +98,8 @@ const ConsoleShell: React.FC = () => {
   const [invites, setInvites] = useState<TenantInvite[]>(initialData.invites);
   const [byokProviders, setByokProviders] = useState<ByokProviderStatus[]>(initialData.byokProviders);
   const [credentials, setCredentials] = useState<CredentialProfileMetadata[]>(initialData.credentials);
+  const [githubStatus, setGitHubStatus] = useState<GitHubConnectionStatus>(initialData.githubStatus);
+  const [githubRepos, setGitHubRepos] = useState<GitHubAccessibleRepo[]>(initialData.githubRepos);
   const [workers, setWorkers] = useState<WorkerRecord[]>(initialData.workers);
   const [events, setEvents] = useState<ActivityEvent[]>(initialData.events);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(initialData.approvals);
@@ -112,6 +117,8 @@ const ConsoleShell: React.FC = () => {
     setInvites(initialData.invites);
     setByokProviders(initialData.byokProviders);
     setCredentials(initialData.credentials);
+    setGitHubStatus(initialData.githubStatus);
+    setGitHubRepos(initialData.githubRepos);
     setWorkers(initialData.workers);
     setEvents(initialData.events);
     setApprovals(initialData.approvals);
@@ -137,12 +144,14 @@ const ConsoleShell: React.FC = () => {
       apiClient.getBudgetUsage(),
       apiClient.listByok(),
       apiClient.listCredentials(),
+      apiClient.getGitHubStatus(),
+      apiClient.listGitHubRepos(),
       apiClient.listProjects(),
       apiClient.listWorkers(),
       apiClient.listApprovals(),
       apiClient.listCheckpoints(),
       apiClient.listFileLocks(),
-    ]).then(([tRes, bRes, byokRes, credRes, pRes, wRes, aRes, cRes, lRes]) => {
+    ]).then(([tRes, bRes, byokRes, credRes, ghStRes, ghRepoRes, pRes, wRes, aRes, cRes, lRes]) => {
       if (cancelled) return;
       if (bRes.status === 'fulfilled') setBudget(bRes.value);
       if (tRes.status === 'fulfilled') {
@@ -158,6 +167,8 @@ const ConsoleShell: React.FC = () => {
       }
       if (byokRes.status === 'fulfilled') setByokProviders(byokRes.value);
       if (credRes.status === 'fulfilled') setCredentials(credRes.value);
+      if (ghStRes.status === 'fulfilled') setGitHubStatus(ghStRes.value);
+      if (ghRepoRes.status === 'fulfilled') setGitHubRepos(ghRepoRes.value);
       if (pRes.status === 'fulfilled') {
         setProjects(pRes.value);
         setActiveProjectId((curr) =>
@@ -194,6 +205,25 @@ const ConsoleShell: React.FC = () => {
 
   if (routePath.startsWith('/cli-auth')) {
     return <CliAuthPage onReturnToConsole={() => navigate('/')} />;
+  }
+
+  if (routePath.startsWith('/github/callback')) {
+    return (
+      <GitHubCallbackPage
+        onReturnToConsole={(openRepos) => {
+          navigate('/');
+          if (openRepos) setActiveTab('repos');
+          if (apiClient) {
+            void Promise.allSettled([apiClient.getGitHubStatus(), apiClient.listGitHubRepos()]).then(
+              ([st, rp]) => {
+                if (st.status === 'fulfilled') setGitHubStatus(st.value);
+                if (rp.status === 'fulfilled') setGitHubRepos(rp.value);
+              },
+            );
+          }
+        }}
+      />
+    );
   }
 
   if (loading) {
@@ -450,6 +480,50 @@ const ConsoleShell: React.FC = () => {
       await apiClient.deleteCredential(credentialId);
     }
     setCredentials((prev) => prev.filter((c) => c.credential_id !== credentialId));
+  };
+
+  const handleDisconnectGitHub = async (installationId: number) => {
+    if (apiClient) {
+      await apiClient.disconnectGitHubInstallation(installationId);
+      const [st, rp] = await Promise.allSettled([apiClient.getGitHubStatus(), apiClient.listGitHubRepos()]);
+      if (st.status === 'fulfilled') setGitHubStatus(st.value);
+      if (rp.status === 'fulfilled') setGitHubRepos(rp.value);
+      return;
+    }
+    setGitHubStatus((prev) => ({
+      ...prev,
+      installations: prev.installations.filter((i) => i.installation_id !== installationId),
+    }));
+  };
+
+  const handleSaveGitHubPat = async (token: string) => {
+    if (apiClient) {
+      const res = await apiClient.setGitHubPat(token);
+      setGitHubStatus((prev) => ({
+        ...prev,
+        pat_configured: res.pat_configured,
+        pat_last4: res.pat_last4,
+      }));
+      const rp = await apiClient.listGitHubRepos().catch(() => []);
+      if (rp.length > 0) setGitHubRepos(rp);
+      return;
+    }
+    setGitHubStatus((prev) => ({
+      ...prev,
+      pat_configured: true,
+      pat_last4: token.slice(-4),
+    }));
+  };
+
+  const handleDeleteGitHubPat = async () => {
+    if (apiClient) {
+      await apiClient.deleteGitHubPat();
+    }
+    setGitHubStatus((prev) => ({
+      ...prev,
+      pat_configured: false,
+      pat_last4: undefined,
+    }));
   };
 
   const handleSendPrompt = (workerId: string, agent: AgentType, prompt: string) => {
@@ -1184,6 +1258,11 @@ const ConsoleShell: React.FC = () => {
           {activeTab === 'repos' && (
             <ReposPanel
               project={activeProject}
+              githubStatus={githubStatus}
+              githubRepos={githubRepos}
+              onDisconnectGitHub={handleDisconnectGitHub}
+              onSaveGitHubPat={handleSaveGitHubPat}
+              onDeleteGitHubPat={handleDeleteGitHubPat}
               onCreateProjectClick={() => setNewProjectOpen(true)}
               onAddRepo={handleAddRepo}
               onDeleteRepo={handleDeleteRepo}
@@ -1204,12 +1283,16 @@ const ConsoleShell: React.FC = () => {
                 isAdmin={isAdmin}
                 invites={invites}
                 credentials={credentials}
+                githubStatus={githubStatus}
                 cliLoginSnippet={cliLoginSnippet}
                 onUpdateTenant={handleUpdateTenant}
                 onCreateInvite={handleCreateInvite}
                 onCreateCredential={handleCreateCredential}
                 onSetDefaultCredential={handleSetDefaultCredential}
                 onDeleteCredential={handleDeleteCredential}
+                onDisconnectGitHub={handleDisconnectGitHub}
+                onSaveGitHubPat={handleSaveGitHubPat}
+                onDeleteGitHubPat={handleDeleteGitHubPat}
               />
             </div>
           )}
@@ -1218,6 +1301,7 @@ const ConsoleShell: React.FC = () => {
 
       <NewProjectModal
         open={newProjectOpen}
+        githubRepos={githubRepos}
         onClose={() => setNewProjectOpen(false)}
         onCreate={handleCreateProject}
       />

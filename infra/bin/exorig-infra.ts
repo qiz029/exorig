@@ -68,6 +68,9 @@ if (
 const machineProvider: HubMachineProvider = rawMachineProvider;
 const modalSecretId =
   (app.node.tryGetContext('modalSecretId') as string | undefined) ?? 'exorig/platform/modal';
+const githubAppSecretId =
+  (app.node.tryGetContext('githubAppSecretId') as string | undefined) ??
+  'exorig/platform/github-app';
 const awsGpuQuotaVcpus = Number(
   (app.node.tryGetContext('awsGpuQuotaVcpus') as string | undefined) ?? '0',
 );
@@ -169,6 +172,7 @@ const hubRuntimeStack = new ExorigHubRuntimeStack(app, 'ExorigHubRuntimeStack', 
   tenantMode,
   machineProvider,
   modalSecretId,
+  githubAppSecretId,
   awsGpuQuotaVcpus,
   modalMaxGpus,
 });

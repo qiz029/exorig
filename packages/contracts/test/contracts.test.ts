@@ -29,6 +29,11 @@ import {
   ExecResultSchema,
   GitBridgeExportRequestSchema,
   GitBridgeImportRequestSchema,
+  GitHubAccessibleRepoSchema,
+  GitHubCallbackRequestSchema,
+  GitHubConnectionStatusSchema,
+  GitHubInstallationRecordSchema,
+  GitHubPullRequestResultSchema,
   HandoffDocumentSchema,
   JsonRpcResponseSchema,
   LeaseConflictSchema,
@@ -767,6 +772,102 @@ describe("Wave 9 Hybrid Machine Provider (AWS EC2 + Modal) contracts", () => {
       WorkerRecordSchema.parse({
         ...workerRec,
         actual_provider: "auto",
+      });
+    });
+  });
+});
+
+describe("Wave 11 GitHub App Multi-Tenant Integration contracts", () => {
+  it("validates GitHubInstallationRecord, GitHubAccessibleRepo, GitHubConnectionStatus, GitHubCallbackRequest, and GitHubPullRequestResult", () => {
+    const inst = GitHubInstallationRecordSchema.parse({
+      installation_id: 98765432,
+      tenant_id: "tenant-alpha",
+      account_login: "alpha-org",
+      account_type: "Organization",
+      repository_selection: "selected",
+      installed_at: "2026-12-23T20:50:00Z",
+      updated_at: "2026-12-23T20:51:00Z",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/GitHubInstallationRecord",
+      inst
+    );
+
+    const repo = GitHubAccessibleRepoSchema.parse({
+      id: 123456789,
+      full_name: "alpha-org/core-app",
+      name: "core-app",
+      owner: "alpha-org",
+      private: true,
+      default_branch: "main",
+      clone_url: "https://github.com/alpha-org/core-app.git",
+      html_url: "https://github.com/alpha-org/core-app",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/GitHubAccessibleRepo",
+      repo
+    );
+
+    const status = GitHubConnectionStatusSchema.parse({
+      app_configured: true,
+      app_slug: "exorig-cloud",
+      install_url: "https://github.com/apps/exorig-cloud/installations/new",
+      installations: [inst],
+      pat_configured: true,
+      pat_last4: "a1b2",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/GitHubConnectionStatus",
+      status
+    );
+
+    assert.throws(() => {
+      GitHubConnectionStatusSchema.parse({
+        ...status,
+        private_key_pem: "must-never-leak",
+      });
+    });
+
+    const callback = GitHubCallbackRequestSchema.parse({
+      code: "oauth-temp-code",
+      installation_id: 98765432,
+      setup_action: "install",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/GitHubCallbackRequest",
+      callback
+    );
+
+    const prCreated = GitHubPullRequestResultSchema.parse({
+      repo_id: "repo-app",
+      alias: "app",
+      branch: "exorig/cp-20261223-11",
+      pr_number: 42,
+      pr_url: "https://github.com/alpha-org/core-app/pull/42",
+      title: "Checkpoint cp-20261223-11 (app)",
+      skipped: false,
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/GitHubPullRequestResult",
+      prCreated
+    );
+
+    const prSkipped = GitHubPullRequestResultSchema.parse({
+      repo_id: "repo-assets",
+      alias: "assets",
+      branch: "",
+      skipped: true,
+      reason: "No changes in mounted subtree",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l2-vcs.schema.json#/$defs/GitHubPullRequestResult",
+      prSkipped
+    );
+
+    assert.throws(() => {
+      GitHubPullRequestResultSchema.parse({
+        ...prCreated,
+        branch: "main",
       });
     });
   });

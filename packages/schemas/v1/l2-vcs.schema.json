@@ -608,6 +608,94 @@
           "$ref": "common.schema.json#/$defs/IsoTimestamp"
         }
       }
+    },
+    "GitHubAccessibleRepo": {
+      "type": "object",
+      "required": [
+        "id",
+        "full_name",
+        "name",
+        "owner",
+        "private",
+        "default_branch",
+        "clone_url",
+        "html_url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "full_name": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "default_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clone_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "html_url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "GitHubPullRequestResult": {
+      "type": "object",
+      "required": ["repo_id", "alias", "branch", "skipped"],
+      "additionalProperties": false,
+      "properties": {
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "alias": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^(|exorig/cp-[A-Za-z0-9._-]+)$",
+          "description": "Dedicated non-force export branch (empty only when skipped=true)."
+        },
+        "pr_number": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pr_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "skipped": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
     }
   }
 }

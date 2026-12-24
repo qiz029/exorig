@@ -762,6 +762,107 @@
           "type": "boolean"
         }
       }
+    },
+    "GitHubAccountType": {
+      "type": "string",
+      "enum": ["User", "Organization"]
+    },
+    "GitHubRepositorySelection": {
+      "type": "string",
+      "enum": ["all", "selected"]
+    },
+    "GitHubInstallationRecord": {
+      "type": "object",
+      "required": [
+        "installation_id",
+        "tenant_id",
+        "account_login",
+        "account_type",
+        "repository_selection",
+        "installed_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "installation_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tenant_id": {
+          "$ref": "common.schema.json#/$defs/TenantId"
+        },
+        "account_login": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "account_type": {
+          "$ref": "#/$defs/GitHubAccountType"
+        },
+        "repository_selection": {
+          "$ref": "#/$defs/GitHubRepositorySelection"
+        },
+        "installed_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "GitHubConnectionStatus": {
+      "type": "object",
+      "required": ["app_configured", "installations", "pat_configured"],
+      "additionalProperties": false,
+      "description": "Non-secret GitHub App and PAT connection status for a tenant.",
+      "properties": {
+        "app_configured": {
+          "type": "boolean"
+        },
+        "app_slug": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "install_url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "installations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitHubInstallationRecord"
+          }
+        },
+        "pat_configured": {
+          "type": "boolean"
+        },
+        "pat_last4": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        }
+      }
+    },
+    "GitHubCallbackRequest": {
+      "type": "object",
+      "required": ["code", "installation_id"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installation_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "setup_action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
     }
   }
 }

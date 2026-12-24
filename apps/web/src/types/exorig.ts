@@ -188,9 +188,47 @@ export interface CheckpointExportEntry {
   skipped: boolean;
   reason?: string;
   branch?: string;
+  pr_number?: number;
   pr_url?: string;
+  title?: string;
   policy: LargeFilePolicy;
   changed_files?: number;
+}
+
+export interface GitHubInstallationRecord {
+  installation_id: number;
+  tenant_id: string;
+  account_login: string;
+  account_type: 'User' | 'Organization';
+  repository_selection: 'all' | 'selected';
+  installed_at: string;
+  updated_at: string;
+}
+
+export interface GitHubAccessibleRepo {
+  id: number;
+  full_name: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  default_branch: string;
+  clone_url: string;
+  html_url: string;
+}
+
+export interface GitHubConnectionStatus {
+  app_configured: boolean;
+  app_slug?: string;
+  install_url?: string;
+  installations: GitHubInstallationRecord[];
+  pat_configured: boolean;
+  pat_last4?: string;
+}
+
+export interface GitHubCallbackResult {
+  installation: GitHubInstallationRecord;
+  repos?: GitHubAccessibleRepo[];
+  repo_count?: number;
 }
 
 export interface SemanticCheckpoint {

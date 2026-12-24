@@ -382,6 +382,9 @@ func (s *Server) handleBridgeImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.TenantID = tenantID
+	if req.AuthToken == "" {
+		req.AuthToken = strings.TrimSpace(r.Header.Get("X-Git-Auth-Token"))
+	}
 	res, err := s.cfg.Bridge.Import(r.Context(), req)
 	if err != nil {
 		writeDomainError(w, err)
@@ -402,6 +405,9 @@ func (s *Server) handleBridgeExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.TenantID = tenantID
+	if req.AuthToken == "" {
+		req.AuthToken = strings.TrimSpace(r.Header.Get("X-Git-Auth-Token"))
+	}
 	res, err := s.cfg.Bridge.ExportCheckpoint(r.Context(), req)
 	if err != nil {
 		writeDomainError(w, err)
@@ -425,6 +431,9 @@ func (s *Server) handleProjectBridgeImport(w http.ResponseWriter, r *http.Reques
 	if projectID := r.PathValue("project_id"); projectID != "" {
 		req.ProjectID = projectID
 	}
+	if req.AuthToken == "" {
+		req.AuthToken = strings.TrimSpace(r.Header.Get("X-Git-Auth-Token"))
+	}
 	res, err := s.cfg.Bridge.ImportProjectRepos(r.Context(), req)
 	if err != nil {
 		writeDomainError(w, err)
@@ -447,6 +456,9 @@ func (s *Server) handleProjectBridgeExport(w http.ResponseWriter, r *http.Reques
 	req.TenantID = tenantID
 	if projectID := r.PathValue("project_id"); projectID != "" {
 		req.ProjectID = projectID
+	}
+	if req.AuthToken == "" {
+		req.AuthToken = strings.TrimSpace(r.Header.Get("X-Git-Auth-Token"))
 	}
 	res, err := s.cfg.Bridge.ExportProjectCheckpoint(r.Context(), req)
 	if err != nil {

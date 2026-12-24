@@ -107,6 +107,11 @@ export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
    * @default 10
    */
   readonly modalMaxGpus?: number;
+  /**
+   * Secrets Manager secret ID holding platform GitHub App credentials (Hub-only read access).
+   * @default 'exorig/platform/github-app'
+   */
+  readonly githubAppSecretId?: string;
 }
 
 /**
@@ -248,6 +253,14 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
           ],
         }),
         new iam.PolicyStatement({
+          sid: 'AllowReadPlatformGitHubAppSecretOnly',
+          effect: iam.Effect.ALLOW,
+          actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+          resources: [
+            `arn:${this.partition}:secretsmanager:${this.region}:${this.account}:secret:exorig/platform/github-app*`,
+          ],
+        }),
+        new iam.PolicyStatement({
           sid: 'AllowCognitoTenantAttributeAdminOnPoolOnly',
           effect: iam.Effect.ALLOW,
           actions: [
@@ -382,6 +395,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     const tenantMode: HubTenantMode = props.tenantMode ?? 'invite';
     const machineProvider: HubMachineProvider = props.machineProvider ?? 'hybrid';
     const modalSecretId = props.modalSecretId ?? 'exorig/platform/modal';
+    const githubAppSecretId = props.githubAppSecretId ?? 'exorig/platform/github-app';
     const awsGpuQuotaVcpus = props.awsGpuQuotaVcpus ?? 0;
     const modalMaxGpus = props.modalMaxGpus ?? 10;
     const effectiveIssuer = (props.oidcIssuerUrlOverride ?? props.oidcIssuerUrl).replace(/\/+$/, '');
@@ -441,6 +455,8 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       `EXORIG_CORS_ORIGINS=${props.domainName ? `https://app.${props.domainName},http://localhost:5173` : 'http://localhost:5173'}`,
       `EXORIG_MACHINE_PROVIDER=${machineProvider}`,
       `EXORIG_MODAL_SECRET_ID=${modalSecretId}`,
+      `EXORIG_GITHUB_APP_SECRET_ID=${githubAppSecretId}`,
+      'EXORIG_L2_GATEWAY_URL=http://l2-vcs-gateway:8081',
       `EXORIG_AWS_GPU_QUOTA_VCPUS=${awsGpuQuotaVcpus}`,
       `EXORIG_MODAL_MAX_GPUS=${modalMaxGpus}`,
       'EOF',

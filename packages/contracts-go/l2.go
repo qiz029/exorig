@@ -454,3 +454,63 @@ func (r MultiRepoExportResult) Validate() error {
 	}
 	return validateTimestamp("completed_at", r.CompletedAt)
 }
+
+type GitHubAccessibleRepo struct {
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	Name          string `json:"name"`
+	Owner         string `json:"owner"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+	CloneURL      string `json:"clone_url"`
+	HTMLURL       string `json:"html_url"`
+}
+
+func (r GitHubAccessibleRepo) Validate() error {
+	if r.ID < 1 {
+		return fmt.Errorf("id must be >= 1")
+	}
+	for field, val := range map[string]string{
+		"full_name":      r.FullName,
+		"name":           r.Name,
+		"owner":          r.Owner,
+		"default_branch": r.DefaultBranch,
+		"clone_url":      r.CloneURL,
+		"html_url":       r.HTMLURL,
+	} {
+		if err := validateNonEmpty(field, val); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type GitHubPullRequestResult struct {
+	RepoID   string `json:"repo_id"`
+	Alias    string `json:"alias"`
+	Branch   string `json:"branch"`
+	PRNumber int    `json:"pr_number,omitempty"`
+	PRURL    string `json:"pr_url,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Skipped  bool   `json:"skipped"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+func (r GitHubPullRequestResult) Validate() error {
+	if err := validateIdentifier("repo_id", r.RepoID); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("alias", r.Alias); err != nil {
+		return err
+	}
+	if !r.Skipped && r.Branch == "" {
+		return fmt.Errorf("branch is required when skipped is false")
+	}
+	if r.Branch != "" && !exportBranchRegexp.MatchString(r.Branch) {
+		return fmt.Errorf("invalid branch %q: must use dedicated exorig/cp-* prefix", r.Branch)
+	}
+	if r.PRNumber < 0 {
+		return fmt.Errorf("pr_number must be >= 0")
+	}
+	return nil
+}

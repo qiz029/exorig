@@ -278,6 +278,46 @@ type AddProjectRepoRequest struct {
 	LargeFilePolicy string `json:"large_file_policy"`
 }
 
+type GitHubInstallationRecord struct {
+	InstallationID      int64  `json:"installation_id"`
+	TenantID            string `json:"tenant_id"`
+	AccountLogin        string `json:"account_login"`
+	AccountType         string `json:"account_type"`
+	RepositorySelection string `json:"repository_selection"`
+	InstalledAt         string `json:"installed_at"`
+	UpdatedAt           string `json:"updated_at"`
+}
+
+type GitHubAccessibleRepo struct {
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	Name          string `json:"name"`
+	Owner         string `json:"owner"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+	CloneURL      string `json:"clone_url"`
+	HTMLURL       string `json:"html_url"`
+}
+
+type GitHubConnectionStatus struct {
+	AppConfigured bool                       `json:"app_configured"`
+	AppSlug       string                     `json:"app_slug,omitempty"`
+	InstallURL    string                     `json:"install_url,omitempty"`
+	Installations []GitHubInstallationRecord `json:"installations"`
+	PATConfigured bool                       `json:"pat_configured"`
+	PATLast4      string                     `json:"pat_last4,omitempty"`
+}
+
+type SetGitHubPATRequest struct {
+	Token string `json:"token"`
+}
+
+type SetGitHubPATResponse struct {
+	PATConfigured bool   `json:"pat_configured"`
+	PATLast4      string `json:"pat_last4,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, out any) error {
 	if c.BaseURL == "" {
 		return fmt.Errorf("API base URL is empty; pass --api-url or set EXORIG_API_URL")
@@ -717,4 +757,56 @@ func (c *Client) AddProjectRepo(ctx context.Context, projectID string, req AddPr
 		return nil, fmt.Errorf("decode attached repo: %w", err)
 	}
 	return &repo, nil
+}
+
+func (c *Client) GetGitHubStatus(ctx context.Context) (*GitHubConnectionStatus, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tenant/github/status", nil, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Status *GitHubConnectionStatus `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Status != nil {
+		return wrapper.Status, nil
+	}
+	var status GitHubConnectionStatus
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return nil, fmt.Errorf("decode github status: %w", err)
+	}
+	return &status, nil
+}
+
+func (c *Client) ListGitHubRepos(ctx context.Context) ([]GitHubAccessibleRepo, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tenant/github/repos", nil, &raw); err != nil {
+		return nil, err
+	}
+	var list []GitHubAccessibleRepo
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, nil
+	}
+	var wrapper struct {
+		Repos        []GitHubAccessibleRepo `json:"repos"`
+		Repositories []GitHubAccessibleRepo `json:"repositories"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return nil, fmt.Errorf("decode github repos: %w", err)
+	}
+	if len(wrapper.Repos) > 0 {
+		return wrapper.Repos, nil
+	}
+	return wrapper.Repositories, nil
+}
+
+func (c *Client) SetGitHubPAT(ctx context.Context, token string) (*SetGitHubPATResponse, error) {
+	var res SetGitHubPATResponse
+	if err := c.doJSON(ctx, http.MethodPut, "/api/v1/tenant/github/pat", SetGitHubPATRequest{Token: token}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *Client) DeleteGitHubPAT(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/tenant/github/pat", nil, nil)
 }
