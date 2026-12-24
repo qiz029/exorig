@@ -1,0 +1,800 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/exorig/cli/internal/api"
+	"github.com/exorig/cli/internal/config"
+)
+
+const ProtocolVersion = "2024-11-05"
+
+// Options configures the ExoRig stdio MCP server.
+type Options struct {
+	ServerVersion string
+	SessionPath   string
+	HTTPClient    *http.Client
+	Now           func() time.Time
+	Getenv        func(string) string
+	HomeDir       func() (string, error)
+}
+
+// Server serves Model Context Protocol (MCP) JSON-RPC 2.0 over newline-delimited stdio.
+type Server struct {
+	opts Options
+	mu   sync.Mutex
+}
+
+// NewServer constructs an ExoRig MCP server.
+func NewServer(opts Options) *Server {
+	if opts.ServerVersion == "" {
+		opts.ServerVersion = "0.2.0"
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Getenv == nil {
+		opts.Getenv = os.Getenv
+	}
+	if opts.HomeDir == nil {
+		opts.HomeDir = os.UserHomeDir
+	}
+	return &Server{opts: opts}
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type toolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+type callToolParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments,omitempty"`
+}
+
+type toolContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type callToolResult struct {
+	Content []toolContent `json:"content"`
+	IsError bool          `json:"isError,omitempty"`
+}
+
+// Serve runs the stdio JSON-RPC 2.0 loop until EOF or context cancellation.
+func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	for scanner.Scan() {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		var req rpcRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			_ = s.writeResponse(out, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      json.RawMessage("null"),
+				Error:   &rpcError{Code: -32700, Message: "parse error"},
+			})
+			continue
+		}
+
+		// JSON-RPC notifications have no id and must not receive a response.
+		isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+		resp, shouldRespond := s.handleRequest(ctx, &req)
+		if isNotification || !shouldRespond {
+			continue
+		}
+		if err := s.writeResponse(out, resp); err != nil {
+			return err
+		}
+	}
+
+	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+func (s *Server) writeResponse(out io.Writer, resp rpcResponse) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	_, err = out.Write(data)
+	return err
+}
+
+func (s *Server) handleRequest(ctx context.Context, req *rpcRequest) (rpcResponse, bool) {
+	switch req.Method {
+	case "initialize":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": ProtocolVersion,
+				"capabilities": map[string]any{
+					"tools": map[string]any{},
+				},
+				"serverInfo": map[string]any{
+					"name":    "exorig",
+					"version": s.opts.ServerVersion,
+				},
+			},
+		}, true
+
+	case "notifications/initialized":
+		return rpcResponse{}, false
+
+	case "ping":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{},
+		}, true
+
+	case "tools/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"tools": s.listTools(),
+			},
+		}, true
+
+	case "tools/call":
+		var params callToolParams
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "invalid tools/call params"},
+			}, true
+		}
+		result := s.callTool(ctx, params.Name, params.Arguments)
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  result,
+		}, true
+
+	default:
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)},
+		}, true
+	}
+}
+
+func (s *Server) listTools() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        "exorig_status",
+			Description: "Inspect current ExoRig identity, workspace onboarding state, budget usage, projects, and active workers.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "exorig_bootstrap_workspace",
+			Description: "Create the initial ExoRig workspace (bootstrap administrator only when needs_onboarding is true).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspace_name":          map[string]any{"type": "string"},
+					"budget_usd_monthly":      map[string]any{"type": "number"},
+					"max_concurrent_machines": map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_redeem_invite",
+			Description: "Redeem an ExoRig invite code to provision or join a workspace.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"code"},
+				"properties": map[string]any{
+					"code":        map[string]any{"type": "string"},
+					"tenant_name": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_list_credentials",
+			Description: "List saved AI accounts and API keys for the current workspace (returns masked metadata only, never plaintext secrets).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"provider": map[string]any{"type": "string", "enum": []string{"anthropic", "openai", "google", "claude", "codex", "antigravity"}},
+				},
+			},
+		},
+		{
+			Name:        "exorig_sync_credential",
+			Description: "Securely read local subscription credentials (~/.codex/auth.json, ~/.gemini/oauth_creds.json, CLAUDE_CODE_OAUTH_TOKEN, or from_file) and upload directly to the workspace vault without ever returning plaintext secrets.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"provider", "label"},
+				"properties": map[string]any{
+					"provider":   map[string]any{"type": "string", "enum": []string{"claude", "codex", "antigravity", "anthropic", "openai", "google"}},
+					"label":      map[string]any{"type": "string"},
+					"from_file":  map[string]any{"type": "string"},
+					"is_default": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_list_projects",
+			Description: "List all projects and their mounted Git repositories in the current workspace.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "exorig_create_project",
+			Description: "Create a new ExoRig project with a default machine preset and coding agent.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"name"},
+				"properties": map[string]any{
+					"name":                   map[string]any{"type": "string"},
+					"description":            map[string]any{"type": "string"},
+					"default_machine_preset": map[string]any{"type": "string", "enum": []string{"code-cpu", "gpu-render", "desktop-gpu"}},
+					"default_agent":          map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
+				},
+			},
+		},
+		{
+			Name:        "exorig_add_project_repo",
+			Description: "Attach an external Git repository to a project at a workspace mount path.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"project_id", "alias", "git_url", "mount_path"},
+				"properties": map[string]any{
+					"project_id":        map[string]any{"type": "string"},
+					"alias":             map[string]any{"type": "string"},
+					"git_url":           map[string]any{"type": "string"},
+					"mount_path":        map[string]any{"type": "string"},
+					"default_branch":    map[string]any{"type": "string"},
+					"large_file_policy": map[string]any{"type": "string", "enum": []string{"inline", "git-lfs", "manifest-pointer"}},
+				},
+			},
+		},
+		{
+			Name:        "exorig_list_workers",
+			Description: "List cloud workers in the workspace (optionally filtered by project_id).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_spawn_worker",
+			Description: "Provision a cloud agent worker using a preset or explicit machine spec, compute provider, and account credential.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id":    map[string]any{"type": "string"},
+					"name":          map[string]any{"type": "string"},
+					"agent":         map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
+					"preset":        map[string]any{"type": "string", "enum": []string{"code-cpu", "gpu-render", "desktop-gpu"}},
+					"os":            map[string]any{"type": "string", "enum": []string{"linux", "windows"}},
+					"compute":       map[string]any{"type": "string", "enum": []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}},
+					"display":       map[string]any{"type": "string", "enum": []string{"headless", "virtual-gui"}},
+					"provider":      map[string]any{"type": "string", "enum": []string{"auto", "aws-ec2", "modal"}},
+					"credential_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_stop_worker",
+			Description: "Snapshot a worker's state and stop its underlying cloud machine.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_list_checkpoints",
+			Description: "List saved semantic checkpoints (optionally filtered by project_id).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_export_checkpoint",
+			Description: "Export a verified checkpoint to a dedicated non-force Git PR branch (exorig/cp-*).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"checkpoint_id"},
+				"properties": map[string]any{
+					"checkpoint_id":  map[string]any{"type": "string"},
+					"policy":         map[string]any{"type": "string", "enum": []string{"inline", "git-lfs", "manifest-pointer"}},
+					"target_git_url": map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+}
+
+func (s *Server) loadClient() (*api.Client, *config.Session, error) {
+	sess, err := config.LoadSession(s.opts.SessionPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sess.IsExpired(s.opts.Now()) {
+		return nil, nil, errors.New("stored session has expired; run `exorig login --device` first")
+	}
+	token := sess.IDToken
+	if sess.AuthProvider == config.AuthProviderWorkOS || token == "" {
+		token = sess.AccessToken
+	}
+	client := api.NewClient(sess.APIBaseURL, token, sess.TenantID)
+	if s.opts.HTTPClient != nil {
+		client.HTTPClient = s.opts.HTTPClient
+	}
+	return client, sess, nil
+}
+
+func (s *Server) callTool(ctx context.Context, name string, args map[string]any) callToolResult {
+	if args == nil {
+		args = map[string]any{}
+	}
+	data, err := s.dispatchTool(ctx, name, args)
+	if err != nil {
+		return callToolResult{
+			Content: []toolContent{{Type: "text", Text: err.Error()}},
+			IsError: true,
+		}
+	}
+	encoded, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return callToolResult{
+			Content: []toolContent{{Type: "text", Text: "failed to serialize tool response"}},
+			IsError: true,
+		}
+	}
+	return callToolResult{
+		Content: []toolContent{{Type: "text", Text: string(encoded)}},
+	}
+}
+
+func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	client, sess, err := s.loadClient()
+	if err != nil {
+		return nil, err
+	}
+
+	switch name {
+	case "exorig_status":
+		me, _ := client.GetMe(ctx)
+		tenant, _ := client.GetTenant(ctx)
+		budget, _ := client.GetBudget(ctx)
+		projects, _ := client.ListProjects(ctx)
+		workers, _ := client.ListWorkers(ctx)
+		needsOnboarding := sess.TenantID == ""
+		isAdmin := false
+		if me != nil {
+			needsOnboarding = me.NeedsOnboarding
+			isAdmin = me.IsAdmin
+		}
+		return map[string]any{
+			"whoami": map[string]any{
+				"email":            sess.Email,
+				"sub":              sess.Subject,
+				"tenant_id":        sess.TenantID,
+				"auth_provider":    sess.AuthProvider,
+				"needs_onboarding": needsOnboarding,
+				"is_admin":         isAdmin,
+			},
+			"tenant":   tenant,
+			"budget":   budget,
+			"projects": projects,
+			"workers":  workers,
+		}, nil
+
+	case "exorig_bootstrap_workspace":
+		req := api.BootstrapWorkspaceRequest{
+			WorkspaceName:         strArg(args, "workspace_name", "My ExoRig Workspace"),
+			BudgetUSDMonthly:      floatArg(args, "budget_usd_monthly", 150),
+			MaxConcurrentMachines: intArg(args, "max_concurrent_machines", 4),
+		}
+		tenant, err := client.BootstrapWorkspace(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if tenant.TenantID != "" {
+			sess.TenantID = tenant.TenantID
+			_ = config.SaveSession(s.opts.SessionPath, sess)
+		}
+		return tenant, nil
+
+	case "exorig_redeem_invite":
+		code := strings.TrimSpace(strArg(args, "code", ""))
+		if code == "" {
+			return nil, errors.New("code is required")
+		}
+		res, err := client.RedeemInvite(ctx, api.RedeemInviteRequest{
+			Code:       code,
+			TenantName: strArg(args, "tenant_name", ""),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if res.TenantID != "" {
+			sess.TenantID = res.TenantID
+			_ = config.SaveSession(s.opts.SessionPath, sess)
+		}
+		return res, nil
+
+	case "exorig_list_credentials":
+		providerRaw := strArg(args, "provider", "")
+		provider := ""
+		if providerRaw != "" {
+			var perr error
+			provider, perr = normalizeProvider(providerRaw)
+			if perr != nil {
+				return nil, perr
+			}
+		}
+		creds, err := client.ListCredentials(ctx, provider)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"credentials": creds}, nil
+
+	case "exorig_sync_credential":
+		provider, err := normalizeProvider(strArg(args, "provider", ""))
+		if err != nil {
+			return nil, err
+		}
+		label := strings.TrimSpace(strArg(args, "label", ""))
+		if label == "" {
+			return nil, errors.New("label is required")
+		}
+		fromFile := strings.TrimSpace(strArg(args, "from_file", ""))
+		isDefault := boolArg(args, "is_default", false)
+
+		req, err := s.buildLocalSyncRequest(provider, label, fromFile, isDefault)
+		if err != nil {
+			return nil, err
+		}
+		created, err := client.CreateCredential(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		// Strictly return ONLY masked metadata — zero plaintext secrets ever enter tool output!
+		return map[string]any{
+			"synced":        true,
+			"credential_id": created.CredentialID,
+			"provider":      created.Provider,
+			"label":         created.Label,
+			"auth_mode":     created.AuthMode,
+			"is_default":    created.IsDefault,
+			"masked_last4":  created.Last4,
+			"updated_at":    created.UpdatedAt,
+		}, nil
+
+	case "exorig_list_projects":
+		projects, err := client.ListProjects(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"projects": projects}, nil
+
+	case "exorig_create_project":
+		projName := strings.TrimSpace(strArg(args, "name", ""))
+		if projName == "" {
+			return nil, errors.New("name is required")
+		}
+		return client.CreateProject(ctx, api.CreateProjectRequest{
+			Name:                 projName,
+			Description:          strArg(args, "description", ""),
+			DefaultMachinePreset: strArg(args, "default_machine_preset", "code-cpu"),
+			DefaultAgent:         strArg(args, "default_agent", "claude-code"),
+		})
+
+	case "exorig_add_project_repo":
+		projectID := strings.TrimSpace(strArg(args, "project_id", ""))
+		alias := strings.TrimSpace(strArg(args, "alias", ""))
+		gitURL := strings.TrimSpace(strArg(args, "git_url", ""))
+		mountPath := strings.TrimLeft(strings.TrimSpace(strArg(args, "mount_path", "")), "/")
+		if projectID == "" || alias == "" || gitURL == "" || mountPath == "" {
+			return nil, errors.New("project_id, alias, git_url, and mount_path are required")
+		}
+		return client.AddProjectRepo(ctx, projectID, api.AddProjectRepoRequest{
+			Alias:           alias,
+			GitURL:          gitURL,
+			DefaultBranch:   strArg(args, "default_branch", "main"),
+			MountPath:       mountPath,
+			LargeFilePolicy: strArg(args, "large_file_policy", "inline"),
+		})
+
+	case "exorig_list_workers":
+		workers, err := client.ListWorkersByProject(ctx, strArg(args, "project_id", ""))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"workers": workers}, nil
+
+	case "exorig_spawn_worker":
+		osName := strArg(args, "os", "")
+		compute := strArg(args, "compute", "")
+		display := strArg(args, "display", "")
+		scratchNVMe := false
+		switch strArg(args, "preset", "") {
+		case "code-cpu":
+			if osName == "" {
+				osName = "linux"
+			}
+			if compute == "" {
+				compute = "cpu-small"
+			}
+			if display == "" {
+				display = "headless"
+			}
+		case "gpu-render":
+			if osName == "" {
+				osName = "linux"
+			}
+			if compute == "" {
+				compute = "gpu-l4"
+			}
+			if display == "" {
+				display = "headless"
+			}
+			scratchNVMe = true
+		case "desktop-gpu":
+			if osName == "" {
+				osName = "windows"
+			}
+			if compute == "" {
+				compute = "gpu-l4"
+			}
+			if display == "" {
+				display = "virtual-gui"
+			}
+			scratchNVMe = true
+		}
+		if osName == "" {
+			osName = "linux"
+		}
+		if compute == "" {
+			compute = "cpu-small"
+		}
+		if display == "" {
+			display = "headless"
+		}
+		return client.SpawnWorker(ctx, api.SpawnWorkerRequest{
+			ProjectID:      strArg(args, "project_id", ""),
+			Name:           strArg(args, "name", ""),
+			Agent:          strArg(args, "agent", "claude-code"),
+			CredentialID:   strArg(args, "credential_id", "auto"),
+			Provider:       strArg(args, "provider", "auto"),
+			OS:             osName,
+			Compute:        compute,
+			Display:        display,
+			Pricing:        "spot",
+			ScratchNVMe:    scratchNVMe,
+			TTLIdleMinutes: 20,
+			TTLMaxMinutes:  240,
+		})
+
+	case "exorig_stop_worker":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		return client.StopWorker(ctx, workerID)
+
+	case "exorig_list_checkpoints":
+		cps, err := client.ListCheckpointsByProject(ctx, strArg(args, "project_id", ""))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"checkpoints": cps}, nil
+
+	case "exorig_export_checkpoint":
+		cpID := strings.TrimSpace(strArg(args, "checkpoint_id", ""))
+		if cpID == "" {
+			return nil, errors.New("checkpoint_id is required")
+		}
+		return client.ExportCheckpoint(ctx, cpID, api.ExportCheckpointRequest{
+			LargeFilePolicy: strArg(args, "policy", "manifest-pointer"),
+			TargetGitURL:    strArg(args, "target_git_url", ""),
+		})
+
+	default:
+		return nil, fmt.Errorf("unknown tool %q", name)
+	}
+}
+
+func (s *Server) buildLocalSyncRequest(provider, label, fromFile string, isDefault bool) (api.CreateCredentialRequest, error) {
+	req := api.CreateCredentialRequest{
+		Provider:  provider,
+		Label:     label,
+		IsDefault: isDefault,
+	}
+	home, homeErr := s.opts.HomeDir()
+
+	switch provider {
+	case "anthropic":
+		req.AuthMode = "oauth_token"
+		if fromFile != "" {
+			data, err := os.ReadFile(fromFile)
+			if err != nil {
+				return req, errors.New("failed to read Claude token file")
+			}
+			req.SecretValue = strings.TrimSpace(string(data))
+		} else if tok := strings.TrimSpace(s.opts.Getenv("CLAUDE_CODE_OAUTH_TOKEN")); tok != "" {
+			req.SecretValue = tok
+		} else {
+			return req, errors.New("CLAUDE_CODE_OAUTH_TOKEN not set and no from_file provided; run `claude setup-token` or use `exorig credentials sync claude` in a terminal")
+		}
+		if req.SecretValue == "" {
+			return req, errors.New("Claude OAuth token is empty")
+		}
+		return req, nil
+
+	case "openai":
+		req.AuthMode = "auth_bundle"
+		path := fromFile
+		if path == "" {
+			if homeErr != nil {
+				return req, errors.New("could not resolve home directory for ~/.codex/auth.json")
+			}
+			path = filepath.Join(home, ".codex", "auth.json")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return req, errors.New("Codex auth.json not found; run `codex login --device-auth` first or provide from_file")
+		}
+		bundle := strings.TrimSpace(string(data))
+		if !json.Valid([]byte(bundle)) {
+			return req, errors.New("Codex credentials file is not valid JSON")
+		}
+		req.AuthBundleJSON = bundle
+		return req, nil
+
+	case "google":
+		if fromFile != "" {
+			data, err := os.ReadFile(fromFile)
+			if err != nil {
+				return req, errors.New("failed to read Antigravity credentials file")
+			}
+			content := strings.TrimSpace(string(data))
+			if json.Valid([]byte(content)) {
+				req.AuthMode = "auth_bundle"
+				req.AuthBundleJSON = content
+			} else {
+				req.AuthMode = "oauth_token"
+				req.SecretValue = content
+			}
+			return req, nil
+		}
+		if tok := strings.TrimSpace(s.opts.Getenv("ANTIGRAVITY_OAUTH_TOKEN")); tok != "" {
+			req.AuthMode = "oauth_token"
+			req.SecretValue = tok
+			return req, nil
+		}
+		if tok := strings.TrimSpace(s.opts.Getenv("GEMINI_OAUTH_TOKEN")); tok != "" {
+			req.AuthMode = "oauth_token"
+			req.SecretValue = tok
+			return req, nil
+		}
+		if homeErr == nil {
+			defaultPath := filepath.Join(home, ".gemini", "oauth_creds.json")
+			if data, err := os.ReadFile(defaultPath); err == nil {
+				bundle := strings.TrimSpace(string(data))
+				if !json.Valid([]byte(bundle)) {
+					return req, errors.New("local oauth_creds.json is not valid JSON")
+				}
+				req.AuthMode = "auth_bundle"
+				req.AuthBundleJSON = bundle
+				return req, nil
+			}
+		}
+		return req, errors.New("no local Antigravity credentials found (~/.gemini/oauth_creds.json or ANTIGRAVITY_OAUTH_TOKEN)")
+
+	default:
+		return req, fmt.Errorf("unsupported provider %q", provider)
+	}
+}
+
+func normalizeProvider(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "claude", "claude-code", "anthropic":
+		return "anthropic", nil
+	case "codex", "openai":
+		return "openai", nil
+	case "antigravity", "gemini", "google":
+		return "google", nil
+	default:
+		return "", fmt.Errorf("unknown provider %q", raw)
+	}
+}
+
+func strArg(m map[string]any, key, def string) string {
+	if v, ok := m[key]; ok {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return def
+}
+
+func boolArg(m map[string]any, key string, def bool) bool {
+	if v, ok := m[key]; ok {
+		if b, ok := v.(bool); ok {
+			return b
+		}
+	}
+	return def
+}
+
+func floatArg(m map[string]any, key string, def float64) float64 {
+	if v, ok := m[key]; ok {
+		if f, ok := v.(float64); ok && f > 0 {
+			return f
+		}
+	}
+	return def
+}
+
+func intArg(m map[string]any, key string, def int) int {
+	if v, ok := m[key]; ok {
+		if f, ok := v.(float64); ok && int(f) > 0 {
+			return int(f)
+		}
+	}
+	return def
+}

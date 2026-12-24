@@ -134,6 +134,18 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 				RunningMachines:       2,
 				Role:                  "admin",
 			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/bootstrap":
+			var req api.BootstrapWorkspaceRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": api.TenantProfile{
+					TenantID:              "tenant-owner-01",
+					Name:                  req.WorkspaceName,
+					BudgetUSDMonthly:      req.BudgetUSDMonthly,
+					MaxConcurrentMachines: req.MaxConcurrentMachines,
+					Role:                  "admin",
+				},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/invites":
 			var req api.CreateInviteRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -640,5 +652,30 @@ func TestCLICredentialsMultiAccountAndSync(t *testing.T) {
 	out, _, err = runCreds("", nil, "worker", "list")
 	if err != nil || !strings.Contains(out, "PROVIDER") || !strings.Contains(out, "modal") {
 		t.Fatalf("worker list missing provider column: err=%v out=%q", err, out)
+	}
+
+	// global --json flag works before subcommand
+	out, _, err = runCreds("", nil, "--json", "whoami")
+	if err != nil || !strings.Contains(out, `"tenant_id": "tenant-alpha"`) || !strings.Contains(out, `"needs_onboarding": false`) {
+		t.Fatalf("global --json whoami failed: err=%v out=%q", err, out)
+	}
+
+	// worker spawn --preset gpu-render
+	out, _, err = runCreds("", nil, "--json", "worker", "spawn", "--preset", "gpu-render", "--provider", "modal")
+	if err != nil || !strings.Contains(out, `"compute": "gpu-l4"`) || !strings.Contains(out, `"os": "linux"`) {
+		t.Fatalf("worker spawn --preset failed: err=%v out=%q", err, out)
+	}
+
+	// tenant bootstrap
+	out, _, err = runCreds("", nil, "--json", "tenant", "bootstrap", "--name", "Owner Studio", "--budget", "180", "--max-workers", "6")
+	if err != nil || !strings.Contains(out, `"tenant_id": "tenant-owner-01"`) || !strings.Contains(out, `"budget_usd_monthly": 180`) {
+		t.Fatalf("tenant bootstrap failed: err=%v out=%q", err, out)
+	}
+
+	// exorig mcp stdio initialize smoke test
+	mcpIn := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n"
+	out, _, err = runCreds(mcpIn, nil, "mcp")
+	if err != nil || !strings.Contains(out, `"protocolVersion":"2024-11-05"`) {
+		t.Fatalf("exorig mcp command failed: err=%v out=%q", err, out)
 	}
 }

@@ -31,6 +31,14 @@ See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design specification and a
 - **TypeScript + Zod**: `@exorig/contracts` in `packages/contracts/`
 - **Go**: `github.com/exorig/contracts` in `packages/contracts-go/`
 
+## Agent-Native Setup (`exorig mcp` + `skills/exorig-setup`)
+
+New developers can onboard in minutes directly from Claude Code, Codex, or Antigravity using the bundled Agent Skill and single-binary CLI MCP server:
+
+- **Onboarding Skill**: [`skills/exorig-setup/SKILL.md`](./skills/exorig-setup/SKILL.md) — 5-step interactive workflow covering SSO Device Flow login (`exorig login --device`), workspace bootstrap/invite redemption, zero-secret multi-account subscription sync (`exorig credentials sync`), multi-repo project mounting, and launching a first cloud agent.
+- **Built-in Stdio MCP Server**: Register `exorig mcp` with your coding agent for native tools (`exorig_status`, `exorig_sync_credential`, `exorig_create_project`, `exorig_spawn_worker`, `exorig_export_checkpoint`, etc.) — secrets are synced directly from local disk/env to the ExoRig API without ever entering LLM context.
+- **Machine-Readable CLI**: Every command in `exorig` supports `--json` for deterministic agent automation, and live visual monitoring/approvals/Remote Desktop are available at `https://app.exorig.dev`.
+
 ## L4 Domain Packs (`packs/`)
 
 All engine-specific and project-specific environment recipes and multi-agent workflows live strictly in [`packs/`](./packs/README.md) and consume only L1–L3 contracts:

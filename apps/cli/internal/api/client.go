@@ -184,6 +184,22 @@ type RedeemInviteResponse struct {
 	Message              string `json:"message,omitempty"`
 }
 
+type MeResponse struct {
+	Sub             string `json:"sub"`
+	Email           string `json:"email"`
+	Name            string `json:"name,omitempty"`
+	TenantID        string `json:"tenant_id,omitempty"`
+	Role            string `json:"role,omitempty"`
+	IsAdmin         bool   `json:"is_admin"`
+	NeedsOnboarding bool   `json:"needs_onboarding"`
+}
+
+type BootstrapWorkspaceRequest struct {
+	WorkspaceName         string  `json:"workspace_name,omitempty"`
+	BudgetUSDMonthly      float64 `json:"budget_usd_monthly,omitempty"`
+	MaxConcurrentMachines int     `json:"max_concurrent_machines,omitempty"`
+}
+
 type BYOKProviderStatus struct {
 	Provider   string `json:"provider"`
 	Configured bool   `json:"configured"`
@@ -422,6 +438,44 @@ func (c *Client) GetTenant(ctx context.Context) (*TenantProfile, error) {
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/tenant", nil, &raw); err != nil {
 		return nil, err
 	}
+	return decodeTenantProfile(raw)
+}
+
+func (c *Client) GetMe(ctx context.Context) (*MeResponse, error) {
+	var me MeResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/me", nil, &me); err != nil {
+		return nil, err
+	}
+	return &me, nil
+}
+
+func (c *Client) BootstrapWorkspace(ctx context.Context, req BootstrapWorkspaceRequest) (*TenantProfile, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/bootstrap", req, &raw); err != nil {
+		return nil, err
+	}
+	return decodeTenantProfile(raw)
+}
+
+func (c *Client) GetBudget(ctx context.Context) (*BudgetSummary, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/budget", nil, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Budget *BudgetSummary `json:"budget"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Budget != nil {
+		return wrapper.Budget, nil
+	}
+	var b BudgetSummary
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return nil, fmt.Errorf("decode budget summary: %w", err)
+	}
+	return &b, nil
+}
+
+func decodeTenantProfile(raw json.RawMessage) (*TenantProfile, error) {
 	var wrapper struct {
 		Tenant *TenantProfile `json:"tenant"`
 	}

@@ -19,16 +19,15 @@ go build -o exorig ./cmd/exorig
 ## Commands
 
 ```bash
-# Authenticate using Amazon Cognito or WorkOS AuthKit (PKCE localhost callback + native RFC 8628 Device Flow)
-exorig login
+# Start built-in stdio MCP server for coding agents (Claude Code, Codex, Antigravity)
+exorig mcp
+
+# Authenticate using WorkOS AuthKit / Cognito OIDC (PKCE localhost callback + native RFC 8628 Device Flow)
 exorig login --device
-exorig login --auth-provider workos --authority https://your-subdomain.authkit.app --client-id client_... --device
+exorig --json whoami
 
-# Inspect identity & realtime L0 budget / active workers
-exorig whoami
-exorig status
-
-# Invite-only multi-tenant management
+# Bootstrap workspace (owner) or redeem an invite code
+exorig tenant bootstrap --name "My Workspace" --budget 150 --max-workers 4
 exorig tenant status
 exorig tenant invite create --budget 150 --max-workers 4
 exorig tenant redeem EXOR-INV-XXXX-XXXX

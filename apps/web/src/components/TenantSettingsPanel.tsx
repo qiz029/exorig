@@ -804,23 +804,55 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy(inv.code, `code:${inv.code}`)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-mono text-slate-200 transition cursor-pointer"
-                  >
-                    {copiedKey === `code:${inv.code}` ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Copy Code
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const agentPrompt = [
+                          `Help me set up ExoRig using my invite code: ${inv.code}`,
+                          '',
+                          'Please walk me through:',
+                          '1. Check if the `exorig` CLI is installed (and optionally register `exorig mcp` as an MCP tool server).',
+                          '2. Run `exorig login --device` so I can approve SSO sign-in in my browser.',
+                          `3. Run \`exorig tenant redeem ${inv.code}\` to join my workspace.`,
+                          '4. Ask which of my local AI subscriptions (Claude Code, Codex, Antigravity) I want to connect and run `exorig credentials sync <claude|codex|antigravity> --label "..."` (never read or print any secret tokens into chat).',
+                          '5. Inspect my current Git repo(s), create an ExoRig project (`exorig project create` + `exorig project repo add`), and help me launch my first cloud agent.',
+                        ].join('\n');
+                        void handleCopy(agentPrompt, `prompt:${inv.code}`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-medium text-cyan-200 transition cursor-pointer"
+                    >
+                      {copiedKey === `prompt:${inv.code}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          Prompt Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Agent Setup Prompt
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopy(inv.code, `code:${inv.code}`)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-mono text-slate-200 transition cursor-pointer"
+                    >
+                      {copiedKey === `code:${inv.code}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Code
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -828,7 +860,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
         </div>
       </section>
 
-      {/* 4. Local CLI Setup Snippet */}
+      {/* 4. Local CLI & Coding Agent MCP Setup */}
       <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-800/80 flex items-center justify-between bg-[#111622]">
           <div className="flex items-center gap-2.5">
@@ -836,34 +868,48 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <Terminal className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white tracking-tight">Local CLI Setup</h2>
-              <p className="text-xs text-slate-400">Authenticate your terminal &amp; sync local subscriptions</p>
+              <h2 className="text-sm font-semibold text-white tracking-tight">Local CLI &amp; Coding Agent Setup</h2>
+              <p className="text-xs text-slate-400">
+                Authenticate your terminal and register the built-in <code className="font-mono text-slate-300">exorig mcp</code> server
+              </p>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => void handleCopy(cliLoginSnippet, 'cli-snippet')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-mono text-slate-200 transition cursor-pointer"
-          >
-            {copiedKey === 'cli-snippet' ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
-                Copied
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                Copy Command
-              </>
-            )}
-          </button>
         </div>
 
-        <div className="p-4">
-          <pre className="rounded-lg bg-[#090b10] border border-slate-800 px-3.5 py-3 font-mono text-xs text-cyan-200 overflow-x-auto">
-            {cliLoginSnippet}
-          </pre>
+        <div className="p-4 space-y-3 text-xs">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300 font-medium">1. Authenticate CLI (Browser Device Approval)</span>
+              <button
+                type="button"
+                onClick={() => void handleCopy(cliLoginSnippet, 'cli-snippet')}
+                className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-300 hover:text-cyan-200 cursor-pointer"
+              >
+                {copiedKey === 'cli-snippet' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'cli-snippet' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="rounded-lg bg-[#090b10] border border-slate-800 px-3.5 py-2.5 font-mono text-xs text-cyan-200 overflow-x-auto">
+              {cliLoginSnippet}
+            </pre>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-300 font-medium">2. Register ExoRig MCP Server with Coding Agents</span>
+              <button
+                type="button"
+                onClick={() => void handleCopy('claude mcp add exorig -- exorig mcp', 'mcp-snippet')}
+                className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-300 hover:text-cyan-200 cursor-pointer"
+              >
+                {copiedKey === 'mcp-snippet' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedKey === 'mcp-snippet' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="rounded-lg bg-[#090b10] border border-slate-800 px-3.5 py-2.5 font-mono text-xs text-emerald-200 overflow-x-auto">
+              {`claude mcp add exorig -- exorig mcp\n# Or configure stdio command "exorig mcp" in Codex / Antigravity`}
+            </pre>
+          </div>
         </div>
       </section>
     </div>

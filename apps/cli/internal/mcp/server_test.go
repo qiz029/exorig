@@ -1,0 +1,359 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/exorig/cli/internal/api"
+	"github.com/exorig/cli/internal/config"
+)
+
+func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
+	var uploadedPayloads []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/me":
+			_ = json.NewEncoder(w).Encode(api.MeResponse{
+				Sub:             "user_mcp_1",
+				Email:           "agent-owner@exorig.dev",
+				TenantID:        "tenant-alpha",
+				Role:            "admin",
+				IsAdmin:         true,
+				NeedsOnboarding: false,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": api.TenantProfile{
+					TenantID:              "tenant-alpha",
+					Name:                  "Alpha Workspace",
+					BudgetUSDMonthly:      200,
+					MaxConcurrentMachines: 4,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/bootstrap":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant": api.TenantProfile{
+					TenantID:              "tenant-bootstrapped",
+					Name:                  "Owner Workspace",
+					BudgetUSDMonthly:      150,
+					MaxConcurrentMachines: 4,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/budget":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"budget": api.BudgetSummary{
+					TenantID:              "tenant-alpha",
+					BudgetUSDMonthly:      200,
+					SpentUSD:              12.5,
+					RunningMachines:       1,
+					MaxConcurrentMachines: 4,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credentials": []api.CredentialProfileMetadata{
+					{CredentialID: "cred-1", Provider: "anthropic", Label: "Claude Max #1", AuthMode: "oauth_token", IsDefault: true, Last4: "9988"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/credentials":
+			rawBody, _ := io.ReadAll(r.Body)
+			uploadedPayloads = append(uploadedPayloads, string(rawBody))
+			var req api.CreateCredentialRequest
+			_ = json.Unmarshal(rawBody, &req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credential": api.CredentialProfileMetadata{
+					CredentialID: "cred-synced-1",
+					Provider:     req.Provider,
+					Label:        req.Label,
+					AuthMode:     req.AuthMode,
+					IsDefault:    req.IsDefault,
+					Last4:        "4321",
+					UpdatedAt:    "2026-12-23T20:20:00Z",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects": []api.Project{
+					{ProjectID: "prj-1", Name: "Core Pipeline", DefaultMachinePreset: "code-cpu", DefaultAgent: "claude-code"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects":
+			var req api.CreateProjectRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project": api.Project{
+					ProjectID:            "prj-created",
+					Name:                 req.Name,
+					DefaultMachinePreset: req.DefaultMachinePreset,
+					DefaultAgent:         req.DefaultAgent,
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-created/repos":
+			var req api.AddProjectRepoRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"repo": api.ProjectRepoMount{
+					RepoID:          "rep-1",
+					Alias:           req.Alias,
+					GitURL:          req.GitURL,
+					MountPath:       req.MountPath,
+					DefaultBranch:   req.DefaultBranch,
+					LargeFilePolicy: req.LargeFilePolicy,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":
+			_ = json.NewEncoder(w).Encode([]api.Worker{
+				{WorkerID: "wrk-1", Name: "agent-01", Agent: "claude-code", ActualProvider: "modal", State: "running"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/workers":
+			var req api.SpawnWorkerRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(api.Worker{
+				WorkerID:       "wrk-spawned",
+				Name:           "wrk-spawned",
+				Agent:          req.Agent,
+				CredentialID:   req.CredentialID,
+				ActualProvider: req.Provider,
+				State:          "provisioning",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/workers/wrk-spawned/stop":
+			_ = json.NewEncoder(w).Encode(api.Worker{WorkerID: "wrk-spawned", State: "stopped"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/checkpoints":
+			_ = json.NewEncoder(w).Encode([]api.Checkpoint{
+				{CheckpointID: "cp-1", LoreRevision: "r12", Intent: "Milestone", TestStatus: "passed"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/checkpoints/cp-1/export":
+			_ = json.NewEncoder(w).Encode(api.ExportCheckpointResult{
+				CheckpointID:    "cp-1",
+				Branch:          "exorig/cp-cp-1",
+				PRURL:           "https://github.com/org/repo/pull/9",
+				LargeFilePolicy: "manifest-pointer",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	fakeHome := t.TempDir()
+	codexSecret := "codex-super-secret-bundle-token-9999"
+	claudeSecret := "claude-super-secret-oauth-token-8888"
+	antigravitySecret := "antigravity-super-secret-bundle-7777"
+
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(fakeHome, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeHome, ".codex", "auth.json"), []byte(`{"access_token":"`+codexSecret+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeHome, ".gemini", "oauth_creds.json"), []byte(`{"access_token":"`+antigravitySecret+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken:  "jwt-mcp-token",
+		TokenType:    "Bearer",
+		ExpiresAt:    time.Now().UTC().Add(1 * time.Hour),
+		TenantID:     "tenant-alpha",
+		Subject:      "user_mcp_1",
+		Email:        "agent-owner@exorig.dev",
+		APIBaseURL:   srv.URL,
+		AuthProvider: config.AuthProviderWorkOS,
+		AuthFlow:     "workos-device-flow",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+		HomeDir:       func() (string, error) { return fakeHome, nil },
+		Getenv: func(k string) string {
+			if k == "CLAUDE_CODE_OAUTH_TOKEN" {
+				return claudeSecret
+			}
+			return ""
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- mcpSrv.Serve(ctx, inR, outW)
+		_ = outW.Close()
+	}()
+
+	reader := bufio.NewScanner(outR)
+	send := func(req map[string]any, expectReply bool) string {
+		b, _ := json.Marshal(req)
+		_, _ = inW.Write(append(b, '\n'))
+		if !expectReply {
+			return ""
+		}
+		if !reader.Scan() {
+			t.Fatalf("expected MCP response for %v", req["method"])
+		}
+		return reader.Text()
+	}
+
+	// 1. initialize
+	initResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}}, true)
+	if !strings.Contains(initResp, ProtocolVersion) || !strings.Contains(initResp, `"exorig"`) {
+		t.Fatalf("unexpected initialize response: %s", initResp)
+	}
+
+	// 2. notifications/initialized (must not emit response)
+	send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}, false)
+
+	// 3. tools/list
+	listResp := send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, true)
+	for _, expectedTool := range []string{
+		"exorig_status",
+		"exorig_bootstrap_workspace",
+		"exorig_redeem_invite",
+		"exorig_list_credentials",
+		"exorig_sync_credential",
+		"exorig_list_projects",
+		"exorig_create_project",
+		"exorig_add_project_repo",
+		"exorig_list_workers",
+		"exorig_spawn_worker",
+		"exorig_stop_worker",
+		"exorig_list_checkpoints",
+		"exorig_export_checkpoint",
+	} {
+		if !strings.Contains(listResp, expectedTool) {
+			t.Fatalf("tools/list missing %s: %s", expectedTool, listResp)
+		}
+	}
+
+	// 4. tools/call: exorig_status
+	statusResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_status"},
+	}, true)
+	if !strings.Contains(statusResp, "tenant-alpha") || !strings.Contains(statusResp, "Core Pipeline") {
+		t.Fatalf("unexpected exorig_status response: %s", statusResp)
+	}
+
+	// 5. tools/call: exorig_sync_credential (codex, claude, antigravity) — MUST NEVER LEAK PLAINTEXT!
+	for idx, tc := range []struct {
+		provider string
+		label    string
+		secret   string
+	}{
+		{"codex", "Codex Pro #1", codexSecret},
+		{"claude", "Claude Max #1", claudeSecret},
+		{"antigravity", "Antigravity Main", antigravitySecret},
+	} {
+		resp := send(map[string]any{
+			"jsonrpc": "2.0", "id": 10 + idx, "method": "tools/call",
+			"params": map[string]any{
+				"name": "exorig_sync_credential",
+				"arguments": map[string]any{
+					"provider":   tc.provider,
+					"label":      tc.label,
+					"is_default": true,
+				},
+			},
+		}, true)
+		if strings.Contains(resp, tc.secret) {
+			t.Fatalf("SECURITY VIOLATION: MCP tool leaked plaintext secret for %s: %s", tc.provider, resp)
+		}
+		if !strings.Contains(resp, `masked_last4`) || !strings.Contains(resp, tc.label) {
+			t.Fatalf("unexpected sync response for %s: %s", tc.provider, resp)
+		}
+	}
+
+	// 6. tools/call: project create + repo add + worker spawn/stop + checkpoint export + bootstrap
+	projResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 20, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_create_project",
+			"arguments": map[string]any{"name": "Agent App", "default_machine_preset": "gpu-render"},
+		},
+	}, true)
+	if !strings.Contains(projResp, "prj-created") {
+		t.Fatalf("unexpected create_project response: %s", projResp)
+	}
+
+	repoResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 21, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_add_project_repo",
+			"arguments": map[string]any{
+				"project_id": "prj-created", "alias": "app",
+				"git_url": "https://github.com/org/app.git", "mount_path": "app",
+			},
+		},
+	}, true)
+	if !strings.Contains(repoResp, "rep-1") {
+		t.Fatalf("unexpected add_project_repo response: %s", repoResp)
+	}
+
+	spawnResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 22, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"project_id": "prj-created", "agent": "claude-code",
+				"preset": "gpu-render", "provider": "modal", "credential_id": "auto",
+			},
+		},
+	}, true)
+	if !strings.Contains(spawnResp, "wrk-spawned") {
+		t.Fatalf("unexpected spawn_worker response: %s", spawnResp)
+	}
+
+	stopResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 23, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_stop_worker", "arguments": map[string]any{"worker_id": "wrk-spawned"}},
+	}, true)
+	if !strings.Contains(stopResp, "stopped") {
+		t.Fatalf("unexpected stop_worker response: %s", stopResp)
+	}
+
+	expResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 24, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_export_checkpoint", "arguments": map[string]any{"checkpoint_id": "cp-1", "policy": "manifest-pointer"}},
+	}, true)
+	if !strings.Contains(expResp, "exorig/cp-cp-1") {
+		t.Fatalf("unexpected export_checkpoint response: %s", expResp)
+	}
+
+	bootResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 25, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_bootstrap_workspace", "arguments": map[string]any{"workspace_name": "Owner Workspace"}},
+	}, true)
+	if !strings.Contains(bootResp, "tenant-bootstrapped") {
+		t.Fatalf("unexpected bootstrap response: %s", bootResp)
+	}
+
+	_ = inW.Close()
+	if err := <-errCh; err != nil {
+		t.Fatalf("MCP server exited with error: %v", err)
+	}
+	if len(uploadedPayloads) != 3 {
+		t.Fatalf("expected 3 credential uploads, got %d", len(uploadedPayloads))
+	}
+}

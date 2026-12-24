@@ -18,6 +18,7 @@ import (
 	"github.com/exorig/cli/internal/api"
 	"github.com/exorig/cli/internal/auth"
 	"github.com/exorig/cli/internal/config"
+	"github.com/exorig/cli/internal/mcp"
 )
 
 const Version = "0.2.0"
@@ -47,6 +48,7 @@ type Dependencies struct {
 	Now         func() time.Time
 	Getenv      func(string) string
 	HomeDir     func() (string, error)
+	JSON        bool
 }
 
 func (d *Dependencies) normalize() {
@@ -76,6 +78,16 @@ func (d *Dependencies) normalize() {
 // Execute parses CLI arguments and executes the requested command.
 func Execute(ctx context.Context, args []string, deps Dependencies) error {
 	deps.normalize()
+	// Support global --json flag before or after subcommands (e.g. `exorig --json status` or `exorig status --json`).
+	var filtered []string
+	for _, a := range args {
+		if a == "--json" || a == "-json" || a == "--json=true" {
+			deps.JSON = true
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	args = filtered
 	if len(args) == 0 {
 		printUsage(deps.Out)
 		return nil
@@ -86,8 +98,13 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		printUsage(deps.Out)
 		return nil
 	case "version", "--version":
+		if deps.JSON {
+			return writeJSON(deps.Out, map[string]string{"version": Version})
+		}
 		fmt.Fprintf(deps.Out, "exorig %s\n", Version)
 		return nil
+	case "mcp":
+		return runMCP(ctx, args[1:], deps)
 	case "login":
 		return runLogin(ctx, args[1:], deps)
 	case "whoami":
@@ -118,13 +135,15 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `exorig - Multi-Tenant Cloud Agent Workstation CLI
 
 Usage:
-  exorig <command> [subcommand] [flags]
+  exorig [--json] <command> [subcommand] [flags]
 
 Commands:
-  login                                Authenticate via unified Cognito/Web OIDC (auth.exorig.dev)
-  whoami                               Show authenticated operator, tenant claim, and session metadata
-  status                               Show tenant L0 realtime budget usage and active workers
+  mcp                                  Start stdio Model Context Protocol (MCP) server for coding agents
+  login                                Authenticate via unified WorkOS/Cognito OIDC
+  whoami                               Show authenticated operator, tenant claim, and onboarding status
+  status                               Show tenant realtime budget usage and active workers
   tenant status                        Show tenant profile, monthly budget limit, and concurrency cap
+  tenant bootstrap [flags]             Create initial workspace (bootstrap administrator only)
   tenant invite create [flags]         Generate a single-use invite code for a new tenant (admin)
   tenant redeem <code>                 Redeem an invite code to provision/join a tenant
   project list                         List projects and mounted repositories in your workspace
@@ -203,10 +222,27 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	return nil
 }
 
-func runWhoami(_ context.Context, args []string, deps Dependencies) error {
+func runMCP(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	srv := mcp.NewServer(mcp.Options{
+		ServerVersion: Version,
+		SessionPath:   deps.SessionPath,
+		HTTPClient:    deps.HTTPClient,
+		Now:           deps.Now,
+		Getenv:        deps.Getenv,
+		HomeDir:       deps.HomeDir,
+	})
+	return srv.Serve(ctx, deps.In, deps.Out)
+}
+
+func runWhoami(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("whoami", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -216,18 +252,38 @@ func runWhoami(_ context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 
-	if *asJSON {
+	needsOnboarding := sess.TenantID == ""
+	isAdmin := false
+	if !sess.IsExpired(deps.Now()) && sess.APIBaseURL != "" && deps.HTTPClient != nil {
+		token := sess.IDToken
+		if sess.AuthProvider == config.AuthProviderWorkOS || token == "" {
+			token = sess.AccessToken
+		}
+		client := api.NewClient(sess.APIBaseURL, token, sess.TenantID)
+		client.HTTPClient = deps.HTTPClient
+		if me, merr := client.GetMe(ctx); merr == nil {
+			needsOnboarding = me.NeedsOnboarding
+			isAdmin = me.IsAdmin
+			if me.TenantID != "" {
+				sess.TenantID = me.TenantID
+			}
+		}
+	}
+
+	if *asJSON || deps.JSON {
 		return writeJSON(deps.Out, map[string]any{
-			"tenant_id":     sess.TenantID,
-			"org_id":        sess.OrgID,
-			"sub":           sess.Subject,
-			"email":         sess.Email,
-			"name":          sess.Name,
-			"api_base_url":  sess.APIBaseURL,
-			"auth_provider": fallbackStr(sess.AuthProvider, config.AuthProviderCognito),
-			"auth_flow":     sess.AuthFlow,
-			"expires_at":    sess.ExpiresAt,
-			"expired":       sess.IsExpired(deps.Now()),
+			"tenant_id":        sess.TenantID,
+			"org_id":           sess.OrgID,
+			"sub":              sess.Subject,
+			"email":            sess.Email,
+			"name":             sess.Name,
+			"api_base_url":     sess.APIBaseURL,
+			"auth_provider":    fallbackStr(sess.AuthProvider, config.AuthProviderCognito),
+			"auth_flow":        sess.AuthFlow,
+			"needs_onboarding": needsOnboarding,
+			"is_admin":         isAdmin,
+			"expires_at":       sess.ExpiresAt,
+			"expired":          sess.IsExpired(deps.Now()),
 		})
 	}
 
@@ -246,7 +302,7 @@ func runWhoami(_ context.Context, args []string, deps Dependencies) error {
 func runStatus(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -285,11 +341,13 @@ func runStatus(ctx context.Context, args []string, deps Dependencies) error {
 
 func runTenant(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("tenant requires a subcommand: status | invite | redeem")
+		return errors.New("tenant requires a subcommand: status | bootstrap | invite | redeem")
 	}
 	switch args[0] {
 	case "status":
 		return runTenantStatus(ctx, args[1:], deps)
+	case "bootstrap":
+		return runTenantBootstrap(ctx, args[1:], deps)
 	case "invite":
 		if len(args) < 2 || args[1] != "create" {
 			return errors.New("usage: exorig tenant invite create [--budget 150] [--max-workers 4]")
@@ -298,14 +356,55 @@ func runTenant(ctx context.Context, args []string, deps Dependencies) error {
 	case "redeem":
 		return runTenantRedeem(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown tenant subcommand %q (expected status, invite, or redeem)", args[0])
+		return fmt.Errorf("unknown tenant subcommand %q (expected status, bootstrap, invite, or redeem)", args[0])
 	}
+}
+
+func runTenantBootstrap(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("tenant bootstrap", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	name := fs.String("name", "My ExoRig Workspace", "Workspace display name")
+	budget := fs.Float64("budget", 150, "Monthly USD budget limit")
+	maxWorkers := fs.Int("max-workers", 4, "Maximum concurrent machines")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *budget <= 0 {
+		return errors.New("--budget must be greater than 0")
+	}
+	if *maxWorkers <= 0 {
+		return errors.New("--max-workers must be greater than 0")
+	}
+
+	client, sess, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	profile, err := client.BootstrapWorkspace(ctx, api.BootstrapWorkspaceRequest{
+		WorkspaceName:         strings.TrimSpace(*name),
+		BudgetUSDMonthly:      *budget,
+		MaxConcurrentMachines: *maxWorkers,
+	})
+	if err != nil {
+		return err
+	}
+	if profile.TenantID != "" {
+		sess.TenantID = profile.TenantID
+		_ = config.SaveSession(deps.SessionPath, sess)
+	}
+	if *asJSON || deps.JSON {
+		return writeJSON(deps.Out, profile)
+	}
+	fmt.Fprintf(deps.Out, "Bootstrapped workspace %s (%s) budget=$%.2f/mo max_workers=%d\n",
+		profile.TenantID, fallbackStr(profile.Name, profile.TenantID), profile.BudgetUSDMonthly, profile.MaxConcurrentMachines)
+	return nil
 }
 
 func runTenantStatus(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("tenant status", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -343,7 +442,7 @@ func runTenantInviteCreate(ctx context.Context, args []string, deps Dependencies
 	budget := fs.Float64("budget", 150, "Default monthly USD budget limit for invited tenant")
 	maxWorkers := fs.Int("max-workers", 4, "Maximum concurrent workers for invited tenant")
 	expiresHours := fs.Int("expires-hours", 72, "Invite expiration window in hours")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -386,7 +485,7 @@ func runTenantRedeem(ctx context.Context, args []string, deps Dependencies) erro
 	fs := flag.NewFlagSet("tenant redeem", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	tenantName := fs.String("name", "", "Optional display name for the new tenant")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -443,7 +542,7 @@ func runBYOK(ctx context.Context, args []string, deps Dependencies) error {
 func runBYOKList(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("byok list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -479,7 +578,7 @@ func runBYOKSet(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("byok set", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	fromEnv := fs.String("from-env", "", "Read API key securely from the named environment variable")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -528,7 +627,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 	provider, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("byok delete", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -581,33 +680,87 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 
 	projectID := fs.String("project", "", "Optional project ID to associate this worker with")
 	agent := fs.String("agent", "claude-code", "Agent adapter: claude-code|codex|antigravity")
+	preset := fs.String("preset", "", "Optional machine preset: code-cpu|gpu-render|desktop-gpu")
 	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
 	provider := fs.String("provider", "auto", "Compute provider: auto|aws-ec2|modal")
-	osName := fs.String("os", "linux", "Machine OS: windows|linux")
-	compute := fs.String("compute", "cpu-small", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
-	display := fs.String("display", "headless", "Display mode: headless|virtual-gui")
+	osName := fs.String("os", "", "Machine OS: windows|linux")
+	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
+	display := fs.String("display", "", "Display mode: headless|virtual-gui")
 	pricing := fs.String("pricing", "spot", "Pricing mode: spot|on-demand")
 	name := fs.String("name", "", "Optional worker name")
 	imageID := fs.String("image-id", "", "Optional golden AMI ID")
 	scratchNVMe := fs.Bool("scratch-nvme", false, "Attach local NVMe scratch disk")
 	ttlIdle := fs.Int("ttl-idle", 20, "Idle timeout in minutes")
 	ttlMax := fs.Int("ttl-max", 240, "Max lifetime in minutes")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	resolvedOS := *osName
+	resolvedCompute := *compute
+	resolvedDisplay := *display
+	resolvedScratch := *scratchNVMe
+	if *preset != "" {
+		if err := validateEnum("--preset", *preset, validPresets); err != nil {
+			return err
+		}
+		switch *preset {
+		case "code-cpu":
+			if resolvedOS == "" {
+				resolvedOS = "linux"
+			}
+			if resolvedCompute == "" {
+				resolvedCompute = "cpu-small"
+			}
+			if resolvedDisplay == "" {
+				resolvedDisplay = "headless"
+			}
+		case "gpu-render":
+			if resolvedOS == "" {
+				resolvedOS = "linux"
+			}
+			if resolvedCompute == "" {
+				resolvedCompute = "gpu-l4"
+			}
+			if resolvedDisplay == "" {
+				resolvedDisplay = "headless"
+			}
+			resolvedScratch = true
+		case "desktop-gpu":
+			if resolvedOS == "" {
+				resolvedOS = "windows"
+			}
+			if resolvedCompute == "" {
+				resolvedCompute = "gpu-l4"
+			}
+			if resolvedDisplay == "" {
+				resolvedDisplay = "virtual-gui"
+			}
+			resolvedScratch = true
+		}
+	}
+	if resolvedOS == "" {
+		resolvedOS = "linux"
+	}
+	if resolvedCompute == "" {
+		resolvedCompute = "cpu-small"
+	}
+	if resolvedDisplay == "" {
+		resolvedDisplay = "headless"
+	}
+
 	if err := validateEnum("--agent", *agent, validAgents); err != nil {
 		return err
 	}
-	if err := validateEnum("--os", *osName, validOS); err != nil {
+	if err := validateEnum("--os", resolvedOS, validOS); err != nil {
 		return err
 	}
-	if err := validateEnum("--compute", *compute, validCompute); err != nil {
+	if err := validateEnum("--compute", resolvedCompute, validCompute); err != nil {
 		return err
 	}
-	if err := validateEnum("--display", *display, validDisplay); err != nil {
+	if err := validateEnum("--display", resolvedDisplay, validDisplay); err != nil {
 		return err
 	}
 	if err := validateEnum("--pricing", *pricing, validPricing); err != nil {
@@ -628,12 +781,12 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Agent:          *agent,
 		CredentialID:   strings.TrimSpace(*credentialID),
 		Provider:       *provider,
-		OS:             *osName,
-		Compute:        *compute,
-		Display:        *display,
+		OS:             resolvedOS,
+		Compute:        resolvedCompute,
+		Display:        resolvedDisplay,
 		Pricing:        *pricing,
 		ImageID:        *imageID,
-		ScratchNVMe:    *scratchNVMe,
+		ScratchNVMe:    resolvedScratch,
 		TTLIdleMinutes: *ttlIdle,
 		TTLMaxMinutes:  *ttlMax,
 	})
@@ -654,7 +807,7 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 	fs := flag.NewFlagSet("worker list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	projectID := fs.String("project", "", "Optional project ID filter")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -676,7 +829,7 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 func runWorkerStop(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("worker stop", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -706,7 +859,7 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	fs := flag.NewFlagSet("worker resume", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	agent := fs.String("agent", "", "Optional target agent adapter to switch to: claude-code|codex|antigravity")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -744,7 +897,7 @@ func runDCV(ctx context.Context, args []string, deps Dependencies) error {
 	fs.SetOutput(deps.ErrOut)
 	ttl := fs.Int("ttl", 30, "NICE DCV ticket TTL in minutes")
 	noOpen := fs.Bool("no-open", false, "Print DCV URL without launching browser")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -794,7 +947,7 @@ func runCheckpointList(ctx context.Context, args []string, deps Dependencies) er
 	fs := flag.NewFlagSet("checkpoint list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	projectID := fs.String("project", "", "Optional project ID filter")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -841,7 +994,7 @@ func runProject(ctx context.Context, args []string, deps Dependencies) error {
 func runProjectList(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("project list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -873,7 +1026,7 @@ func runProjectCreate(ctx context.Context, args []string, deps Dependencies) err
 	preset := fs.String("preset", "code-cpu", "Default machine preset: code-cpu|gpu-render|desktop-gpu")
 	agent := fs.String("agent", "claude-code", "Default coding agent: claude-code|codex|antigravity")
 	desc := fs.String("description", "", "Optional project description")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -921,7 +1074,7 @@ func runProjectRepoAdd(ctx context.Context, args []string, deps Dependencies) er
 	mountPath := fs.String("mount", "", "Workspace relative mount path (required)")
 	branch := fs.String("branch", "main", "Default Git branch")
 	policy := fs.String("policy", "inline", "Large file policy: inline|git-lfs|manifest-pointer")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -995,7 +1148,7 @@ func runCredentialsList(ctx context.Context, args []string, deps Dependencies) e
 	fs := flag.NewFlagSet("credentials list", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	providerFlag := fs.String("provider", "", "Optional provider filter: anthropic|openai|google (or claude|codex|antigravity)")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1042,7 +1195,7 @@ func runCredentialsAdd(ctx context.Context, args []string, deps Dependencies) er
 	fromEnv := fs.String("from-env", "", "Read secret/bundle from the named environment variable")
 	fromFile := fs.String("from-file", "", "Read secret/bundle from the given file path")
 	isDefault := fs.Bool("default", false, "Set this account as default for its provider")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -1104,7 +1257,7 @@ func runCredentialsSync(ctx context.Context, args []string, deps Dependencies) e
 	label := fs.String("label", "", "Account label (required, e.g. 'Codex Pro #1')")
 	fromFile := fs.String("from-file", "", "Optional explicit path to local credential file")
 	isDefault := fs.Bool("default", false, "Set this account as default for its provider")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -1238,7 +1391,7 @@ func runCredentialsSetDefault(ctx context.Context, args []string, deps Dependenc
 	credID, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("credentials set-default", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -1270,7 +1423,7 @@ func runCredentialsDelete(ctx context.Context, args []string, deps Dependencies)
 	credID, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("credentials delete", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
@@ -1325,7 +1478,7 @@ func runCheckpointExport(ctx context.Context, args []string, deps Dependencies) 
 	fs.SetOutput(deps.ErrOut)
 	policy := fs.String("policy", "manifest-pointer", "Large file policy: inline|git-lfs|manifest-pointer")
 	targetGit := fs.String("target-git", "", "Optional target external Git URL")
-	asJSON := fs.Bool("json", false, "Output JSON")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
