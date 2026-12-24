@@ -88,4 +88,10 @@ export interface MachineProvider {
   stop(machineId: string): Promise<void>;
   start?(machineId: string): Promise<MachineHandle>;
   destroy(machineId: string): Promise<void>;
+  registerHydratedMachine?(
+    machineId: string,
+    provider: 'aws-ec2' | 'modal',
+    isGpu: boolean,
+    spec?: MachineSpec,
+  ): void;
 }

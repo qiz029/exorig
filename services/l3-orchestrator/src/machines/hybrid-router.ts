@@ -113,6 +113,39 @@ export class HybridMachineRouter implements MachineProvider {
     return total;
   }
 
+  /**
+   * Registers a machine hydrated from persistent WorkerStore after Hub restart
+   * so stop/destroy/exec/quota tracking dispatch to the exact backing provider.
+   */
+  registerHydratedMachine(
+    machineId: string,
+    provider: 'aws-ec2' | 'modal',
+    isGpu: boolean,
+    spec?: MachineSpec,
+  ): void {
+    if (!machineId) return;
+    const resolvedSpec: MachineSpec = spec
+      ? { ...spec }
+      : {
+          os: 'linux',
+          compute: isGpu ? 'gpu-l4' : 'cpu-small',
+          display: 'headless',
+          scratchNvme: false,
+          pricing: 'on-demand',
+          imageId: '',
+          ttlIdleMinutes: 20,
+          ttlMaxMinutes: 240,
+        };
+    this.tracked.set(machineId, {
+      machineId,
+      provider,
+      spec: resolvedSpec,
+      active: true,
+      gpuVcpus: isGpu ? (gpuVcpusForSpec(resolvedSpec) || 4) : 0,
+      isGpu,
+    });
+  }
+
   decideRoute(spec: MachineSpec): RoutingDecision {
     const requested = spec.provider ?? 'auto';
     const isGpu = isGpuSpec(spec);

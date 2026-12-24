@@ -738,11 +738,7 @@ export class ModalMachineProvider implements MachineProvider {
   }
 
   async stop(machineId: string): Promise<void> {
-    const sb = this.sandboxes.get(machineId);
-    if (sb) {
-      await sb.terminate();
-      this.sandboxes.delete(machineId);
-    }
+    await this.terminateSandbox(machineId);
     const handle = this.handles.get(machineId);
     if (handle) {
       handle.status = 'stopped';
@@ -760,20 +756,50 @@ export class ModalMachineProvider implements MachineProvider {
   }
 
   async destroy(machineId: string): Promise<void> {
-    const sb = this.sandboxes.get(machineId);
-    if (sb) {
-      await sb.terminate();
-      this.sandboxes.delete(machineId);
-    }
+    await this.terminateSandbox(machineId);
     const handle = this.handles.get(machineId);
     if (handle) {
       handle.status = 'terminated';
     }
   }
 
+  async terminate(machineId: string): Promise<void> {
+    await this.destroy(machineId);
+  }
+
+  async status(machineId: string): Promise<MachineHandle['status']> {
+    const handle = this.handles.get(machineId);
+    if (handle && (handle.status === 'stopped' || handle.status === 'terminated')) {
+      return handle.status;
+    }
+    try {
+      await this.resolveSandbox(machineId);
+      return 'running';
+    } catch (err) {
+      if (isModalSandboxNotFoundError(err)) {
+        if (handle) handle.status = 'terminated';
+        return 'terminated';
+      }
+      throw err;
+    }
+  }
+
   close(): void {
     this.client?.close?.();
     this.client = undefined;
+  }
+
+  private async terminateSandbox(machineId: string): Promise<void> {
+    try {
+      const sb = await this.resolveSandbox(machineId);
+      await sb.terminate();
+    } catch (err) {
+      if (!isModalSandboxNotFoundError(err)) {
+        throw err;
+      }
+    } finally {
+      this.sandboxes.delete(machineId);
+    }
   }
 
   private async resolveSandbox(machineId: string): Promise<ModalSandboxLike> {
@@ -784,6 +810,20 @@ export class ModalMachineProvider implements MachineProvider {
     this.sandboxes.set(machineId, fetched);
     return fetched;
   }
+}
+
+function isModalSandboxNotFoundError(err: unknown): boolean {
+  const msg = (
+    err instanceof Error ? err.message : String(err ?? '')
+  ).toLowerCase();
+  return (
+    msg.includes('not found') ||
+    msg.includes('already terminated') ||
+    msg.includes('does not exist') ||
+    msg.includes('not_found') ||
+    msg.includes('404') ||
+    msg.includes('gone')
+  );
 }
 
 export type { Sandbox as ModalSdkSandbox };

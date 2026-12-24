@@ -197,9 +197,21 @@ interface WorkerRuntime {
   pendingDeferreds: Map<string, PendingApprovalDeferred>;
   injectedHandoff?: HandoffDocument;
   sidecarHttpUrl?: string;
+  sidecarWsUrl?: string;
   sidecarAuthToken?: string;
   lastMeteredAtMs?: number;
+  totalBilledSeconds?: number;
   totalCostUsd?: number;
+}
+
+export interface SidecarProbeResult {
+  reachable: boolean;
+  sessionRunning: boolean;
+}
+
+function deriveSidecarWsUrl(sidecarHttpUrl: string): string {
+  const base = sidecarHttpUrl.replace(/\/+$/, '');
+  return `${base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`;
 }
 
 export function isGpuCompute(compute: MachineSpec['compute']): boolean {
@@ -237,6 +249,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly fetchFn: typeof fetch;
   private readonly workers = new Map<string, WorkerRuntime>();
   private readonly snapshottingWorkers = new Set<string>();
+  private readonly reconnectingWorkers = new Set<string>();
   private readonly hardStoppingTenants = new Set<string>();
   private snapshotTimer?: NodeJS.Timeout;
   private costMeterTimer?: NodeJS.Timeout;
@@ -269,17 +282,26 @@ export class CoordinatorEngine extends EventEmitter {
 
   /**
    * Hydrates persisted worker records from WorkerStore (e.g. DynamoDB `exorig-workers`)
-   * so Hub restarts never lose worker history, sidecar URLs, or push capability.
+   * so Hub restarts never lose worker history, sidecar URLs, continuous billing,
+   * or live ACP sessions. Re-registers machines with HybridMachineRouter and
+   * auto-reconnects to still-running sidecars (or marks dead sandboxes stopped).
    */
   async hydrate(): Promise<number> {
     const persisted = await this.workerStore.listAllWorkers();
     let loaded = 0;
+    const toProbe: WorkerRuntime[] = [];
+
     for (const item of persisted) {
       if (this.workers.has(item.record.workerId)) continue;
       const record = toPublicWorkerRecord(item.record);
       const lastMeteredAtMs = item.lastMeteredAt
         ? Date.parse(item.lastMeteredAt)
         : undefined;
+      const sidecarWsUrl =
+        item.sidecarWsUrl ??
+        (item.sidecarHttpUrl
+          ? deriveSidecarWsUrl(item.sidecarHttpUrl)
+          : undefined);
       const rt: WorkerRuntime = {
         record,
         cwd: item.cwd || this.defaultCwd,
@@ -291,16 +313,60 @@ export class CoordinatorEngine extends EventEmitter {
         artifactUrls: [...(item.artifactUrls ?? [])],
         pendingDeferreds: new Map(),
         sidecarHttpUrl: item.sidecarHttpUrl,
+        sidecarWsUrl,
         sidecarAuthToken: item.sidecarAuthToken,
         lastMeteredAtMs:
           lastMeteredAtMs && Number.isFinite(lastMeteredAtMs)
             ? lastMeteredAtMs
             : undefined,
-        totalCostUsd: item.totalCostUsd,
+        totalBilledSeconds: item.totalBilledSeconds,
+        totalCostUsd: item.estimatedCostUsd ?? item.totalCostUsd,
       };
       this.workers.set(record.workerId, rt);
       loaded++;
+
+      if (
+        record.machineId &&
+        record.state !== 'stopped' &&
+        this.machineProvider.registerHydratedMachine
+      ) {
+        const provider =
+          record.actualProvider ??
+          record.actual_provider ??
+          (record.machineId.startsWith('sb-') ? 'modal' : 'aws-ec2');
+        if (provider === 'modal' || provider === 'aws-ec2') {
+          this.machineProvider.registerHydratedMachine(
+            record.machineId,
+            provider,
+            isGpuCompute(record.machineSpec.compute),
+            record.machineSpec,
+          );
+        }
+      }
+
+      if (
+        (record.state === 'running' || record.state === 'awaiting_approval') &&
+        rt.sidecarHttpUrl
+      ) {
+        toProbe.push(rt);
+      }
     }
+
+    for (const rt of toProbe) {
+      const probe = await this.probeSidecarSession(rt);
+      if (probe.reachable) {
+        // Keep running state + preserve persisted lastMeteredAtMs for continuous billing
+        await this.reconnectWorkerAcp(rt).catch(() => undefined);
+      } else {
+        // Sidecar is confirmed dead (sandbox terminated during downtime): finalize billing & mark stopped
+        await this.meterWorkerUsage(rt, Date.now(), true);
+        if (rt.record.state !== 'stopped') {
+          this.transition(rt, 'stopped', 'sidecar_unreachable_on_hydrate');
+        }
+        await this.persistWorker(rt);
+      }
+    }
+
     return loaded;
   }
 
@@ -320,6 +386,7 @@ export class CoordinatorEngine extends EventEmitter {
       const intervalMs = Math.max(1_000, Math.round(this.costMeterIntervalMs));
       this.costMeterTimer = setInterval(() => {
         void this.runCostMeteringTick().catch(() => undefined);
+        void this.runReconnectSweep().catch(() => undefined);
       }, intervalMs);
       this.costMeterTimer.unref?.();
     }
@@ -334,6 +401,22 @@ export class CoordinatorEngine extends EventEmitter {
       clearInterval(this.costMeterTimer);
       this.costMeterTimer = undefined;
     }
+  }
+
+  async runReconnectSweep(): Promise<number> {
+    let reconnected = 0;
+    for (const rt of this.workers.values()) {
+      if (rt.record.state !== 'running') continue;
+      if (rt.client?.isConnected) continue;
+      if (!rt.sidecarHttpUrl) continue;
+      if (this.reconnectingWorkers.has(rt.record.workerId)) continue;
+      const probe = await this.probeSidecarSession(rt);
+      if (probe.reachable) {
+        const ok = await this.reconnectWorkerAcp(rt).catch(() => false);
+        if (ok) reconnected++;
+      }
+    }
+    return reconnected;
   }
 
   async runPeriodicSnapshotSweep(): Promise<number> {
@@ -509,19 +592,39 @@ export class CoordinatorEngine extends EventEmitter {
         `Worker "${workerId}" must be in "running" state to accept prompts (current: ${rt.record.state})`,
       );
     }
+    if (!rt.client?.isConnected && rt.sidecarHttpUrl) {
+      await this.reconnectWorkerAcp(rt).catch(() => false);
+    }
     if (!rt.client || !rt.record.acpSessionId) {
       throw new Error(`Worker "${workerId}" does not have an active ACP session`);
     }
 
-    const res = await rt.client.sessionPrompt({
-      sessionId: rt.record.acpSessionId,
-      prompt: [{ type: 'text', text }],
-      profile: rt.record.agentProfile,
-    });
+    try {
+      const res = await rt.client.sessionPrompt({
+        sessionId: rt.record.acpSessionId,
+        prompt: [{ type: 'text', text }],
+        profile: rt.record.agentProfile,
+      });
 
-    rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
-    await this.captureSnapshot(rt, 'turn_completed');
-    return res;
+      rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
+      await this.captureSnapshot(rt, 'turn_completed');
+      return res;
+    } catch (err) {
+      const probe = await this.probeSidecarSession(rt);
+      if (probe.reachable) {
+        rt.client = undefined;
+        this.emit('worker_reconnecting', {
+          workerId: rt.record.workerId,
+          tenantId: rt.record.tenantId,
+          sessionId: rt.record.acpSessionId,
+          sessionRunning: probe.sessionRunning,
+          reason: 'mid_turn_prompt_disconnect',
+          timestamp: new Date().toISOString(),
+        });
+        void this.reconnectWorkerAcp(rt).catch(() => undefined);
+      }
+      throw err;
+    }
   }
 
   async pushWorker(
@@ -725,7 +828,18 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.state === 'awaiting_approval'
     ) {
       this.transition(rt, 'snapshotting', options?.reason ?? 'stop_requested');
-      await this.captureSnapshot(rt, options?.reason ?? 'stop_requested');
+      try {
+        await this.captureSnapshot(rt, options?.reason ?? 'stop_requested');
+      } catch (err) {
+        // Never allow a snapshot upload failure on a dead/unreachable sidecar to leak compute
+        this.emit('snapshot_warning', {
+          workerId: rt.record.workerId,
+          tenantId: rt.record.tenantId,
+          reason: options?.reason ?? 'stop_requested',
+          error: err instanceof Error ? err.message : String(err),
+          timestamp: new Date().toISOString(),
+        });
+      }
     }
 
     if (rt.client) {
@@ -802,7 +916,22 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.machineId &&
         this.machineProvider.start
       ) {
-        handle = await this.machineProvider.start(rt.record.machineId);
+        try {
+          handle = await this.machineProvider.start(rt.record.machineId);
+        } catch (err) {
+          if (
+            (rt.record.actualProvider ?? rt.record.actual_provider) ===
+              'modal' ||
+            rt.record.machineId.startsWith('sb-')
+          ) {
+            handle = await this.machineProvider.spawn(rt.record.tenantId, {
+              ...rt.record.machineSpec,
+              workerId: rt.record.workerId,
+            });
+          } else {
+            throw err;
+          }
+        }
       } else {
         handle = await this.machineProvider.spawn(rt.record.tenantId, {
           ...rt.record.machineSpec,
@@ -812,6 +941,11 @@ export class CoordinatorEngine extends EventEmitter {
 
       rt.record.machineId = handle.machineId;
       rt.sidecarHttpUrl = handle.sidecarHttpUrl;
+      rt.sidecarWsUrl =
+        handle.sidecarWsUrl ??
+        (handle.sidecarHttpUrl
+          ? deriveSidecarWsUrl(handle.sidecarHttpUrl)
+          : undefined);
       if (handle.sidecarAuthToken) {
         rt.sidecarAuthToken = handle.sidecarAuthToken;
       }
@@ -832,24 +966,10 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.workerId,
       );
 
-      // Real cloud sidecar bootstrap sequence (skipped gracefully when no HTTP sidecar URL)
+      // Real cloud sidecar bootstrap sequence (strict order: creds -> workspace/bootstrap -> snapshot/restore)
+      // so workspace overlays apply cleanly onto freshly cloned repos and injected credentials are never overwritten.
       if (rt.sidecarHttpUrl) {
-        if (latestSnapshot && this.snapshotStore.createDownloadUrl) {
-          const downloadUrl = await this.snapshotStore.createDownloadUrl(
-            rt.record.tenantId,
-            rt.record.workerId,
-            latestSnapshot.seq,
-          );
-          if (downloadUrl) {
-            await this.postSidecarJson(
-              rt.sidecarHttpUrl,
-              '/snapshot/restore',
-              rt.sidecarAuthToken,
-              { download_url: downloadUrl },
-            );
-          }
-        }
-
+        // 1. Inject fresh decrypted credentials
         const credId = rt.record.credential_id ?? rt.record.credentialId;
         if (credId && this.resolveCredentialPayload) {
           const payload = await this.resolveCredentialPayload(
@@ -875,6 +995,7 @@ export class CoordinatorEngine extends EventEmitter {
           }
         }
 
+        // 2. Clone clean base repo(s) from GitHub
         const projectId = rt.record.project_id ?? rt.record.projectId;
         if (projectId && this.resolveProjectBootstrap) {
           const bootstrap = await this.resolveProjectBootstrap(
@@ -901,31 +1022,33 @@ export class CoordinatorEngine extends EventEmitter {
             }
           }
         }
+
+        // 3. Apply snapshot bundle (state/, agent_homes/, workspace/ unpushed commits + diffs + untracked files)
+        if (latestSnapshot && this.snapshotStore.createDownloadUrl) {
+          const downloadUrl = await this.snapshotStore.createDownloadUrl(
+            rt.record.tenantId,
+            rt.record.workerId,
+            latestSnapshot.seq,
+          );
+          if (downloadUrl) {
+            await this.postSidecarJson(
+              rt.sidecarHttpUrl,
+              '/snapshot/restore',
+              rt.sidecarAuthToken,
+              { download_url: downloadUrl },
+            );
+          }
+        }
       }
 
-      const wsUrl = handle.sidecarWsUrl;
+      const wsUrl = rt.sidecarWsUrl;
       if (!wsUrl) {
         throw new Error(
           `Machine "${handle.machineId}" did not expose a sidecarWsUrl`,
         );
       }
 
-      const client = this.acpClientFactory(wsUrl, rt.sidecarAuthToken);
-      client.on('session_update', (update: AcpSessionUpdateParams) => {
-        this.emit('acp_session_update', {
-          type: 'acp_session_update',
-          tenantId: rt.record.tenantId,
-          workerId: rt.record.workerId,
-          agentProfile: rt.record.agentProfile,
-          payload: update,
-          timestamp: new Date().toISOString(),
-        } satisfies AcpStreamEvent);
-      });
-
-      client.setPermissionHandler((params) =>
-        this.handlePermissionRequest(rt, params),
-      );
-
+      const client = this.createBoundAcpClient(rt, wsUrl);
       await client.connect();
       rt.client = client;
 
@@ -996,29 +1119,12 @@ export class CoordinatorEngine extends EventEmitter {
         );
       }
 
+      // Persist running worker state + sidecar/session/billing metadata BEFORE dispatching initial objective!
       this.transition(rt, 'running', `session_ready:${resumeMode}`);
       if ((rt.record.actualProvider ?? rt.record.actual_provider) === 'modal') {
-        rt.lastMeteredAtMs = Date.now();
+        rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
       }
       await this.persistWorker(rt);
-
-      // Dispatch initial objective automatically on live sidecar workers when non-empty
-      // and immediately auto-snapshot after the turn completes.
-      if (
-        opts.dispatchInitialObjective &&
-        rt.sidecarHttpUrl &&
-        rt.record.objective.trim().length > 0
-      ) {
-        const res = await client.sessionPrompt({
-          sessionId,
-          profile: rt.record.agentProfile,
-          prompt: [{ type: 'text', text: rt.record.objective }],
-        });
-        rt.completedSteps.push(
-          `objective:${rt.record.objective.slice(0, 80)} (${res.stopReason})`,
-        );
-        await this.captureSnapshot(rt, 'turn_completed');
-      }
     } catch (err) {
       if (rt.client) {
         await rt.client.close().catch(() => undefined);
@@ -1029,6 +1135,179 @@ export class CoordinatorEngine extends EventEmitter {
       }
       await this.persistWorker(rt).catch(() => undefined);
       throw err;
+    }
+
+    // Dispatch initial objective OUTSIDE boot_failed catch so a mid-turn WS disconnect
+    // while the sidecar job is still running NEVER marks the worker as 'stopped'!
+    if (
+      opts.dispatchInitialObjective &&
+      rt.sidecarHttpUrl &&
+      rt.client &&
+      rt.record.acpSessionId &&
+      rt.record.objective.trim().length > 0
+    ) {
+      try {
+        const res = await rt.client.sessionPrompt({
+          sessionId: rt.record.acpSessionId,
+          profile: rt.record.agentProfile,
+          prompt: [{ type: 'text', text: rt.record.objective }],
+        });
+        rt.completedSteps.push(
+          `objective:${rt.record.objective.slice(0, 80)} (${res.stopReason})`,
+        );
+        await this.captureSnapshot(rt, 'turn_completed');
+      } catch (err) {
+        const probe = await this.probeSidecarSession(rt);
+        if (probe.reachable) {
+          // Sidecar / agent subprocess is still alive — keep worker running and reconnect in background!
+          rt.client = undefined;
+          this.emit('worker_reconnecting', {
+            workerId: rt.record.workerId,
+            tenantId: rt.record.tenantId,
+            sessionId: rt.record.acpSessionId,
+            sessionRunning: probe.sessionRunning,
+            reason: 'mid_turn_disconnect',
+            timestamp: new Date().toISOString(),
+          });
+          void this.reconnectWorkerAcp(rt).catch(() => undefined);
+          return;
+        }
+        // Sidecar genuinely died mid-turn
+        await this.meterWorkerUsage(rt, Date.now(), true);
+        if (rt.client) {
+          await rt.client.close().catch(() => undefined);
+          rt.client = undefined;
+        }
+        if (rt.record.state !== 'stopped') {
+          this.transition(rt, 'stopped', 'sidecar_lost_mid_turn');
+        }
+        await this.persistWorker(rt).catch(() => undefined);
+        throw err;
+      }
+    }
+  }
+
+  private createBoundAcpClient(rt: WorkerRuntime, wsUrl: string): AcpClient {
+    const client = this.acpClientFactory(wsUrl, rt.sidecarAuthToken);
+    client.on('session_update', (update: AcpSessionUpdateParams) => {
+      this.emit('acp_session_update', {
+        type: 'acp_session_update',
+        tenantId: rt.record.tenantId,
+        workerId: rt.record.workerId,
+        agentProfile: rt.record.agentProfile,
+        payload: update,
+        timestamp: new Date().toISOString(),
+      } satisfies AcpStreamEvent);
+    });
+    client.on('close', () => {
+      if (rt.client === client) {
+        rt.client = undefined;
+      }
+    });
+    client.setPermissionHandler((params) =>
+      this.handlePermissionRequest(rt, params),
+    );
+    return client;
+  }
+
+  private async probeSidecarSession(
+    rt: WorkerRuntime,
+  ): Promise<SidecarProbeResult> {
+    if (!rt.sidecarHttpUrl) {
+      return { reachable: false, sessionRunning: false };
+    }
+    const base = rt.sidecarHttpUrl.replace(/\/+$/, '');
+    try {
+      const healthRes = await this.fetchFn(`${base}/healthz`, {
+        method: 'GET',
+      });
+      if (!healthRes.ok) {
+        return { reachable: false, sessionRunning: false };
+      }
+    } catch {
+      return { reachable: false, sessionRunning: false };
+    }
+
+    let sessionRunning = false;
+    if (rt.record.acpSessionId) {
+      try {
+        const sessRes = await this.fetchFn(
+          `${base}/sessions/${encodeURIComponent(rt.record.acpSessionId)}`,
+          {
+            method: 'GET',
+            headers: rt.sidecarAuthToken
+              ? { Authorization: `Bearer ${rt.sidecarAuthToken}` }
+              : undefined,
+          },
+        );
+        if (sessRes.ok) {
+          const data = (await sessRes.json().catch(() => ({}))) as {
+            running?: boolean;
+          };
+          sessionRunning = Boolean(data.running);
+        }
+      } catch {
+        // /healthz already confirmed sidecar is reachable
+      }
+    }
+    return { reachable: true, sessionRunning };
+  }
+
+  async reconnectWorkerAcp(rt: WorkerRuntime): Promise<boolean> {
+    if (rt.record.state !== 'running' && rt.record.state !== 'awaiting_approval') {
+      return false;
+    }
+    if (rt.client?.isConnected) {
+      return true;
+    }
+    const wsUrl =
+      rt.sidecarWsUrl ??
+      (rt.sidecarHttpUrl ? deriveSidecarWsUrl(rt.sidecarHttpUrl) : undefined);
+    if (!wsUrl) {
+      return false;
+    }
+    if (this.reconnectingWorkers.has(rt.record.workerId)) {
+      return false;
+    }
+
+    this.reconnectingWorkers.add(rt.record.workerId);
+    try {
+      const client = this.createBoundAcpClient(rt, wsUrl);
+      await client.connect();
+      const initResult = await client.initialize();
+
+      if (
+        rt.record.acpSessionId &&
+        initResult.agentCapabilities?.loadSession === true
+      ) {
+        const loaded = await client.sessionLoad({
+          sessionId: rt.record.acpSessionId,
+          cwd: rt.cwd,
+          mcpServers: rt.mcpServers,
+          profile: rt.record.agentProfile,
+        });
+        rt.record.acpSessionId = loaded.sessionId;
+      } else {
+        const created = await client.sessionNew({
+          cwd: rt.cwd,
+          mcpServers: rt.mcpServers,
+          profile: rt.record.agentProfile,
+        });
+        rt.record.acpSessionId = created.sessionId;
+      }
+
+      rt.client = client;
+      rt.record.updatedAt = new Date().toISOString();
+      await this.persistWorker(rt);
+      this.emit('worker_reconnected', {
+        workerId: rt.record.workerId,
+        tenantId: rt.record.tenantId,
+        sessionId: rt.record.acpSessionId,
+        timestamp: rt.record.updatedAt,
+      });
+      return true;
+    } finally {
+      this.reconnectingWorkers.delete(rt.record.workerId);
     }
   }
 
@@ -1216,12 +1495,16 @@ export class CoordinatorEngine extends EventEmitter {
     rt.lastMeteredAtMs = stopping ? undefined : nowMs;
     if (elapsedMs <= 0) return false;
 
+    const elapsedSeconds = elapsedMs / 1_000;
     const hourlyRate = modalHourlyRateUsd(rt.record.machineSpec);
     const deltaUsd = Number(
       (hourlyRate * (elapsedMs / 3_600_000)).toFixed(6),
     );
     if (deltaUsd <= 0) return false;
 
+    rt.totalBilledSeconds = Number(
+      ((rt.totalBilledSeconds ?? 0) + elapsedSeconds).toFixed(3),
+    );
     rt.totalCostUsd = Number(((rt.totalCostUsd ?? 0) + deltaUsd).toFixed(6));
     const updated = await this.recordUsageUsd(rt.record.tenantId, deltaUsd);
     await this.persistWorker(rt);
@@ -1254,12 +1537,16 @@ export class CoordinatorEngine extends EventEmitter {
       completedSteps: [...rt.completedSteps],
       artifactUrls: [...rt.artifactUrls],
       ...(rt.sidecarHttpUrl ? { sidecarHttpUrl: rt.sidecarHttpUrl } : {}),
+      ...(rt.sidecarWsUrl ? { sidecarWsUrl: rt.sidecarWsUrl } : {}),
       ...(rt.sidecarAuthToken ? { sidecarAuthToken: rt.sidecarAuthToken } : {}),
       ...(rt.lastMeteredAtMs
         ? { lastMeteredAt: new Date(rt.lastMeteredAtMs).toISOString() }
         : {}),
+      ...(typeof rt.totalBilledSeconds === 'number'
+        ? { totalBilledSeconds: rt.totalBilledSeconds }
+        : {}),
       ...(typeof rt.totalCostUsd === 'number'
-        ? { totalCostUsd: rt.totalCostUsd }
+        ? { estimatedCostUsd: rt.totalCostUsd, totalCostUsd: rt.totalCostUsd }
         : {}),
     };
     await this.workerStore.putWorker(snapshot);

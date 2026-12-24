@@ -64,6 +64,22 @@ func (s *credentialRuntimeState) Env() []string {
 	return out
 }
 
+func (s *credentialRuntimeState) Files() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []string
+	for _, ic := range s.injected {
+		out = append(out, ic.Files...)
+	}
+	return out
+}
+
+func (s *credentialRuntimeState) HomeDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.homeDir
+}
+
 // Cleanup securely zero-fills and removes all injected 0600 credential files and clears env memory.
 func (s *credentialRuntimeState) Cleanup() {
 	s.mu.Lock()
@@ -293,8 +309,9 @@ func (s *sidecarServer) handleSessionGet(w http.ResponseWriter, r *http.Request)
 }
 
 type snapshotUploadRequest struct {
-	UploadURL string `json:"upload_url"`
-	StateDir  string `json:"state_dir,omitempty"`
+	UploadURL    string `json:"upload_url"`
+	StateDir     string `json:"state_dir,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
 }
 
 func (s *sidecarServer) handleSnapshotUpload(w http.ResponseWriter, r *http.Request) {
@@ -314,8 +331,18 @@ func (s *sidecarServer) handleSnapshotUpload(w http.ResponseWriter, r *http.Requ
 	if stateDir == "" {
 		stateDir = s.cfg.WorkspaceDir
 	}
+	wsDir := strings.TrimSpace(req.WorkspaceDir)
+	if wsDir == "" {
+		wsDir = s.cfg.WorkspaceDir
+	}
 
-	n, err := snapshot.UploadPresigned(r.Context(), s.httpClient, stateDir, req.UploadURL)
+	opts := snapshot.BundleOptions{
+		StateDir:                stateDir,
+		WorkspaceDir:            wsDir,
+		HomeDir:                 s.credState.HomeDir(),
+		ExcludedCredentialPaths: s.credState.Files(),
+	}
+	n, warnings, err := snapshot.UploadSnapshotBundlePresigned(r.Context(), s.httpClient, opts, req.UploadURL)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "invalid upload_url") || strings.Contains(err.Error(), "state_dir is required") {
@@ -324,15 +351,20 @@ func (s *sidecarServer) handleSnapshotUpload(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	writeJSONResponse(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status": "uploaded",
 		"bytes":  n,
-	})
+	}
+	if len(warnings) > 0 {
+		resp["warnings"] = warnings
+	}
+	writeJSONResponse(w, http.StatusOK, resp)
 }
 
 type snapshotRestoreRequest struct {
-	DownloadURL string `json:"download_url"`
-	TargetDir   string `json:"target_dir,omitempty"`
+	DownloadURL  string `json:"download_url"`
+	TargetDir    string `json:"target_dir,omitempty"`
+	WorkspaceDir string `json:"workspace_dir,omitempty"`
 }
 
 func (s *sidecarServer) handleSnapshotRestore(w http.ResponseWriter, r *http.Request) {
@@ -352,8 +384,18 @@ func (s *sidecarServer) handleSnapshotRestore(w http.ResponseWriter, r *http.Req
 	if targetDir == "" {
 		targetDir = s.cfg.WorkspaceDir
 	}
+	wsDir := strings.TrimSpace(req.WorkspaceDir)
+	if wsDir == "" {
+		wsDir = s.cfg.WorkspaceDir
+	}
 
-	extracted, err := snapshot.RestorePresigned(r.Context(), s.httpClient, req.DownloadURL, targetDir)
+	opts := snapshot.BundleOptions{
+		StateDir:                targetDir,
+		WorkspaceDir:            wsDir,
+		HomeDir:                 s.credState.HomeDir(),
+		ExcludedCredentialPaths: s.credState.Files(),
+	}
+	res, err := snapshot.RestoreSnapshotBundlePresigned(r.Context(), s.httpClient, req.DownloadURL, opts)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if strings.Contains(err.Error(), "invalid download_url") || strings.Contains(err.Error(), "target_dir is required") {
@@ -362,10 +404,17 @@ func (s *sidecarServer) handleSnapshotRestore(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	writeJSONResponse(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status":          "restored",
-		"extracted_files": extracted,
-	})
+		"extracted_files": res.ExtractedFiles,
+	}
+	if len(res.RestoredRepos) > 0 {
+		resp["restored_repos"] = res.RestoredRepos
+	}
+	if len(res.Warnings) > 0 {
+		resp["warnings"] = res.Warnings
+	}
+	writeJSONResponse(w, http.StatusOK, resp)
 }
 
 func decodeRequestJSON(r *http.Request, dst any) error {

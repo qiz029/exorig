@@ -387,3 +387,185 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 		t.Fatalf("expected ~/.codex/auth.json removed on sidecar cleanup")
 	}
 }
+
+func TestSidecarStopResumePreservesUnpushedCodeAndConversationsCredentialFree(t *testing.T) {
+	token := "sidecar-w15-bearer-token"
+	bareRepo := initBareRepoForSidecarTest(t)
+
+	var snapMu sync.Mutex
+	var snapBlob []byte
+	presignedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			snapMu.Lock()
+			snapBlob = body
+			snapMu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			snapMu.Lock()
+			data := append([]byte(nil), snapBlob...)
+			snapMu.Unlock()
+			_, _ = w.Write(data)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}))
+	defer presignedSrv.Close()
+
+	postJSON := func(srv *httptest.Server, path string, body any) (*http.Response, []byte) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		r, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", path, err)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		return r, raw
+	}
+
+	// --- Container #1 (before stop) ---
+	ws1, scratch1, home1 := t.TempDir(), t.TempDir(), t.TempDir()
+	sidecar1, err := newSidecarServer(serveConfig{
+		ListenAddr:   ":0",
+		Mode:         "headless",
+		WorkspaceDir: ws1,
+		ScratchDir:   scratch1,
+		Profile:      "claude-code",
+		AuthToken:    token,
+	}, home1, presignedSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sidecar1.Cleanup()
+	srv1 := httptest.NewServer(sidecar1)
+	defer srv1.Close()
+
+	// Inject credentials + bootstrap repo on Container #1.
+	r, raw := postJSON(srv1, "/credentials", map[string]string{
+		"provider":       "openai",
+		"auth_mode":      "oauth_subscription",
+		"secret_payload": `{"access_token":"OLD_CONTAINER_SECRET"}`,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("inject creds container1 failed: %d %s", r.StatusCode, string(raw))
+	}
+	r, raw = postJSON(srv1, "/workspace/bootstrap", map[string]any{
+		"repos": []map[string]string{
+			{"alias": "demo", "clone_url": bareRepo, "branch": "main", "mount_path": "demo"},
+		},
+		"git_user_name":  "ExoRig Worker",
+		"git_user_email": "worker@exorig.dev",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("bootstrap container1 failed: %d %s", r.StatusCode, string(raw))
+	}
+
+	// Make unpushed commit + modified tracked file + untracked file (NO push!).
+	repo1 := filepath.Join(ws1, "demo")
+	runGit := func(dir string, args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo1, "unpushed.txt"), []byte("unpushed commit data\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo1, "add", "unpushed.txt")
+	runGit(repo1, "commit", "-m", "local unpushed commit")
+	if err := os.WriteFile(filepath.Join(repo1, "hello.txt"), []byte("dirty tracked edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo1, "untracked.txt"), []byte("brand new untracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create Claude/Codex conversation history + Claude credentials file.
+	if err := os.MkdirAll(filepath.Join(home1, ".claude", "projects", "demo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home1, ".claude", "projects", "demo", "history.jsonl"), []byte(`{"msg":"remember this"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home1, ".claude", ".credentials.json"), []byte(`{"token":"OLD_CLAUDE_SECRET"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Upload snapshot via POST /snapshot/upload.
+	r, raw = postJSON(srv1, "/snapshot/upload", map[string]string{
+		"upload_url": presignedSrv.URL + "/worker-snap.tar.zst",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /snapshot/upload container1 failed: %d %s", r.StatusCode, string(raw))
+	}
+
+	// --- Container #2 (fresh resume: /credentials -> /workspace/bootstrap -> /snapshot/restore) ---
+	ws2, scratch2, home2 := t.TempDir(), t.TempDir(), t.TempDir()
+	sidecar2, err := newSidecarServer(serveConfig{
+		ListenAddr:   ":0",
+		Mode:         "headless",
+		WorkspaceDir: ws2,
+		ScratchDir:   scratch2,
+		Profile:      "claude-code",
+		AuthToken:    token,
+	}, home2, presignedSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sidecar2.Cleanup()
+	srv2 := httptest.NewServer(sidecar2)
+	defer srv2.Close()
+
+	// Step 1: inject fresh credentials on Container #2.
+	r, raw = postJSON(srv2, "/credentials", map[string]string{
+		"provider":       "openai",
+		"auth_mode":      "oauth_subscription",
+		"secret_payload": `{"access_token":"FRESH_RESUMED_SECRET"}`,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("inject creds container2 failed: %d %s", r.StatusCode, string(raw))
+	}
+	// Step 2: bootstrap clean base repo on Container #2.
+	r, raw = postJSON(srv2, "/workspace/bootstrap", map[string]any{
+		"repos": []map[string]string{
+			{"alias": "demo", "clone_url": bareRepo, "branch": "main", "mount_path": "demo"},
+		},
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("bootstrap container2 failed: %d %s", r.StatusCode, string(raw))
+	}
+	// Step 3: restore snapshot overlay + agent homes on Container #2.
+	r, raw = postJSON(srv2, "/snapshot/restore", map[string]string{
+		"download_url": presignedSrv.URL + "/worker-snap.tar.zst",
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("POST /snapshot/restore container2 failed: %d %s", r.StatusCode, string(raw))
+	}
+
+	// Verify code changes + conversation history restored AND fresh credentials intact!
+	repo2 := filepath.Join(ws2, "demo")
+	if b, err := os.ReadFile(filepath.Join(repo2, "unpushed.txt")); err != nil || string(b) != "unpushed commit data\n" {
+		t.Fatalf("expected unpushed.txt restored on container2, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(repo2, "hello.txt")); err != nil || string(b) != "dirty tracked edit\n" {
+		t.Fatalf("expected dirty hello.txt restored on container2, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(repo2, "untracked.txt")); err != nil || string(b) != "brand new untracked\n" {
+		t.Fatalf("expected untracked.txt restored on container2, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home2, ".claude", "projects", "demo", "history.jsonl")); err != nil || !strings.Contains(string(b), "remember this") {
+		t.Fatalf("expected Claude conversation history restored on container2, got %q err=%v", string(b), err)
+	}
+	if _, err := os.Stat(filepath.Join(home2, ".claude", ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal("SECURITY VIOLATION: old .credentials.json leaked into container2")
+	}
+	if b, err := os.ReadFile(filepath.Join(home2, ".codex", "auth.json")); err != nil || string(b) != `{"access_token":"FRESH_RESUMED_SECRET"}` {
+		t.Fatalf("SECURITY VIOLATION: fresh container2 ~/.codex/auth.json was clobbered: %q err=%v", string(b), err)
+	}
+}

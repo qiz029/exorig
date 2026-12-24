@@ -18,12 +18,15 @@ export interface PersistedWorkerState {
   completedSteps: string[];
   artifactUrls: string[];
   sidecarHttpUrl?: string;
+  sidecarWsUrl?: string;
   /**
    * Internal-only sidecar Bearer token persisted in KMS-encrypted DynamoDB
    * for Hub restart recovery. NEVER expose in public HTTP responses.
    */
   sidecarAuthToken?: string;
   lastMeteredAt?: string;
+  totalBilledSeconds?: number;
+  estimatedCostUsd?: number;
   totalCostUsd?: number;
 }
 
@@ -160,8 +163,14 @@ export class DynamoDbWorkerStore implements WorkerStore {
     if (pub.machineId && pub.machineId.trim().length > 0) {
       item.machine_id = pub.machineId;
     }
+    if (pub.acpSessionId) {
+      item.acp_session_id = pub.acpSessionId;
+    }
     if (state.sidecarHttpUrl) {
       item.sidecar_http_url = state.sidecarHttpUrl;
+    }
+    if (state.sidecarWsUrl) {
+      item.sidecar_ws_url = state.sidecarWsUrl;
     }
     if (state.sidecarAuthToken) {
       item.sidecar_auth_token = state.sidecarAuthToken;
@@ -169,8 +178,13 @@ export class DynamoDbWorkerStore implements WorkerStore {
     if (state.lastMeteredAt) {
       item.last_metered_at = state.lastMeteredAt;
     }
-    if (typeof state.totalCostUsd === 'number') {
-      item.total_cost_usd = state.totalCostUsd;
+    if (typeof state.totalBilledSeconds === 'number') {
+      item.total_billed_seconds = state.totalBilledSeconds;
+    }
+    const estCost = state.estimatedCostUsd ?? state.totalCostUsd;
+    if (typeof estCost === 'number') {
+      item.estimated_cost_usd = estCost;
+      item.total_cost_usd = estCost;
     }
 
     await this.doc.send(
@@ -259,8 +273,18 @@ export class DynamoDbWorkerStore implements WorkerStore {
     if (!rec || !rec.workerId || !rec.tenantId) {
       return undefined;
     }
+    const pubRecord = toPublicWorkerRecord(rec);
+    if (!pubRecord.acpSessionId && typeof raw.acp_session_id === 'string') {
+      pubRecord.acpSessionId = raw.acp_session_id;
+    }
+    const estCost =
+      typeof raw.estimated_cost_usd === 'number'
+        ? raw.estimated_cost_usd
+        : typeof raw.total_cost_usd === 'number'
+          ? raw.total_cost_usd
+          : undefined;
     return {
-      record: toPublicWorkerRecord(rec),
+      record: pubRecord,
       cwd: typeof raw.cwd === 'string' ? raw.cwd : '/workspace',
       explicitCwd: Boolean(raw.explicit_cwd),
       vcsRevision:
@@ -278,6 +302,10 @@ export class DynamoDbWorkerStore implements WorkerStore {
         typeof raw.sidecar_http_url === 'string'
           ? raw.sidecar_http_url
           : undefined,
+      sidecarWsUrl:
+        typeof raw.sidecar_ws_url === 'string'
+          ? raw.sidecar_ws_url
+          : undefined,
       sidecarAuthToken:
         typeof raw.sidecar_auth_token === 'string'
           ? raw.sidecar_auth_token
@@ -286,10 +314,12 @@ export class DynamoDbWorkerStore implements WorkerStore {
         typeof raw.last_metered_at === 'string'
           ? raw.last_metered_at
           : undefined,
-      totalCostUsd:
-        typeof raw.total_cost_usd === 'number'
-          ? raw.total_cost_usd
+      totalBilledSeconds:
+        typeof raw.total_billed_seconds === 'number'
+          ? raw.total_billed_seconds
           : undefined,
+      estimatedCostUsd: estCost,
+      totalCostUsd: estCost,
     };
   }
 }
