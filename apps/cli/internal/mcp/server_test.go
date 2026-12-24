@@ -156,6 +156,17 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workers/wrk-spawned/stop":
 			_ = json.NewEncoder(w).Encode(api.Worker{WorkerID: "wrk-spawned", State: "stopped"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-spawned/logs":
+			_ = json.NewEncoder(w).Encode(api.WorkerLogsResponse{
+				WorkerID:    "wrk-spawned",
+				State:       "running",
+				Running:     true,
+				SnapshotSeq: 2,
+				NextSince:   1,
+				Entries: []api.WorkerLogEntry{
+					{Seq: 1, Timestamp: "13:41:00", Source: "agent", Level: "info", Message: "MCP log line"},
+				},
+			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/checkpoints":
 			_ = json.NewEncoder(w).Encode([]api.Checkpoint{
 				{CheckpointID: "cp-1", LoreRevision: "r12", Intent: "Milestone", TestStatus: "passed"},
@@ -302,6 +313,7 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 		"exorig_spawn_worker",
 		"exorig_prompt_worker",
 		"exorig_push_worker",
+		"exorig_worker_logs",
 		"exorig_stop_worker",
 		"exorig_list_checkpoints",
 		"exorig_export_checkpoint",
@@ -419,6 +431,17 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 	}, true)
 	if !strings.Contains(pushResp, "exorig/mcp-deliver") || !strings.Contains(pushResp, "https://github.com/org/repo/pull/55") {
 		t.Fatalf("unexpected push_worker response: %s", pushResp)
+	}
+
+	logsResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 222, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_worker_logs",
+			"arguments": map[string]any{"worker_id": "wrk-spawned", "tail": 50},
+		},
+	}, true)
+	if !strings.Contains(logsResp, "MCP log line") || !strings.Contains(logsResp, `next_since`) {
+		t.Fatalf("unexpected worker_logs response: %s", logsResp)
 	}
 
 	stopResp := send(map[string]any{
@@ -547,5 +570,93 @@ func TestMCPSpawnWorkerAsyncPollAndNonErrorTimeoutNote(t *testing.T) {
 	}
 	if polls < 1 {
 		t.Fatalf("expected >=1 poll call, got %d", polls)
+	}
+}
+
+func TestMCPToolAutoRefreshesExpiredWorkOSSession(t *testing.T) {
+	now := time.Date(2026, 12, 24, 15, 30, 0, 0, time.UTC)
+	freshExp := now.Add(15 * time.Minute).Unix()
+	freshAccess := "eyJhbGciOiJSUzI1NiJ9." +
+		"eyJzdWIiOiJ1c3JfbWNwX3JlZnJlc2giLCJlbWFpbCI6Im1jcEBleGFtcGxlLmNvbSIsImV4cCI6" +
+		"MTc5ODE1NTkwMH0.sig"
+	_ = freshExp
+
+	var sawAuthHeader string
+	var refreshedCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/user_management/authenticate":
+			refreshedCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  freshAccess,
+				"refresh_token": "rt_mcp_rotated",
+				"expires_in":    900,
+			})
+		case "/api/v1/projects":
+			sawAuthHeader = r.Header.Get("Authorization")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"projects": []api.Project{
+					{ProjectID: "prj-mcp-ok", Name: "Auto Refreshed Project"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken:  "stale-expired-token",
+		RefreshToken: "rt_mcp_initial",
+		TokenType:    "Bearer",
+		ExpiresAt:    now.Add(-1 * time.Minute),
+		TenantID:     "tenant-mcp",
+		Subject:      "usr_mcp_refresh",
+		Email:        "mcp@example.com",
+		Authority:    "https://demo.authkit.app",
+		ClientID:     "client_mcp_refresh",
+		APIBaseURL:   srv.URL,
+		AuthProvider: config.AuthProviderWorkOS,
+		AuthFlow:     "workos-device-flow",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion:    "0.2.0",
+		SessionPath:      sessPath,
+		HTTPClient:       srv.Client(),
+		Now:              func() time.Time { return now },
+		WorkOSAPIBaseURL: srv.URL,
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	req, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_list_projects"},
+	})
+	_, _ = inW.Write(append(req, '\n'))
+	_ = inW.Close()
+
+	sc := bufio.NewScanner(outR)
+	if !sc.Scan() {
+		t.Fatal("expected MCP response")
+	}
+	resp := sc.Text()
+	if strings.Contains(resp, `"isError":true`) || !strings.Contains(resp, "Auto Refreshed Project") {
+		t.Fatalf("expected MCP tool to succeed after auto-refresh, got: %s", resp)
+	}
+	if refreshedCount != 1 || sawAuthHeader != "Bearer "+freshAccess {
+		t.Fatalf("expected 1 refresh and fresh Bearer token, got count=%d header=%q", refreshedCount, sawAuthHeader)
+	}
+	saved, err := config.LoadSession(sessPath)
+	if err != nil || saved.RefreshToken != "rt_mcp_rotated" {
+		t.Fatalf("expected rotated MCP refresh_token persisted, got err=%v sess=%+v", err, saved)
 	}
 }

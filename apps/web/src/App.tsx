@@ -57,6 +57,7 @@ import type {
   SpawnWorkerInput,
   TenantInvite,
   TenantProfile,
+  WorkerLogsResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
 } from './types/exorig';
@@ -720,7 +721,60 @@ export const ConsoleShell: React.FC = () => {
     return demoResult;
   };
 
+  const handleFetchWorkerLogs = async (
+    workerId: string,
+    since: number,
+    tail = 200,
+  ): Promise<WorkerLogsResponse> => {
+    if (apiClient) {
+      return apiClient.getWorkerLogs(workerId, since, tail);
+    }
+    const existing = workers.find((w) => w.worker_id === workerId);
+    const entries =
+      since === 0
+        ? [
+            {
+              seq: 1,
+              timestamp: nowTimeLabel(),
+              source: 'hub',
+              level: 'info',
+              message: `Worker ${workerId} state=${existing?.state ?? 'running'} snapshot=#${existing?.snapshot_seq ?? 0}`,
+            },
+          ]
+        : [];
+    return {
+      worker_id: workerId,
+      state: existing?.state ?? 'running',
+      running: existing?.state === 'running',
+      snapshot_seq: existing?.snapshot_seq ?? 0,
+      last_snapshot_error: existing?.last_snapshot_error,
+      next_since: Math.max(since, 1),
+      entries,
+    };
+  };
+
   const handleStopWorker = (workerId: string) => {
+    if (apiClient) {
+      void apiClient
+        .stopWorker(workerId)
+        .then((stopped) => {
+          setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? stopped : w)));
+          setBudget((prev) => ({
+            ...prev,
+            running_machines: Math.max(0, prev.running_machines - 1),
+          }));
+          if (stopped.last_snapshot_error) {
+            notify(`Stopped ${workerId} (WARNING: snapshot failed — ${stopped.last_snapshot_error})`);
+          } else {
+            notify(`Stopped ${workerId} (snapshot #${stopped.snapshot_seq}).`);
+          }
+        })
+        .catch((err: unknown) => {
+          notify(err instanceof Error ? err.message : `Failed to stop ${workerId}`);
+        });
+      return;
+    }
+
     setWorkers((prev) =>
       prev.map((w) =>
         w.worker_id === workerId
@@ -739,7 +793,6 @@ export const ConsoleShell: React.FC = () => {
       ...prev,
       running_machines: Math.max(0, prev.running_machines - 1),
     }));
-    if (apiClient) void apiClient.stopWorker(workerId);
     notify(`Stopped ${workerId}.`);
   };
 
@@ -1320,6 +1373,7 @@ export const ConsoleShell: React.FC = () => {
                   onOpenDesktop={(w) => void handleOpenDesktop(w)}
                   onSnapshotAndSwitch={handleSnapshotAndSwitch}
                   onPushWorker={handlePushWorker}
+                  onFetchWorkerLogs={handleFetchWorkerLogs}
                   onStopWorker={handleStopWorker}
                   onResumeWorker={handleResumeWorker}
                   onSpawnWorker={(inp) => void handleSpawnWorker(inp)}

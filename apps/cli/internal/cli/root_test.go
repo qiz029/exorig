@@ -1008,3 +1008,236 @@ func TestCLIAsyncWorkerSpawnPollingAndSubCentTenantStatus(t *testing.T) {
 		t.Fatalf("expected sub-cent $0.0042 and 2 / 4 workers, got:\n%s", out.String())
 	}
 }
+
+func TestCLIWhoamiAndLoginRefreshAutoRotateWorkOSToken(t *testing.T) {
+	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	tok1 := makeDummyJWT(map[string]any{"sub": "usr_r1", "email": "rot@example.com", "exp": now.Add(10 * time.Minute).Unix()})
+	tok2 := makeDummyJWT(map[string]any{"sub": "usr_r1", "email": "rot@example.com", "exp": now.Add(20 * time.Minute).Unix()})
+	calls := 0
+
+	workosSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/user_management/authenticate" {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		if calls == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": tok1, "refresh_token": "rt_v2"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": tok2, "refresh_token": "rt_v3"})
+	}))
+	defer workosSrv.Close()
+
+	cpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/me" {
+			_ = json.NewEncoder(w).Encode(api.MeResponse{
+				Sub:             "usr_r1",
+				Email:           "rot@example.com",
+				TenantID:        "tenant-rot",
+				Role:            "admin",
+				IsAdmin:         true,
+				NeedsOnboarding: false,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer cpSrv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken:  "expired-access",
+		RefreshToken: "rt_v1",
+		TokenType:    "Bearer",
+		ExpiresAt:    now.Add(-3 * time.Minute),
+		TenantID:     "tenant-rot",
+		Subject:      "usr_r1",
+		Email:        "rot@example.com",
+		Authority:    "https://demo.authkit.app",
+		ClientID:     "client_rot",
+		APIBaseURL:   cpSrv.URL,
+		AuthProvider: config.AuthProviderWorkOS,
+		AuthFlow:     "workos-device-flow",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. `exorig whoami --json` silently refreshes the expired WorkOS session!
+	var out, errOut bytes.Buffer
+	err := Execute(context.Background(), []string{"--json", "whoami"}, Dependencies{
+		Out:              &out,
+		ErrOut:           &errOut,
+		SessionPath:      sessPath,
+		HTTPClient:       workosSrv.Client(),
+		WorkOSAPIBaseURL: workosSrv.URL,
+		Now:              func() time.Time { return now },
+		Getenv: func(k string) string {
+			if k == "EXORIG_NO_UPDATE_CHECK" {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("whoami auto-refresh failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"expired": false`) || !strings.Contains(out.String(), `"tenant_id": "tenant-rot"`) {
+		t.Fatalf("expected non-expired refreshed whoami output, got: %s", out.String())
+	}
+	saved, err := config.LoadSession(sessPath)
+	if err != nil || saved.RefreshToken != "rt_v2" || saved.AccessToken != tok1 {
+		t.Fatalf("expected rotated rt_v2 persisted, got err=%v sess=%+v", err, saved)
+	}
+
+	// 2. `exorig login --refresh --json` explicitly rotates tokens even when not expired!
+	out.Reset()
+	errOut.Reset()
+	err = Execute(context.Background(), []string{"--json", "login", "--refresh"}, Dependencies{
+		Out:              &out,
+		ErrOut:           &errOut,
+		SessionPath:      sessPath,
+		HTTPClient:       workosSrv.Client(),
+		WorkOSAPIBaseURL: workosSrv.URL,
+		Now:              func() time.Time { return now },
+		Getenv: func(k string) string {
+			if k == "EXORIG_NO_UPDATE_CHECK" {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("login --refresh failed: %v", err)
+	}
+	if !strings.Contains(out.String(), `"refreshed": true`) {
+		t.Fatalf("expected refreshed: true JSON output, got: %s", out.String())
+	}
+	saved2, err := config.LoadSession(sessPath)
+	if err != nil || saved2.RefreshToken != "rt_v3" || saved2.AccessToken != tok2 {
+		t.Fatalf("expected rotated rt_v3 persisted, got err=%v sess=%+v", err, saved2)
+	}
+}
+
+func TestCLIWorkerStopSnapshotReportingAndLogsFollow(t *testing.T) {
+	logPollCount := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-snap-ok/stop":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":          "wrk-snap-ok",
+					"state":             "stopped",
+					"latestSnapshotSeq": 3,
+				},
+				"snapshot_saved": true,
+				"snapshot_seq":   3,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-snap-fail/stop":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":          "wrk-snap-fail",
+					"state":             "stopped",
+					"latestSnapshotSeq": 1,
+					"lastSnapshotSaved": false,
+					"lastSnapshotError": "S3 PUT 503 SlowDown",
+				},
+				"snapshot_saved": false,
+				"snapshot_seq":   1,
+				"snapshot_error": "S3 PUT 503 SlowDown",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-log-1/logs":
+			logPollCount++
+			since := r.URL.Query().Get("since")
+			if since == "" || since == "0" {
+				_ = json.NewEncoder(w).Encode(api.WorkerLogsResponse{
+					WorkerID:    "wrk-log-1",
+					State:       "running",
+					Running:     true,
+					SnapshotSeq: 1,
+					NextSince:   2,
+					Entries: []api.WorkerLogEntry{
+						{Seq: 1, Timestamp: "13:40:00", Source: "hub", Level: "info", Message: "Booting sandbox"},
+						{Seq: 2, Timestamp: "13:40:02", Source: "agent", Level: "info", Message: "Running build"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(api.WorkerLogsResponse{
+				WorkerID:    "wrk-log-1",
+				State:       "stopped",
+				Running:     false,
+				SnapshotSeq: 2,
+				NextSince:   3,
+				Entries: []api.WorkerLogEntry{
+					{Seq: 3, Timestamp: "13:40:05", Source: "hub", Level: "info", Message: "Saved snapshot #2 and stopped"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "jwt-w16",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+		TenantID:    "tenant-w16",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			Out:          &out,
+			ErrOut:       &errOut,
+			SessionPath:  sessPath,
+			HTTPClient:   srv.Client(),
+			PollInterval: 5 * time.Millisecond,
+			Getenv: func(k string) string {
+				if k == "EXORIG_NO_UPDATE_CHECK" {
+					return "1"
+				}
+				return ""
+			},
+		})
+		return out.String(), errOut.String(), err
+	}
+
+	// 1. Clean stop decodes latestSnapshotSeq=3 (never stuck at 0!)
+	out, errOut, err := run("worker", "stop", "wrk-snap-ok")
+	if err != nil || !strings.Contains(out, "snapshot_seq=3") {
+		t.Fatalf("expected snapshot_seq=3 on clean stop, got err=%v out=%q errOut=%q", err, out, errOut)
+	}
+
+	// 2. Failed snapshot prints LOUD warning on stderr AND returns non-zero error (also in --json!)
+	out, errOut, err = run("--json", "worker", "stop", "wrk-snap-fail")
+	if err == nil {
+		t.Fatal("expected non-zero error when pre-stop snapshot fails")
+	}
+	if !strings.Contains(errOut, "WARNING: snapshot FAILED before stop: S3 PUT 503 SlowDown") {
+		t.Fatalf("expected loud warning on stderr, got %q", errOut)
+	}
+	if !strings.Contains(out, `"snapshot_saved": false`) || !strings.Contains(out, `"snapshot_error": "S3 PUT 503 SlowDown"`) {
+		t.Fatalf("expected prominent snapshot_saved/snapshot_error in JSON, got %q", out)
+	}
+
+	// 3. `exorig worker logs --follow` polls incrementally until state==stopped
+	out, errOut, err = run("worker", "logs", "wrk-log-1", "--follow")
+	if err != nil {
+		t.Fatalf("worker logs --follow failed: %v stderr=%q", err, errOut)
+	}
+	if logPollCount < 2 {
+		t.Fatalf("expected >=2 incremental log polls, got %d", logPollCount)
+	}
+	for _, line := range []string{"[13:40:00] [hub] Booting sandbox", "[13:40:02] [agent] Running build", "[13:40:05] [hub] Saved snapshot #2 and stopped"} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("missing expected log line %q in output:\n%s", line, out)
+		}
+	}
+}

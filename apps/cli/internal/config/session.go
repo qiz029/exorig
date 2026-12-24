@@ -106,12 +106,13 @@ type Session struct {
 	AuthFlow     string    `json:"auth_flow"`
 }
 
-// IsExpired reports whether the access token has expired (with a 30-second clock skew margin).
+// IsExpired reports whether the access token has expired (with a 60-second clock skew margin
+// so tokens refresh proactively before mid-request expiry).
 func (s *Session) IsExpired(now time.Time) bool {
 	if s.ExpiresAt.IsZero() {
 		return false
 	}
-	return !now.Add(30 * time.Second).Before(s.ExpiresAt)
+	return !now.Add(60 * time.Second).Before(s.ExpiresAt)
 }
 
 // DefaultSessionPath resolves the session file path, respecting EXORIG_SESSION_PATH if set.
@@ -150,13 +151,30 @@ func SaveSession(path string, sess *Session) error {
 	}
 	data = append(data, '\n')
 
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".session-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temporary session file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("chmod temporary session file: %w", err)
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		cleanupTmp()
 		return fmt.Errorf("write temporary session file: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0o600); err != nil {
+	if err := tmpFile.Sync(); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("sync temporary session file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temporary session file: %w", err)
+		return fmt.Errorf("close temporary session file: %w", err)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)

@@ -12,7 +12,14 @@ import {
   GitHubCallbackPage,
   resetGitHubCallbackCacheForTests,
 } from '../src/components/GitHubCallbackPage';
-import { completeOidcCallback, resetOidcCallbackCacheForTests } from '../src/auth/oidc';
+import {
+  completeOidcCallback,
+  isSessionExpired,
+  loadStoredSession,
+  refreshOidcTokens,
+  resetOidcCallbackCacheForTests,
+  saveSession,
+} from '../src/auth/oidc';
 import type { AuthSession, OidcConfig } from '../src/types/exorig';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -572,5 +579,55 @@ describe('Single-use OAuth callback deduplication', () => {
     expect(res1.session.user.sub).toBe('usr_w1');
     expect(res2.session.user.sub).toBe('usr_w1');
     expect(res1.returnTo).toBe('/github/callback?code=gh1&installation_id=1');
+  });
+
+  it('loadStoredSession preserves expired access_token when refresh_token exists and refreshOidcTokens recovers cleanly on reload', async () => {
+    vi.stubEnv('VITE_AUTH_PROVIDER', 'workos');
+    vi.stubEnv('VITE_OIDC_AUTHORITY', 'https://example-auth.authkit.app');
+    vi.stubEnv('VITE_OIDC_CLIENT_ID', 'client_test_123');
+    installMinimalBrowserGlobals('/', '');
+
+    // 1. Expired session WITHOUT refresh_token -> cleared immediately
+    saveSession(
+      makeLiveSession({
+        expires_at: Date.now() - 60_000,
+        refresh_token: undefined,
+      }),
+    );
+    expect(loadStoredSession()).toBeNull();
+
+    // 2. Expired session WITH refresh_token -> preserved for silent reload recovery!
+    const expiredRecoverable = makeLiveSession({
+      access_token: 'expired.jwt.sig',
+      refresh_token: 'rt_reload_1',
+      expires_at: Date.now() - 60_000,
+    });
+    saveSession(expiredRecoverable);
+    const loaded = loadStoredSession();
+    expect(loaded).not.toBeNull();
+    expect(loaded?.refresh_token).toBe('rt_reload_1');
+    expect(isSessionExpired(loaded!)).toBe(true);
+
+    // 3. Silent refresh rotates access_token + refresh_token and restores non-expired session
+    const futureExp = Math.floor(Date.now() / 1000) + 600;
+    const freshJwt = `eyJhbGciOiJSUzI1NiJ9.${btoa(JSON.stringify({ sub: 'usr_live_1', email: 'dev@example.com', exp: futureExp }))}.sig`;
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          access_token: freshJwt,
+          refresh_token: 'rt_reload_2',
+          user: { id: 'usr_live_1', email: 'dev@example.com' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const recovered = await refreshOidcTokens(loaded!.refresh_token!);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(recovered.access_token).toBe(freshJwt);
+    expect(recovered.refresh_token).toBe('rt_reload_2');
+    expect(isSessionExpired(recovered)).toBe(false);
+    expect(loadStoredSession()?.refresh_token).toBe('rt_reload_2');
   });
 });

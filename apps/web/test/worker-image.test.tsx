@@ -4,7 +4,7 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { ExoRigApiClient } from '../src/api/client';
 import { WorkersGridPanel } from '../src/components/WorkersGridPanel';
 import { formatUsd } from '../src/utils/numericInput';
-import type { PushWorkerResult, SpawnWorkerInput, WorkerRecord } from '../src/types/exorig';
+import type { PushWorkerResult, SpawnWorkerInput, WorkerLogsResponse, WorkerRecord } from '../src/types/exorig';
 
 function mountComponent<P>(Component: React.FC<P>, initialProps: P) {
   const reactInternals = (
@@ -48,6 +48,13 @@ function mountComponent<P>(Component: React.FC<P>, initialProps: P) {
         if (!effectSlots[idx] || depsChanged(effectSlots[idx].deps, deps)) {
           pendingEffects.push({ idx, fn, deps });
         }
+      },
+      useRef: (init: unknown) => {
+        const idx = stateIdx++;
+        if (!(idx in stateSlots)) {
+          stateSlots[idx] = { current: init };
+        }
+        return stateSlots[idx];
       },
     };
 
@@ -351,5 +358,97 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     expect(calledUrl).toBe('https://api.exorig.dev/api/v1/workers/wrk-9/push');
     expect(res.pr_url).toBe('https://github.com/org/repo/pull/77');
     expect(res.pr_number).toBe(77);
+  });
+
+  it('normalizes latestSnapshotSeq and last_snapshot_error on stopWorker and renders snapshot warning + live Logs drawer', async () => {
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          worker: {
+            workerId: 'wrk-snap-1',
+            agentProfile: 'claude-code',
+            state: 'stopped',
+            latestSnapshotSeq: 4,
+            lastSnapshotSaved: false,
+            lastSnapshotError: 'S3 upload timeout',
+            machineSpec: { os: 'linux', compute: 'cpu-small', display: 'headless' },
+          },
+          snapshot_saved: false,
+          snapshot_seq: 4,
+          snapshot_error: 'S3 upload timeout',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const client = new ExoRigApiClient({
+      baseUrl: 'https://api.exorig.dev',
+      accessToken: 'tok',
+      tenantId: 'tenant-1',
+    });
+    const stopped = await client.stopWorker('wrk-snap-1');
+    expect(stopped.snapshot_seq).toBe(4);
+    expect(stopped.last_snapshot_saved).toBe(false);
+    expect(stopped.last_snapshot_error).toBe('S3 upload timeout');
+
+    // Also test WorkersGridPanel warning banner + inline Logs drawer
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: globalThis.setTimeout.bind(globalThis),
+        clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const onFetchWorkerLogs = vi.fn(async (): Promise<WorkerLogsResponse> => ({
+      worker_id: 'wrk-snap-1',
+      state: 'stopped',
+      running: false,
+      snapshot_seq: 4,
+      last_snapshot_error: 'S3 upload timeout',
+      next_since: 2,
+      entries: [
+        { seq: 1, timestamp: '13:45:00', source: 'hub', level: 'info', message: 'Workspace cloned' },
+        { seq: 2, timestamp: '13:45:10', source: 'agent', level: 'info', message: 'Tests completed' },
+      ],
+    }));
+
+    const harness = mountComponent(WorkersGridPanel, {
+      workers: [stopped],
+      credentials: [],
+      activeProjectId: 'prj-1',
+      hardStopActive: false,
+      onOpenDesktop: () => {},
+      onSnapshotAndSwitch: () => {},
+      onFetchWorkerLogs,
+      onStopWorker: () => {},
+      onResumeWorker: () => {},
+      onSpawnWorker: () => {},
+    });
+
+    let tree = harness.render();
+    expect(renderToStaticMarkup(tree)).toContain('Snapshot warning:');
+    expect(renderToStaticMarkup(tree)).toContain('S3 upload timeout');
+
+    const logsBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && textContentOf(el).trim() === 'Logs',
+    )[0];
+    expect(logsBtn).toBeDefined();
+    (logsBtn.props.onClick as () => void)();
+
+    // Re-render to mount drawer & trigger useEffect poll
+    harness.render();
+    await new Promise((r) => setTimeout(r, 10));
+    tree = harness.render();
+
+    const html = renderToStaticMarkup(tree);
+    expect(onFetchWorkerLogs).toHaveBeenCalledWith('wrk-snap-1', 0, 200);
+    expect(html).toContain('Live Output · wrk-snap-1');
+    expect(html).toContain('Workspace cloned');
+    expect(html).toContain('Tests completed');
   });
 });

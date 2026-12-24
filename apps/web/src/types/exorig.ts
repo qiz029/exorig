@@ -100,6 +100,8 @@ export interface WorkerRecord {
   session_id: string;
   load_session_supported: boolean;
   snapshot_seq: number;
+  last_snapshot_saved?: boolean;
+  last_snapshot_error?: string;
   last_snapshot_uri?: string;
   current_task?: string;
   uptime_minutes: number;
@@ -415,4 +417,23 @@ export interface PushWorkerResult {
   pr_url?: string;
   pr_number?: number;
   remote_url?: string;
+}
+
+export interface WorkerLogEntry {
+  seq: number;
+  timestamp: string;
+  source: 'hub' | 'agent' | 'system' | string;
+  level: 'info' | 'warn' | 'error' | string;
+  message: string;
+}
+
+export interface WorkerLogsResponse {
+  worker_id: string;
+  state: WorkerState | string;
+  boot_phase?: string;
+  running: boolean;
+  snapshot_seq: number;
+  last_snapshot_error?: string;
+  next_since: number;
+  entries: WorkerLogEntry[];
 }

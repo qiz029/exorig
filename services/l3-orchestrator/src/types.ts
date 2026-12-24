@@ -172,8 +172,33 @@ export interface WorkerRecord {
   acpSessionId?: string;
   resumeMode?: ResumeMode;
   latestSnapshotSeq: number;
+  snapshotSeq?: number;
+  snapshot_seq?: number;
+  lastSnapshotSaved?: boolean;
+  last_snapshot_saved?: boolean;
+  lastSnapshotError?: string;
+  last_snapshot_error?: string;
   pendingApprovals: PendingApproval[];
   objective: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkerLogEntry {
+  seq: number;
+  timestamp: string;
+  source: 'hub' | 'agent' | 'system';
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface WorkerLogsResponse {
+  worker_id: string;
+  state: WorkerState;
+  boot_phase?: WorkerBootPhase;
+  running: boolean;
+  snapshot_seq: number;
+  last_snapshot_error?: string;
+  next_since: number;
+  entries: WorkerLogEntry[];
 }

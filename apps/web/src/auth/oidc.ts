@@ -410,12 +410,22 @@ export async function refreshOidcTokens(refreshToken: string): Promise<AuthSessi
   return session;
 }
 
+export function isSessionExpired(session: AuthSession, skewMs = 60_000): boolean {
+  return session.expires_at <= Date.now() + skewMs;
+}
+
 export function loadStoredSession(): AuthSession | null {
   try {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AuthSession;
-    if (!parsed.access_token || parsed.expires_at <= Date.now()) {
+    if (!parsed.access_token) {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    // Keep expired OIDC sessions when a refresh_token is present so AuthContext can
+    // silently rotate tokens on page reload without forcing re-login.
+    if (parsed.expires_at <= Date.now() && !(parsed.mode === 'oidc' && parsed.refresh_token)) {
       localStorage.removeItem(SESSION_STORAGE_KEY);
       return null;
     }

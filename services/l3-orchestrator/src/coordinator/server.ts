@@ -985,12 +985,41 @@ export class ControlPlaneServer {
           return;
         }
 
+        if (method === 'GET' && subPath === '/logs') {
+          const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+          const tailRaw = Number(url.searchParams.get('tail') ?? '200');
+          const logs = await this.coordinator.getWorkerLogs(
+            tenantId,
+            workerId,
+            {
+              since: Number.isFinite(sinceRaw) ? sinceRaw : 0,
+              tail: Number.isFinite(tailRaw) ? tailRaw : 200,
+            },
+          );
+          sendJson(res, 200, logs, cors);
+          return;
+        }
+
         if (method === 'POST' && subPath === '/stop') {
           const body = await readJsonBody<{ destroyMachine?: boolean }>(req);
           const worker = await this.coordinator.stopWorker(tenantId, workerId, {
             destroyMachine: body.destroyMachine,
           });
-          sendJson(res, 200, { worker }, cors);
+          const snapshotSaved =
+            worker.last_snapshot_saved ?? !worker.last_snapshot_error;
+          sendJson(
+            res,
+            200,
+            {
+              worker,
+              snapshot_saved: snapshotSaved,
+              snapshot_seq: worker.latestSnapshotSeq,
+              ...(worker.last_snapshot_error
+                ? { snapshot_error: worker.last_snapshot_error }
+                : {}),
+            },
+            cors,
+          );
           return;
         }
 

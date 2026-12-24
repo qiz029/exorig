@@ -184,6 +184,7 @@ Commands:
   worker list                          List tenant workers and their compute state
   worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt "...")
   worker push <worker-id> [flags]      Commit & push worker branch and open a GitHub PR (--branch, --message, --no-pr, --base)
+  worker logs <worker-id> [flags]      View or stream live worker boot, agent, and snapshot logs (--follow|-f, --tail)
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
   worker resume <worker-id> [flags]    Restore worker from S3 snapshot (optionally switching --agent)
   dcv <worker-id>                      Fetch NICE DCV stream ticket URL and open browser
@@ -216,10 +217,32 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	scopes := fs.String("scopes", "openid profile email", "OAuth2 scopes")
 	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow (default for WorkOS)")
 	usePKCE := fs.Bool("pkce", false, "Force localhost PKCE callback flow instead of Device Flow")
+	refreshOnly := fs.Bool("refresh", false, "Refresh the existing stored session immediately using its refresh_token")
 	noBrowser := fs.Bool("no-browser", false, "Do not attempt to open system browser automatically")
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	if *refreshOnly {
+		refreshed, err := auth.ForceRefreshSession(ctx, deps.SessionPath, deps.HTTPClient, deps.Now(), resolveWorkOSBaseURL(deps))
+		if err != nil {
+			return err
+		}
+		if deps.JSON {
+			return writeJSON(deps.Out, map[string]any{
+				"refreshed":     true,
+				"tenant_id":     refreshed.TenantID,
+				"email":         refreshed.Email,
+				"auth_provider": refreshed.AuthProvider,
+				"expires_at":    refreshed.ExpiresAt,
+			})
+		}
+		fmt.Fprintf(deps.Out, "Refreshed session for %s (tenant: %s, expires: %s).\n",
+			fallbackStr(refreshed.Email, refreshed.Subject),
+			fallbackStr(refreshed.TenantID, "(pending onboarding)"),
+			refreshed.ExpiresAt.Format(time.RFC3339))
+		return nil
 	}
 
 	provVal := strings.ToLower(strings.TrimSpace(*authProvider))
@@ -309,14 +332,22 @@ func runMCP(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 	srv := mcp.NewServer(mcp.Options{
-		ServerVersion: version.Version,
-		SessionPath:   deps.SessionPath,
-		HTTPClient:    deps.HTTPClient,
-		Now:           deps.Now,
-		Getenv:        deps.Getenv,
-		HomeDir:       deps.HomeDir,
+		ServerVersion:    version.Version,
+		SessionPath:      deps.SessionPath,
+		HTTPClient:       deps.HTTPClient,
+		Now:              deps.Now,
+		Getenv:           deps.Getenv,
+		HomeDir:          deps.HomeDir,
+		WorkOSAPIBaseURL: resolveWorkOSBaseURL(deps),
 	})
 	return srv.Serve(ctx, deps.In, deps.Out)
+}
+
+func resolveWorkOSBaseURL(deps Dependencies) string {
+	if v := strings.TrimSpace(deps.WorkOSAPIBaseURL); v != "" {
+		return v
+	}
+	return strings.TrimSpace(deps.Getenv("EXORIG_WORKOS_API_URL"))
 }
 
 func runWhoami(ctx context.Context, args []string, deps Dependencies) error {
@@ -327,9 +358,14 @@ func runWhoami(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 
-	sess, err := config.LoadSession(deps.SessionPath)
+	sess, err := auth.EnsureValidSession(ctx, deps.SessionPath, deps.HTTPClient, deps.Now(), resolveWorkOSBaseURL(deps))
 	if err != nil {
-		return err
+		// Fall back to displaying stored session metadata if offline or refresh_token is absent/revoked.
+		stored, loadErr := config.LoadSession(deps.SessionPath)
+		if loadErr != nil {
+			return loadErr
+		}
+		sess = stored
 	}
 
 	needsOnboarding := sess.TenantID == ""
@@ -387,7 +423,7 @@ func runStatus(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 
-	client, sess, err := loadAuthenticatedClient(deps)
+	client, sess, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -457,7 +493,7 @@ func runTenantBootstrap(ctx context.Context, args []string, deps Dependencies) e
 		return errors.New("--max-workers must be greater than 0")
 	}
 
-	client, sess, err := loadAuthenticatedClient(deps)
+	client, sess, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -489,7 +525,7 @@ func runTenantStatus(ctx context.Context, args []string, deps Dependencies) erro
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -537,7 +573,7 @@ func runTenantInviteCreate(ctx context.Context, args []string, deps Dependencies
 		return errors.New("--max-workers must be greater than 0")
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -581,7 +617,7 @@ func runTenantRedeem(ctx context.Context, args []string, deps Dependencies) erro
 		return errors.New("usage: exorig tenant redeem <invite-code>")
 	}
 
-	client, sess, err := loadAuthenticatedClient(deps)
+	client, sess, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -631,7 +667,7 @@ func runBYOKList(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -691,7 +727,7 @@ func runBYOKSet(ctx context.Context, args []string, deps Dependencies) error {
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -726,7 +762,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -742,7 +778,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | prompt | push | stop | resume")
+		return errors.New("worker requires a subcommand: spawn | list | prompt | push | logs | stop | resume")
 	}
 	switch args[0] {
 	case "spawn":
@@ -753,12 +789,14 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerPrompt(ctx, args[1:], deps)
 	case "push":
 		return runWorkerPush(ctx, args[1:], deps)
+	case "logs":
+		return runWorkerLogs(ctx, args[1:], deps)
 	case "stop":
 		return runWorkerStop(ctx, args[1:], deps)
 	case "resume":
 		return runWorkerResume(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, push, stop, or resume)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, push, logs, stop, or resume)", args[0])
 	}
 }
 
@@ -870,7 +908,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		return fmt.Errorf("invalid value %d for --memory-gb (allowed range: 1..64)", *memoryGB)
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -954,7 +992,7 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -992,7 +1030,7 @@ func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) erro
 		return errors.New(`usage: exorig worker prompt <worker-id> --prompt "<instruction>"`)
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1033,7 +1071,7 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 		return errors.New(`usage: exorig worker push <worker-id> [--branch <name>] [--message "<msg>"] [--no-pr] [--base <branch>] [--json]`)
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1063,19 +1101,100 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 	return nil
 }
 
+func runWorkerLogs(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker logs", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	follow := fs.Bool("follow", false, "Stream live worker logs until stopped or Ctrl-C")
+	followShort := fs.Bool("f", false, "Shorthand for --follow")
+	tail := fs.Int("tail", 200, "Number of recent log lines to fetch initially")
+	sinceFlag := fs.Int("since", 0, "Fetch entries with seq > since")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON (or NDJSON with --follow)")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker logs <worker-id> [--follow|-f] [--tail 200] [--json]")
+	}
+
+	isFollow := *follow || *followShort
+	since := *sinceFlag
+	pollInterval := deps.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = 1500 * time.Millisecond
+	}
+
+	for {
+		// Re-resolve authenticated client per iteration so 5-min WorkOS tokens auto-rotate
+		// seamlessly during long overnight --follow sessions!
+		client, _, err := loadAuthenticatedClient(ctx, deps)
+		if err != nil {
+			return err
+		}
+		tailArg := *tail
+		if since > 0 {
+			tailArg = 0
+		}
+		resp, err := client.GetWorkerLogs(ctx, workerID, since, tailArg)
+		if err != nil {
+			return err
+		}
+
+		if *asJSON && !isFollow {
+			return writeJSON(deps.Out, resp)
+		}
+
+		for _, entry := range resp.Entries {
+			if *asJSON {
+				if err := json.NewEncoder(deps.Out).Encode(entry); err != nil {
+					return err
+				}
+			} else {
+				ts := fallbackStr(entry.Timestamp, "-")
+				src := fallbackStr(entry.Source, "system")
+				fmt.Fprintf(deps.Out, "[%s] [%s] %s\n", ts, src, entry.Message)
+			}
+			if entry.Seq > since {
+				since = entry.Seq
+			}
+		}
+		if resp.NextSince > since {
+			since = resp.NextSince
+		}
+
+		if !isFollow || resp.State == "stopped" || resp.State == "terminated" {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
 func runWorkerStop(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("worker stop", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
-	if fs.NArg() < 1 {
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
 		return errors.New("usage: exorig worker stop <worker-id>")
 	}
-	workerID := fs.Arg(0)
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1083,11 +1202,43 @@ func runWorkerStop(ctx context.Context, args []string, deps Dependencies) error 
 	if err != nil {
 		return err
 	}
-	if *asJSON {
-		return writeJSON(deps.Out, worker)
+
+	snapshotFailed := (worker.LastSnapshotSaved != nil && !*worker.LastSnapshotSaved) ||
+		strings.TrimSpace(worker.LastSnapshotError) != ""
+	snapshotErrMsg := strings.TrimSpace(worker.LastSnapshotError)
+	if snapshotFailed && snapshotErrMsg == "" {
+		snapshotErrMsg = "unknown pre-stop snapshot error"
 	}
+
+	if snapshotFailed {
+		fmt.Fprintf(deps.ErrOut, "WARNING: snapshot FAILED before stop: %s\n", snapshotErrMsg)
+	}
+
+	if *asJSON {
+		outObj := map[string]any{
+			"worker_id":      worker.WorkerID,
+			"state":          worker.State,
+			"snapshot_seq":   worker.SnapshotSeq,
+			"snapshot_saved": !snapshotFailed,
+		}
+		if snapshotErrMsg != "" {
+			outObj["snapshot_error"] = snapshotErrMsg
+			outObj["last_snapshot_error"] = snapshotErrMsg
+		}
+		if err := writeJSON(deps.Out, outObj); err != nil {
+			return err
+		}
+		if snapshotFailed {
+			return fmt.Errorf("worker %s stopped, but pre-stop snapshot failed: %s", worker.WorkerID, snapshotErrMsg)
+		}
+		return nil
+	}
+
 	fmt.Fprintf(deps.Out, "Stopped worker %s (state=%s, snapshot_seq=%d)\n",
 		worker.WorkerID, worker.State, worker.SnapshotSeq)
+	if snapshotFailed {
+		return fmt.Errorf("worker %s stopped, but pre-stop snapshot failed: %s", worker.WorkerID, snapshotErrMsg)
+	}
 	return nil
 }
 
@@ -1112,7 +1263,7 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1145,7 +1296,7 @@ func runDCV(ctx context.Context, args []string, deps Dependencies) error {
 		return errors.New("usage: exorig dcv <worker-id> [--ttl 30] [--no-open]")
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1189,7 +1340,7 @@ func runCheckpointList(ctx context.Context, args []string, deps Dependencies) er
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1236,7 +1387,7 @@ func runProjectList(ctx context.Context, args []string, deps Dependencies) error
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1281,7 +1432,7 @@ func runProjectCreate(ctx context.Context, args []string, deps Dependencies) err
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1326,7 +1477,7 @@ func runProjectRepoAdd(ctx context.Context, args []string, deps Dependencies) er
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1374,7 +1525,7 @@ func runGitStatus(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1420,7 +1571,7 @@ func runGitConnect(ctx context.Context, args []string, deps Dependencies) error 
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1459,7 +1610,7 @@ func runGitRepos(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1523,7 +1674,7 @@ func runGitSync(ctx context.Context, args []string, deps Dependencies) error {
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1588,7 +1739,7 @@ func runCredentialsList(ctx context.Context, args []string, deps Dependencies) e
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1661,7 +1812,7 @@ func runCredentialsAdd(ctx context.Context, args []string, deps Dependencies) er
 		req.SecretValue = rawValue
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1798,7 +1949,7 @@ func runCredentialsSync(ctx context.Context, args []string, deps Dependencies) e
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1830,7 +1981,7 @@ func runCredentialsSetDefault(ctx context.Context, args []string, deps Dependenc
 		return errors.New("usage: exorig credentials set-default <credential-id>")
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1862,7 +2013,7 @@ func runCredentialsDelete(ctx context.Context, args []string, deps Dependencies)
 		return errors.New("usage: exorig credentials delete <credential-id>")
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1919,7 +2070,7 @@ func runCheckpointExport(ctx context.Context, args []string, deps Dependencies) 
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(deps)
+	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1938,13 +2089,10 @@ func runCheckpointExport(ctx context.Context, args []string, deps Dependencies) 
 	return nil
 }
 
-func loadAuthenticatedClient(deps Dependencies) (*api.Client, *config.Session, error) {
-	sess, err := config.LoadSession(deps.SessionPath)
+func loadAuthenticatedClient(ctx context.Context, deps Dependencies) (*api.Client, *config.Session, error) {
+	sess, err := auth.EnsureValidSession(ctx, deps.SessionPath, deps.HTTPClient, deps.Now(), resolveWorkOSBaseURL(deps))
 	if err != nil {
 		return nil, nil, err
-	}
-	if sess.IsExpired(deps.Now()) {
-		return nil, nil, errors.New("stored OIDC session has expired; run `exorig login` to re-authenticate")
 	}
 	token := sess.IDToken
 	if sess.AuthProvider == config.AuthProviderWorkOS || token == "" {

@@ -10,6 +10,7 @@ import {
   getOidcConfig,
   isLocalDevHost,
   isOidcConfigured,
+  isSessionExpired,
   loadStoredSession,
   refreshOidcTokens,
   saveSession,
@@ -49,10 +50,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     return stored;
   });
-  const [loading, setLoading] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.location.pathname.startsWith('/auth/callback') : false,
-  );
+  const [loading, setLoading] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    if (window.location.pathname.startsWith('/auth/callback')) return true;
+    const stored = loadStoredSession();
+    return Boolean(stored && stored.mode === 'oidc' && stored.refresh_token && isSessionExpired(stored));
+  });
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Silent reload recovery + proactive background refresh for short-lived OIDC/WorkOS tokens
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (window.location.pathname.startsWith('/auth/callback')) return;
+    if (!session || session.mode !== 'oidc' || !session.refresh_token) return;
+
+    let cancelled = false;
+    const refreshToken = session.refresh_token;
+
+    const doRefresh = () => {
+      refreshOidcTokens(refreshToken)
+        .then((refreshed) => {
+          if (cancelled) return;
+          setSession((prev) => {
+            const merged: AuthSession = {
+              ...refreshed,
+              needs_onboarding: prev ? prev.needs_onboarding && refreshed.needs_onboarding : refreshed.needs_onboarding,
+              user: {
+                ...refreshed.user,
+                tenant_id: refreshed.user.tenant_id || prev?.user.tenant_id || '',
+                is_admin: Boolean(refreshed.user.is_admin || prev?.user.is_admin),
+                roles: refreshed.user.roles.length > 0 ? refreshed.user.roles : (prev?.user.roles ?? ['operator']),
+              },
+            };
+            saveSession(merged);
+            return merged;
+          });
+          setAuthError(null);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          clearStoredSession();
+          setSession(null);
+          setAuthError('Session expired. Please sign in again.');
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    };
+
+    if (isSessionExpired(session)) {
+      setLoading(true);
+      doRefresh();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const delayMs = Math.max(5_000, session.expires_at - Date.now() - 60_000);
+    const timer = window.setTimeout(doRefresh, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [session?.access_token, session?.expires_at, session?.mode, session?.refresh_token]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -130,7 +190,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Hydrate /api/v1/me when authenticated in live mode so needs_onboarding, tenant_id, and is_admin stay authoritative
   useEffect(() => {
-    if (!session || session.mode !== 'oidc' || !config.apiBaseUrl) return;
+    if (!session || session.mode !== 'oidc' || !config.apiBaseUrl || isSessionExpired(session)) return;
     let cancelled = false;
     const token = getApiBearerToken(session);
     fetch(`${config.apiBaseUrl.replace(/\/+$/, '')}/api/v1/me`, {

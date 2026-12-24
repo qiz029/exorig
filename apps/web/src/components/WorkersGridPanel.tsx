@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
   ChevronDown,
   ChevronUp,
@@ -11,6 +12,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ScrollText,
   Server,
   Square,
   Terminal,
@@ -29,6 +31,8 @@ import type {
   PricingMode,
   PushWorkerResult,
   SpawnWorkerInput,
+  WorkerLogEntry,
+  WorkerLogsResponse,
   WorkerRecord,
   WorkerState,
 } from '../types/exorig';
@@ -49,6 +53,7 @@ interface WorkersGridPanelProps {
   onOpenDesktop: (worker: WorkerRecord) => void;
   onSnapshotAndSwitch: (workerId: string, nextAgent: AgentType) => void;
   onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
+  onFetchWorkerLogs?: (workerId: string, since: number, tail?: number) => Promise<WorkerLogsResponse>;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
   onSpawnWorker: (input: SpawnWorkerInput) => void;
@@ -158,6 +163,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onOpenDesktop,
   onSnapshotAndSwitch,
   onPushWorker,
+  onFetchWorkerLogs,
   onStopWorker,
   onResumeWorker,
   onSpawnWorker,
@@ -169,6 +175,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [pushingWorkerId, setPushingWorkerId] = useState<string | null>(null);
   const [pushResults, setPushResults] = useState<Record<string, PushWorkerResult>>({});
   const [pushErrors, setPushErrors] = useState<Record<string, string>>({});
+  const [openLogsWorkerId, setOpenLogsWorkerId] = useState<string | null>(null);
+  const [logsByWorker, setLogsByWorker] = useState<Record<string, WorkerLogEntry[]>>({});
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const logCursorRef = useRef<Record<string, number>>({});
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
 
   const initialPreset = PRESET_CARDS.find((p) => p.id === defaultPreset) ?? PRESET_CARDS[0];
   const [spawnForm, setSpawnForm] = useState<SpawnWorkerInput>({
@@ -191,12 +203,73 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   });
   const [ttlIdleDraft, setTtlIdleDraft] = useState<string>('20');
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (externalOpenSpawn) {
       setSpawnModalOpen(true);
       onExternalSpawnHandled?.();
     }
   }, [externalOpenSpawn, onExternalSpawnHandled]);
+
+  useEffect(() => {
+    if (!openLogsWorkerId || !onFetchWorkerLogs) return;
+    let cancelled = false;
+    const workerId = openLogsWorkerId;
+
+    const pollLogs = async (isInitial: boolean) => {
+      if (isInitial) {
+        setLogsLoading(true);
+        setLogsError(null);
+      }
+      try {
+        const since = logCursorRef.current[workerId] ?? 0;
+        const res = await onFetchWorkerLogs(workerId, since, since === 0 ? 200 : undefined);
+        if (cancelled) return;
+        if (res.entries.length > 0) {
+          setLogsByWorker((prev) => {
+            const existing = prev[workerId] ?? [];
+            const seen = new Set(existing.map((e) => e.seq));
+            const merged = [...existing];
+            for (const entry of res.entries) {
+              if (!seen.has(entry.seq)) {
+                merged.push(entry);
+                seen.add(entry.seq);
+              }
+            }
+            return { ...prev, [workerId]: merged.slice(-1000) };
+          });
+        }
+        if (res.next_since > since) {
+          logCursorRef.current[workerId] = res.next_since;
+        }
+        setLogsError(null);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setLogsError(err instanceof Error ? err.message : 'Failed to fetch worker logs');
+        }
+      } finally {
+        if (!cancelled && isInitial) {
+          setLogsLoading(false);
+        }
+      }
+    };
+
+    void pollLogs(true);
+    const timer = window.setInterval(() => {
+      void pollLogs(false);
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [openLogsWorkerId, onFetchWorkerLogs]);
+
+  useEffect(() => {
+    const el = logContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [openLogsWorkerId, logsByWorker]);
 
   const activeCount = workers.filter(
     (w) => w.state === 'running' || w.state === 'snapshotting' || w.state === 'booting' || w.state === 'provisioning',
@@ -397,6 +470,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </div>
                 )}
 
+                {worker.last_snapshot_error && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold text-amber-100">Snapshot warning: </span>
+                      <span>{worker.last_snapshot_error}</span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
                   {worker.spec.display === 'virtual-gui' && (
                     <button
@@ -433,6 +516,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         <GitPullRequest className="w-3.5 h-3.5 text-emerald-300" />
                       )}
                       {pushingWorkerId === worker.worker_id ? 'Pushing...' : 'Push Branch / PR'}
+                    </button>
+                  )}
+
+                  {onFetchWorkerLogs && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenLogsWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                        openLogsWorkerId === worker.worker_id
+                          ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
+                          : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200'
+                      }`}
+                    >
+                      <ScrollText className="w-3.5 h-3.5 text-cyan-300" />
+                      Logs
                     </button>
                   )}
 
@@ -489,6 +589,49 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         <ExternalLink className="w-3 h-3" />
                       </a>
                     )}
+                  </div>
+                )}
+
+                {openLogsWorkerId === worker.worker_id && (
+                  <div
+                    data-testid={`worker-logs-drawer-${worker.worker_id}`}
+                    className="rounded-lg border border-slate-800 bg-[#07090e] overflow-hidden"
+                  >
+                    <div className="px-3 py-1.5 border-b border-slate-800/90 bg-[#0d111a] flex items-center justify-between text-[11px] font-mono text-slate-400">
+                      <span className="flex items-center gap-1.5">
+                        <Terminal className="w-3 h-3 text-cyan-400" />
+                        Live Output · {worker.worker_id}
+                      </span>
+                      <span className="text-slate-500">
+                        {logsLoading ? 'Loading...' : `${(logsByWorker[worker.worker_id] ?? []).length} lines`}
+                      </span>
+                    </div>
+                    <div
+                      ref={logContainerRef}
+                      className="max-h-56 overflow-y-auto p-3 font-mono text-[11px] space-y-1 leading-relaxed"
+                    >
+                      {logsError && <div className="text-rose-300">{logsError}</div>}
+                      {(logsByWorker[worker.worker_id] ?? []).length === 0 && !logsLoading && !logsError ? (
+                        <div className="text-slate-500">Waiting for worker output...</div>
+                      ) : (
+                        (logsByWorker[worker.worker_id] ?? []).map((entry) => (
+                          <div
+                            key={entry.seq}
+                            className={
+                              entry.level === 'error'
+                                ? 'text-rose-300'
+                                : entry.level === 'warn'
+                                  ? 'text-amber-300'
+                                  : 'text-slate-200'
+                            }
+                          >
+                            <span className="text-slate-500 mr-1.5">[{entry.timestamp}]</span>
+                            <span className="text-cyan-400 mr-1.5">[{entry.source}]</span>
+                            <span className="whitespace-pre-wrap break-words">{entry.message}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

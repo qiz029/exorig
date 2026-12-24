@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/exorig/cli/internal/api"
+	"github.com/exorig/cli/internal/auth"
 	"github.com/exorig/cli/internal/config"
 )
 
@@ -22,14 +23,15 @@ const ProtocolVersion = "2024-11-05"
 
 // Options configures the ExoRig stdio MCP server.
 type Options struct {
-	ServerVersion string
-	SessionPath   string
-	HTTPClient    *http.Client
-	Now           func() time.Time
-	Getenv        func(string) string
-	HomeDir       func() (string, error)
-	PollInterval  time.Duration
-	WaitTimeout   time.Duration
+	ServerVersion    string
+	SessionPath      string
+	HTTPClient       *http.Client
+	Now              func() time.Time
+	Getenv           func(string) string
+	HomeDir          func() (string, error)
+	WorkOSAPIBaseURL string
+	PollInterval     time.Duration
+	WaitTimeout      time.Duration
 }
 
 // Server serves Model Context Protocol (MCP) JSON-RPC 2.0 over newline-delimited stdio.
@@ -377,6 +379,19 @@ func (s *Server) listTools() []toolDefinition {
 			},
 		},
 		{
+			Name:        "exorig_worker_logs",
+			Description: "Fetch live or recent worker logs (boot phases, agent output, snapshot & push events) with incremental since cursor.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"since":     map[string]any{"type": "integer", "description": "Return log entries with seq > since"},
+					"tail":      map[string]any{"type": "integer", "description": "Maximum recent log entries when since is 0 (default 200)"},
+				},
+			},
+		},
+		{
 			Name:        "exorig_stop_worker",
 			Description: "Snapshot a worker's state and stop its underlying cloud machine.",
 			InputSchema: map[string]any{
@@ -413,13 +428,14 @@ func (s *Server) listTools() []toolDefinition {
 	}
 }
 
-func (s *Server) loadClient() (*api.Client, *config.Session, error) {
-	sess, err := config.LoadSession(s.opts.SessionPath)
+func (s *Server) loadClient(ctx context.Context) (*api.Client, *config.Session, error) {
+	workosURL := strings.TrimSpace(s.opts.WorkOSAPIBaseURL)
+	if workosURL == "" {
+		workosURL = strings.TrimSpace(s.opts.Getenv("EXORIG_WORKOS_API_URL"))
+	}
+	sess, err := auth.EnsureValidSession(ctx, s.opts.SessionPath, s.opts.HTTPClient, s.opts.Now(), workosURL)
 	if err != nil {
 		return nil, nil, err
-	}
-	if sess.IsExpired(s.opts.Now()) {
-		return nil, nil, errors.New("stored session has expired; run `exorig login --device` first")
 	}
 	token := sess.IDToken
 	if sess.AuthProvider == config.AuthProviderWorkOS || token == "" {
@@ -456,7 +472,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 }
 
 func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) (any, error) {
-	client, sess, err := s.loadClient()
+	client, sess, err := s.loadClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -753,6 +769,15 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			PRBody:        strArg(args, "pr_body", ""),
 			BaseBranch:    strArg(args, "base_branch", ""),
 		})
+
+	case "exorig_worker_logs":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		since := intArg(args, "since", 0)
+		tail := intArg(args, "tail", 200)
+		return client.GetWorkerLogs(ctx, workerID, since, tail)
 
 	case "exorig_stop_worker":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))

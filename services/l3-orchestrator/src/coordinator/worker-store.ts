@@ -7,7 +7,7 @@ import {
   QueryCommand,
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { WorkerRecord } from '../types.js';
+import type { WorkerLogEntry, WorkerRecord } from '../types.js';
 
 export interface PersistedWorkerState {
   record: WorkerRecord;
@@ -28,6 +28,7 @@ export interface PersistedWorkerState {
   totalBilledSeconds?: number;
   estimatedCostUsd?: number;
   totalCostUsd?: number;
+  logs?: WorkerLogEntry[];
 }
 
 /**
@@ -35,6 +36,22 @@ export interface PersistedWorkerState {
  * a clean, deep-cloned public WorkerRecord safe for HTTP/WS API responses.
  */
 export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
+  const seq =
+    typeof record.latestSnapshotSeq === 'number' &&
+    Number.isFinite(record.latestSnapshotSeq)
+      ? record.latestSnapshotSeq
+      : typeof record.snapshot_seq === 'number' &&
+          Number.isFinite(record.snapshot_seq)
+        ? record.snapshot_seq
+        : typeof record.snapshotSeq === 'number' &&
+            Number.isFinite(record.snapshotSeq)
+          ? record.snapshotSeq
+          : 0;
+  const lastSnapshotSaved =
+    record.lastSnapshotSaved ?? record.last_snapshot_saved;
+  const lastSnapshotError =
+    record.lastSnapshotError ?? record.last_snapshot_error;
+
   const clean: WorkerRecord = {
     workerId: record.workerId,
     tenantId: record.tenantId,
@@ -63,7 +80,21 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     ...(record.error_message ? { error_message: record.error_message } : {}),
     ...(record.acpSessionId ? { acpSessionId: record.acpSessionId } : {}),
     ...(record.resumeMode ? { resumeMode: record.resumeMode } : {}),
-    latestSnapshotSeq: record.latestSnapshotSeq,
+    latestSnapshotSeq: seq,
+    snapshotSeq: seq,
+    snapshot_seq: seq,
+    ...(lastSnapshotSaved !== undefined
+      ? {
+          lastSnapshotSaved,
+          last_snapshot_saved: lastSnapshotSaved,
+        }
+      : {}),
+    ...(lastSnapshotError
+      ? {
+          lastSnapshotError,
+          last_snapshot_error: lastSnapshotError,
+        }
+      : {}),
     pendingApprovals: structuredClone(record.pendingApprovals ?? []),
     objective: record.objective,
     createdAt: record.createdAt,
@@ -154,6 +185,7 @@ export class DynamoDbWorkerStore implements WorkerStore {
       tenant_id: pub.tenantId,
       worker_id: pub.workerId,
       state: pub.state,
+      latest_snapshot_seq: pub.latestSnapshotSeq,
       updated_at: pub.updatedAt,
       created_at: pub.createdAt,
       record: pub,
@@ -164,6 +196,9 @@ export class DynamoDbWorkerStore implements WorkerStore {
       completed_steps: state.completedSteps,
       artifact_urls: state.artifactUrls,
     };
+    if (Array.isArray(state.logs) && state.logs.length > 0) {
+      item.logs = state.logs.slice(-100);
+    }
     if (pub.machineId && pub.machineId.trim().length > 0) {
       item.machine_id = pub.machineId;
     }
@@ -278,6 +313,15 @@ export class DynamoDbWorkerStore implements WorkerStore {
       return undefined;
     }
     const pubRecord = toPublicWorkerRecord(rec);
+    if (
+      typeof raw.latest_snapshot_seq === 'number' &&
+      Number.isFinite(raw.latest_snapshot_seq) &&
+      raw.latest_snapshot_seq > pubRecord.latestSnapshotSeq
+    ) {
+      pubRecord.latestSnapshotSeq = raw.latest_snapshot_seq;
+      pubRecord.snapshotSeq = raw.latest_snapshot_seq;
+      pubRecord.snapshot_seq = raw.latest_snapshot_seq;
+    }
     if (!pubRecord.acpSessionId && typeof raw.acp_session_id === 'string') {
       pubRecord.acpSessionId = raw.acp_session_id;
     }
@@ -324,6 +368,7 @@ export class DynamoDbWorkerStore implements WorkerStore {
           : undefined,
       estimatedCostUsd: estCost,
       totalCostUsd: estCost,
+      logs: Array.isArray(raw.logs) ? (raw.logs as WorkerLogEntry[]) : undefined,
     };
   }
 }

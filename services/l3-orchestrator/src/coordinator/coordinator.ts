@@ -26,6 +26,8 @@ import type {
   ResumeMode,
   SnapshotManifest,
   WorkerBootPhase,
+  WorkerLogEntry,
+  WorkerLogsResponse,
   WorkerRecord,
   WorkerState,
 } from '../types.js';
@@ -187,6 +189,8 @@ interface PendingApprovalDeferred {
   disconnectedWhileStopped: boolean;
 }
 
+const MAX_WORKER_LOG_ENTRIES = 1000;
+
 interface WorkerRuntime {
   record: WorkerRecord;
   client?: AcpClient;
@@ -206,11 +210,68 @@ interface WorkerRuntime {
   totalBilledSeconds?: number;
   totalCostUsd?: number;
   bootCancelled?: boolean;
+  logs: WorkerLogEntry[];
+  lastLogSeq: number;
+  lastSidecarEventIndex: number;
+  inSessionLoadReplay?: boolean;
 }
 
 export interface SidecarProbeResult {
   reachable: boolean;
   sessionRunning: boolean;
+}
+
+function formatAcpUpdateMessage(raw: unknown): {
+  level: WorkerLogEntry['level'];
+  message: string;
+} | undefined {
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    return t ? { level: 'info', message: t } : undefined;
+  }
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const params =
+    obj.params && typeof obj.params === 'object'
+      ? (obj.params as Record<string, unknown>)
+      : obj;
+  const update =
+    params.update && typeof params.update === 'object'
+      ? (params.update as Record<string, unknown>)
+      : params;
+
+  const kind = String(update.sessionUpdate ?? '');
+  const content =
+    update.content && typeof update.content === 'object'
+      ? (update.content as Record<string, unknown>)
+      : undefined;
+  if (content && typeof content.text === 'string' && content.text.trim()) {
+    const level: WorkerLogEntry['level'] =
+      kind === 'tool_call_update' && update.status === 'failed'
+        ? 'error'
+        : 'info';
+    return { level, message: content.text.trim() };
+  }
+  if (typeof update.title === 'string' && update.title.trim()) {
+    const status = typeof update.status === 'string' ? ` (${update.status})` : '';
+    const level: WorkerLogEntry['level'] =
+      update.status === 'failed' ? 'error' : 'info';
+    return { level, message: `${kind || 'tool'}: ${update.title.trim()}${status}` };
+  }
+  if (typeof update.path === 'string' && update.path.trim()) {
+    return { level: 'info', message: `diff: ${update.path.trim()}` };
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) {
+    return { level: 'info', message: obj.message.trim() };
+  }
+  if (typeof obj.text === 'string' && obj.text.trim()) {
+    return { level: 'info', message: obj.text.trim() };
+  }
+  const serialized = JSON.stringify(update);
+  if (serialized && serialized !== '{}') {
+    return { level: 'info', message: serialized.slice(0, 500) };
+  }
+  return undefined;
 }
 
 function deriveSidecarWsUrl(sidecarHttpUrl: string): string {
@@ -306,6 +367,13 @@ export class CoordinatorEngine extends EventEmitter {
         (item.sidecarHttpUrl
           ? deriveSidecarWsUrl(item.sidecarHttpUrl)
           : undefined);
+      const hydratedLogs = Array.isArray(item.logs)
+        ? item.logs.slice(-MAX_WORKER_LOG_ENTRIES)
+        : [];
+      const lastLogSeq = hydratedLogs.reduce(
+        (max, e) => (e.seq > max ? e.seq : max),
+        0,
+      );
       const rt: WorkerRuntime = {
         record,
         cwd: item.cwd || this.defaultCwd,
@@ -325,6 +393,9 @@ export class CoordinatorEngine extends EventEmitter {
             : undefined,
         totalBilledSeconds: item.totalBilledSeconds,
         totalCostUsd: item.estimatedCostUsd ?? item.totalCostUsd,
+        logs: hydratedLogs,
+        lastLogSeq,
+        lastSidecarEventIndex: 0,
       };
       this.workers.set(record.workerId, rt);
       loaded++;
@@ -571,6 +642,8 @@ export class CoordinatorEngine extends EventEmitter {
       machineSpec: { ...input.machineSpec },
       state: 'idle',
       latestSnapshotSeq: 0,
+      snapshotSeq: 0,
+      snapshot_seq: 0,
       pendingApprovals: [],
       objective: input.objective,
       createdAt: now,
@@ -588,6 +661,9 @@ export class CoordinatorEngine extends EventEmitter {
       artifactUrls: [],
       pendingDeferreds: new Map(),
       sidecarAuthToken: input.sidecarAuthToken ?? this.sidecarAuthToken,
+      logs: [],
+      lastLogSeq: 0,
+      lastSidecarEventIndex: 0,
     };
     this.workers.set(workerId, rt);
 
@@ -798,7 +874,107 @@ export class CoordinatorEngine extends EventEmitter {
       }
     }
 
+    this.appendLog(
+      rt,
+      'hub',
+      'info',
+      `Push ${status}: branch=${pushedBranch} sha=${commitSha || 'n/a'} files=${filesChanged}${result.pr_url ? ` pr=${result.pr_url}` : ''}`,
+    );
+    await this.persistWorker(rt);
+
     return result;
+  }
+
+  /**
+   * Returns incremental or tailed logs for a worker (combining Hub lifecycle logs,
+   * live ACP agent events, and any newly buffered sidecar `/sessions/{id}` events).
+   * Works while booting/running AND after stopped.
+   */
+  async getWorkerLogs(
+    tenantId: string,
+    workerId: string,
+    opts?: { since?: number; tail?: number },
+  ): Promise<WorkerLogsResponse> {
+    const rt = this.requireWorker(tenantId, workerId);
+    const since =
+      typeof opts?.since === 'number' && Number.isFinite(opts.since) && opts.since > 0
+        ? Math.floor(opts.since)
+        : 0;
+    const tail =
+      typeof opts?.tail === 'number' && Number.isFinite(opts.tail) && opts.tail > 0
+        ? Math.min(MAX_WORKER_LOG_ENTRIES, Math.floor(opts.tail))
+        : 200;
+
+    const isActive =
+      rt.record.state === 'booting' ||
+      rt.record.state === 'provisioning' ||
+      rt.record.state === 'restoring' ||
+      rt.record.state === 'running' ||
+      rt.record.state === 'awaiting_approval' ||
+      rt.record.state === 'snapshotting';
+
+    let sidecarRunning = rt.record.state === 'running';
+
+    if (isActive && rt.sidecarHttpUrl && rt.record.acpSessionId) {
+      const base = rt.sidecarHttpUrl.replace(/\/+$/, '');
+      try {
+        const res = await this.fetchFn(
+          `${base}/sessions/${encodeURIComponent(rt.record.acpSessionId)}`,
+          {
+            method: 'GET',
+            headers: rt.sidecarAuthToken
+              ? { Authorization: `Bearer ${rt.sidecarAuthToken}` }
+              : undefined,
+            signal: AbortSignal.timeout(3_000),
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            running?: boolean;
+            events?: unknown[];
+          };
+          if (typeof data.running === 'boolean') {
+            sidecarRunning = data.running || rt.record.state === 'running';
+          }
+          if (Array.isArray(data.events)) {
+            if (data.events.length < rt.lastSidecarEventIndex) {
+              rt.lastSidecarEventIndex = 0;
+            }
+            for (let i = rt.lastSidecarEventIndex; i < data.events.length; i++) {
+              const formatted = formatAcpUpdateMessage(data.events[i]);
+              if (formatted) {
+                this.appendLog(rt, 'agent', formatted.level, formatted.message);
+              }
+            }
+            rt.lastSidecarEventIndex = data.events.length;
+          }
+        }
+      } catch {
+        // Sidecar poll is best-effort; never fail /logs when sidecar is booting or briefly unreachable
+      }
+    }
+
+    const entries =
+      since > 0
+        ? rt.logs.filter((e) => e.seq > since)
+        : rt.logs.slice(-tail);
+    const nextSince =
+      entries.length > 0
+        ? entries[entries.length - 1].seq
+        : Math.max(since, rt.lastLogSeq);
+
+    return {
+      worker_id: rt.record.workerId,
+      state: rt.record.state,
+      ...(rt.record.bootPhase ? { boot_phase: rt.record.bootPhase } : {}),
+      running: sidecarRunning,
+      snapshot_seq: rt.record.latestSnapshotSeq,
+      ...(rt.record.lastSnapshotError
+        ? { last_snapshot_error: rt.record.lastSnapshotError }
+        : {}),
+      next_since: nextSince,
+      entries: structuredClone(entries),
+    };
   }
 
   async resolveApproval(
@@ -902,12 +1078,23 @@ export class CoordinatorEngine extends EventEmitter {
       try {
         await this.captureSnapshot(rt, options?.reason ?? 'stop_requested');
       } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        rt.record.lastSnapshotSaved = false;
+        rt.record.last_snapshot_saved = false;
+        rt.record.lastSnapshotError = errMsg;
+        rt.record.last_snapshot_error = errMsg;
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Snapshot failed before stop: ${errMsg}`,
+        );
         // Never allow a snapshot upload failure on a dead/unreachable sidecar to leak compute
         this.emit('snapshot_warning', {
           workerId: rt.record.workerId,
           tenantId: rt.record.tenantId,
           reason: options?.reason ?? 'stop_requested',
-          error: err instanceof Error ? err.message : String(err),
+          error: errMsg,
           timestamp: new Date().toISOString(),
         });
       }
@@ -928,6 +1115,12 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     this.transition(rt, 'stopped', options?.reason ?? 'stopped');
+    this.appendLog(
+      rt,
+      'system',
+      'info',
+      `Worker stopped (${options?.reason ?? 'stopped'}); snapshot_seq=${rt.record.latestSnapshotSeq}, snapshot_saved=${rt.record.lastSnapshotSaved ?? true}${typeof rt.totalCostUsd === 'number' ? `, cost=$${rt.totalCostUsd.toFixed(4)}` : ''}`,
+    );
     await this.persistWorker(rt);
     return toPublicWorkerRecord(rt.record);
   }
@@ -1137,6 +1330,12 @@ export class CoordinatorEngine extends EventEmitter {
               rt.sidecarAuthToken,
               { download_url: downloadUrl },
             );
+            this.appendLog(
+              rt,
+              'hub',
+              'info',
+              `Snapshot #${latestSnapshot.seq} restored`,
+            );
           }
         }
       }
@@ -1223,10 +1422,13 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.acpSessionId = sessionId;
       rt.record.resumeMode = resumeMode;
       if (latestSnapshot) {
-        rt.record.latestSnapshotSeq = Math.max(
+        const nextSeq = Math.max(
           rt.record.latestSnapshotSeq,
           latestSnapshot.seq,
         );
+        rt.record.latestSnapshotSeq = nextSeq;
+        rt.record.snapshotSeq = nextSeq;
+        rt.record.snapshot_seq = nextSeq;
       }
 
       // Persist running worker state + sidecar/session/billing metadata BEFORE dispatching initial objective!
@@ -1240,6 +1442,7 @@ export class CoordinatorEngine extends EventEmitter {
       const errMsg = err instanceof Error ? err.message : String(err);
       rt.record.errorMessage = errMsg;
       rt.record.error_message = errMsg;
+      this.appendLog(rt, 'hub', 'error', `Boot failed: ${errMsg}`);
       if (rt.client) {
         await rt.client.close().catch(() => undefined);
         rt.client = undefined;
@@ -1304,6 +1507,13 @@ export class CoordinatorEngine extends EventEmitter {
   private createBoundAcpClient(rt: WorkerRuntime, wsUrl: string): AcpClient {
     const client = this.acpClientFactory(wsUrl, rt.sidecarAuthToken);
     client.on('session_update', (update: AcpSessionUpdateParams) => {
+      if (!rt.inSessionLoadReplay) {
+        const formatted = formatAcpUpdateMessage(update);
+        if (formatted) {
+          this.appendLog(rt, 'agent', formatted.level, formatted.message);
+        }
+        rt.lastSidecarEventIndex += 1;
+      }
       this.emit('acp_session_update', {
         type: 'acp_session_update',
         tenantId: rt.record.tenantId,
@@ -1394,13 +1604,18 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.acpSessionId &&
         initResult.agentCapabilities?.loadSession === true
       ) {
-        const loaded = await client.sessionLoad({
-          sessionId: rt.record.acpSessionId,
-          cwd: rt.cwd,
-          mcpServers: rt.mcpServers,
-          profile: rt.record.agentProfile,
-        });
-        rt.record.acpSessionId = loaded.sessionId;
+        rt.inSessionLoadReplay = true;
+        try {
+          const loaded = await client.sessionLoad({
+            sessionId: rt.record.acpSessionId,
+            cwd: rt.cwd,
+            mcpServers: rt.mcpServers,
+            profile: rt.record.agentProfile,
+          });
+          rt.record.acpSessionId = loaded.sessionId;
+        } finally {
+          rt.inSessionLoadReplay = false;
+        }
       } else {
         const created = await client.sessionNew({
           cwd: rt.cwd,
@@ -1412,6 +1627,12 @@ export class CoordinatorEngine extends EventEmitter {
 
       rt.client = client;
       rt.record.updatedAt = new Date().toISOString();
+      this.appendLog(
+        rt,
+        'system',
+        'info',
+        `Reconnected ACP session ${rt.record.acpSessionId}`,
+      );
       await this.persistWorker(rt);
       this.emit('worker_reconnected', {
         workerId: rt.record.workerId,
@@ -1584,7 +1805,19 @@ export class CoordinatorEngine extends EventEmitter {
 
       await this.snapshotStore.saveManifest(manifest);
       rt.record.latestSnapshotSeq = nextSeq;
+      rt.record.snapshotSeq = nextSeq;
+      rt.record.snapshot_seq = nextSeq;
+      rt.record.lastSnapshotSaved = true;
+      rt.record.last_snapshot_saved = true;
+      rt.record.lastSnapshotError = undefined;
+      rt.record.last_snapshot_error = undefined;
       rt.record.updatedAt = now;
+      this.appendLog(
+        rt,
+        'hub',
+        'info',
+        `Snapshot #${nextSeq} saved (${reason})`,
+      );
       await this.persistWorker(rt);
       return manifest;
     } finally {
@@ -1662,14 +1895,40 @@ export class CoordinatorEngine extends EventEmitter {
       ...(typeof rt.totalCostUsd === 'number'
         ? { estimatedCostUsd: rt.totalCostUsd, totalCostUsd: rt.totalCostUsd }
         : {}),
+      ...(rt.logs.length > 0 ? { logs: rt.logs.slice(-100) } : {}),
     };
     await this.workerStore.putWorker(snapshot);
   }
 
+  private appendLog(
+    rt: WorkerRuntime,
+    source: WorkerLogEntry['source'],
+    level: WorkerLogEntry['level'],
+    message: string,
+  ): void {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    rt.lastLogSeq += 1;
+    rt.logs.push({
+      seq: rt.lastLogSeq,
+      timestamp: new Date().toISOString(),
+      source,
+      level,
+      message: trimmed,
+    });
+    if (rt.logs.length > MAX_WORKER_LOG_ENTRIES) {
+      rt.logs.splice(0, rt.logs.length - MAX_WORKER_LOG_ENTRIES);
+    }
+  }
+
   private setBootPhase(rt: WorkerRuntime, phase: WorkerBootPhase): void {
+    const prev = rt.record.bootPhase;
     rt.record.bootPhase = phase;
     rt.record.boot_phase = phase;
     rt.record.updatedAt = new Date().toISOString();
+    if (prev !== phase) {
+      this.appendLog(rt, 'hub', 'info', `Boot phase: ${phase}`);
+    }
   }
 
   private transition(

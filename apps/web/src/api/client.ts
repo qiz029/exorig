@@ -28,6 +28,7 @@ import type {
   SpawnWorkerInput,
   TenantInvite,
   TenantProfile,
+  WorkerLogsResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
 } from '../types/exorig';
@@ -447,7 +448,20 @@ export class ExoRigApiClient {
       },
       session_id: String(raw.sessionId ?? raw.session_id ?? raw.acp_session_id ?? ''),
       load_session_supported: Boolean(raw.load_session_supported ?? true),
-      snapshot_seq: Number(raw.snapshotSeq ?? raw.snapshot_seq ?? 0),
+      snapshot_seq: Number(
+        raw.latestSnapshotSeq ?? raw.latest_snapshot_seq ?? raw.snapshotSeq ?? raw.snapshot_seq ?? 0,
+      ),
+      last_snapshot_saved:
+        raw.last_snapshot_saved !== undefined
+          ? Boolean(raw.last_snapshot_saved)
+          : raw.lastSnapshotSaved !== undefined
+            ? Boolean(raw.lastSnapshotSaved)
+            : undefined,
+      last_snapshot_error: raw.last_snapshot_error
+        ? String(raw.last_snapshot_error)
+        : raw.lastSnapshotError
+          ? String(raw.lastSnapshotError)
+          : undefined,
       current_task:
         state === 'booting'
           ? `Booting (${String(raw.boot_phase ?? raw.bootPhase ?? 'provisioning_machine').replace(/_/g, ' ')})...`
@@ -511,7 +525,37 @@ export class ExoRigApiClient {
       `/api/v1/workers/${encodeURIComponent(workerId)}/stop`,
       { method: 'POST', body: JSON.stringify({}) },
     );
-    return this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
+    const normalized = this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
+    if (raw.snapshot_seq !== undefined && normalized.snapshot_seq === 0) {
+      normalized.snapshot_seq = Number(raw.snapshot_seq);
+    }
+    if (raw.snapshot_saved !== undefined) {
+      normalized.last_snapshot_saved = Boolean(raw.snapshot_saved);
+    }
+    if (raw.snapshot_error && !normalized.last_snapshot_error) {
+      normalized.last_snapshot_error = String(raw.snapshot_error);
+    }
+    return normalized;
+  }
+
+  async getWorkerLogs(workerId: string, since = 0, tail = 200): Promise<WorkerLogsResponse> {
+    const params = new URLSearchParams();
+    if (since > 0) params.set('since', String(since));
+    if (tail > 0) params.set('tail', String(tail));
+    const q = params.toString();
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/logs${q ? `?${q}` : ''}`,
+    );
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      state: String(raw.state ?? 'running'),
+      boot_phase: raw.boot_phase ? String(raw.boot_phase) : undefined,
+      running: Boolean(raw.running ?? false),
+      snapshot_seq: Number(raw.snapshot_seq ?? 0),
+      last_snapshot_error: raw.last_snapshot_error ? String(raw.last_snapshot_error) : undefined,
+      next_since: Number(raw.next_since ?? since),
+      entries: Array.isArray(raw.entries) ? (raw.entries as WorkerLogsResponse['entries']) : [],
+    };
   }
 
   async pushWorker(workerId: string, input: PushWorkerInput = {}): Promise<PushWorkerResult> {

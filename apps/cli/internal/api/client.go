@@ -110,9 +110,30 @@ type Worker struct {
 	ErrorMessage    string      `json:"error_message,omitempty"`
 	MachineID       string      `json:"machine_id,omitempty"`
 	InstanceType    string      `json:"instance_type,omitempty"`
-	Spec            MachineSpec `json:"spec"`
-	SnapshotSeq     int         `json:"snapshot_seq"`
-	GPUPaused       bool        `json:"gpu_paused"`
+	Spec              MachineSpec `json:"spec"`
+	SnapshotSeq       int         `json:"snapshot_seq"`
+	LastSnapshotSaved *bool       `json:"last_snapshot_saved,omitempty"`
+	LastSnapshotError string      `json:"last_snapshot_error,omitempty"`
+	GPUPaused         bool        `json:"gpu_paused"`
+}
+
+type WorkerLogEntry struct {
+	Seq       int    `json:"seq"`
+	Timestamp string `json:"timestamp"`
+	Source    string `json:"source"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+}
+
+type WorkerLogsResponse struct {
+	WorkerID          string           `json:"worker_id"`
+	State             string           `json:"state"`
+	BootPhase         string           `json:"boot_phase,omitempty"`
+	Running           bool             `json:"running"`
+	SnapshotSeq       int              `json:"snapshot_seq"`
+	LastSnapshotError string           `json:"last_snapshot_error,omitempty"`
+	NextSince         int              `json:"next_since"`
+	Entries           []WorkerLogEntry `json:"entries"`
 }
 
 type StatusResponse struct {
@@ -500,10 +521,14 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		RoutingReason   string `json:"routingReason"`
 		BootPhase       string `json:"bootPhase"`
 		ErrorMessage    string `json:"errorMessage"`
-		MachineID       string `json:"machineId"`
-		InstanceType    string `json:"instanceType"`
-		SnapshotSeq     int    `json:"snapshotSeq"`
-		MachineSpec     *struct {
+		MachineID         string `json:"machineId"`
+		InstanceType      string `json:"instanceType"`
+		SnapshotSeq       int    `json:"snapshotSeq"`
+		LatestSnapshotSeq int    `json:"latestSnapshotSeq"`
+		LatestSnapSnake   int    `json:"latest_snapshot_seq"`
+		LastSnapshotSaved *bool  `json:"lastSnapshotSaved"`
+		LastSnapshotError string `json:"lastSnapshotError"`
+		MachineSpec       *struct {
 			OS             string `json:"os"`
 			Compute        string `json:"compute"`
 			Display        string `json:"display"`
@@ -557,8 +582,21 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		if w.InstanceType == "" && camel.InstanceType != "" {
 			w.InstanceType = camel.InstanceType
 		}
-		if w.SnapshotSeq == 0 && camel.SnapshotSeq != 0 {
-			w.SnapshotSeq = camel.SnapshotSeq
+		if w.SnapshotSeq == 0 {
+			switch {
+			case camel.LatestSnapshotSeq > 0:
+				w.SnapshotSeq = camel.LatestSnapshotSeq
+			case camel.LatestSnapSnake > 0:
+				w.SnapshotSeq = camel.LatestSnapSnake
+			case camel.SnapshotSeq > 0:
+				w.SnapshotSeq = camel.SnapshotSeq
+			}
+		}
+		if w.LastSnapshotSaved == nil && camel.LastSnapshotSaved != nil {
+			w.LastSnapshotSaved = camel.LastSnapshotSaved
+		}
+		if w.LastSnapshotError == "" && camel.LastSnapshotError != "" {
+			w.LastSnapshotError = camel.LastSnapshotError
 		}
 		if camel.MachineSpec != nil {
 			ms := camel.MachineSpec
@@ -831,7 +869,53 @@ func (c *Client) StopWorker(ctx context.Context, workerID string) (*Worker, erro
 	if err != nil {
 		return nil, err
 	}
-	return decodeWorkerObject(raw)
+	w, err := decodeWorkerObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	// Merge explicit top-level stop snapshot status fields when returned alongside { worker }.
+	var top struct {
+		SnapshotSaved *bool  `json:"snapshot_saved"`
+		SnapshotSeq   int    `json:"snapshot_seq"`
+		SnapshotError string `json:"snapshot_error"`
+	}
+	if json.Unmarshal(raw, &top) == nil {
+		if top.SnapshotSeq > 0 && w.SnapshotSeq == 0 {
+			w.SnapshotSeq = top.SnapshotSeq
+		}
+		if top.SnapshotSaved != nil {
+			w.LastSnapshotSaved = top.SnapshotSaved
+		}
+		if top.SnapshotError != "" && w.LastSnapshotError == "" {
+			w.LastSnapshotError = top.SnapshotError
+		}
+	}
+	return w, nil
+}
+
+func (c *Client) GetWorkerLogs(ctx context.Context, workerID string, since, tail int) (*WorkerLogsResponse, error) {
+	q := url.Values{}
+	if since > 0 {
+		q.Set("since", fmt.Sprintf("%d", since))
+	}
+	if tail > 0 {
+		q.Set("tail", fmt.Sprintf("%d", tail))
+	}
+	suffix := ""
+	if encoded := q.Encode(); encoded != "" {
+		suffix = "?" + encoded
+	}
+	var resp WorkerLogsResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/logs%s", url.PathEscape(workerID), suffix)
+	err := c.doJSON(ctx, http.MethodGet, apiPath, nil, &resp)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s/logs%s", url.PathEscape(workerID), suffix)
+		err = c.doJSON(ctx, http.MethodGet, legacyPath, nil, &resp)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 func (c *Client) ResumeWorker(ctx context.Context, workerID, agent string) (*Worker, error) {
