@@ -320,6 +320,23 @@ async function main(): Promise<void> {
     sidecarAuthToken: process.env.EXORIG_SIDECAR_TOKEN,
   });
 
+  const firstConfiguredIssuer = oidcIssuerUrl
+    ? oidcIssuerUrl
+        .split(',')
+        .map((s) => s.trim())
+        .find((s) => s.length > 0) ?? ''
+    : cognitoPoolId
+      ? `https://cognito-idp.${region}.amazonaws.com/${cognitoPoolId}`
+      : '';
+  const publicAuthConfig = {
+    auth_provider: resolvedAuthProvider,
+    authority: firstConfiguredIssuer,
+    client_id: allowedClientIds[0] ?? '',
+    web_url:
+      (process.env.EXORIG_WEB_URL ?? 'https://app.exorig.dev').trim() ||
+      'https://app.exorig.dev',
+  };
+
   const corsAllowedOrigins = parseCsvEnv(process.env.EXORIG_CORS_ORIGINS);
   const server = new ControlPlaneServer({
     coordinator,
@@ -327,6 +344,7 @@ async function main(): Promise<void> {
     tenantService,
     projectService,
     githubService,
+    authConfig: publicAuthConfig,
     l2GatewayUrl,
     corsAllowedOrigins:
       corsAllowedOrigins.length > 0 ? corsAllowedOrigins : undefined,

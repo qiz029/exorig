@@ -46,13 +46,15 @@ type Dependencies struct {
 	HTTPClient  *http.Client
 	OpenBrowser func(url string) error
 	RunCommand  func(ctx context.Context, name string, args ...string) ([]byte, error)
-	Now            func() time.Time
-	Getenv         func(string) string
-	HomeDir        func() (string, error)
-	ExecutablePath string
-	Platform       string
-	RunSkillSync   func(ctx context.Context, exePath string) ([]byte, error)
-	JSON           bool
+	Now              func() time.Time
+	Getenv           func(string) string
+	HomeDir          func() (string, error)
+	ExecutablePath   string
+	Platform         string
+	WorkOSAPIBaseURL string
+	PollInterval     time.Duration
+	RunSkillSync     func(ctx context.Context, exePath string) ([]byte, error)
+	JSON             bool
 }
 
 func (d *Dependencies) normalize() {
@@ -195,11 +197,20 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 
-	authProvider := fs.String("auth-provider", deps.Getenv("EXORIG_AUTH_PROVIDER"), "Auth provider: workos|cognito (auto-detected from --authority if omitted)")
-	authority := fs.String("authority", config.ResolveOIDCAuthority(""), "OIDC issuer/authority URL (default https://auth.exorig.dev)")
-	clientID := fs.String("client-id", config.ResolveOIDCClientID(""), "OIDC public client ID")
-	apiURL := fs.String("api-url", config.ResolveAPIBaseURL(""), "ExoRig Control Plane API base URL (default https://api.exorig.dev)")
-	webURL := fs.String("web-url", deps.Getenv("EXORIG_WEB_URL"), "Optional Web Console URL for /cli-auth approval")
+	envAuthProvider := strings.TrimSpace(deps.Getenv("EXORIG_AUTH_PROVIDER"))
+	envAuthority := strings.TrimSpace(deps.Getenv("EXORIG_OIDC_AUTHORITY"))
+	envClientID := strings.TrimSpace(deps.Getenv("EXORIG_OIDC_CLIENT_ID"))
+	envAPIURL := strings.TrimSpace(deps.Getenv("EXORIG_API_URL"))
+	if envAPIURL == "" {
+		envAPIURL = config.DefaultAPIBaseURL
+	}
+	envWebURL := strings.TrimSpace(deps.Getenv("EXORIG_WEB_URL"))
+
+	authProvider := fs.String("auth-provider", envAuthProvider, "Auth provider: workos|cognito (auto-discovered from control plane if omitted)")
+	authority := fs.String("authority", envAuthority, "OIDC issuer/authority URL (auto-discovered from control plane if omitted)")
+	clientID := fs.String("client-id", envClientID, "OIDC public client ID (auto-discovered from control plane if omitted)")
+	apiURL := fs.String("api-url", envAPIURL, "ExoRig Control Plane API base URL (default https://api.exorig.dev)")
+	webURL := fs.String("web-url", envWebURL, "Optional Web Console URL for /cli-auth approval (auto-discovered if omitted)")
 	scopes := fs.String("scopes", "openid profile email", "OAuth2 scopes")
 	deviceFlow := fs.Bool("device", false, "Use OAuth2 Device Authorization Flow (native RFC 8628 for WorkOS)")
 	noBrowser := fs.Bool("no-browser", false, "Do not attempt to open system browser automatically")
@@ -207,26 +218,64 @@ func runLogin(ctx context.Context, args []string, deps Dependencies) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *authProvider != "" {
-		if err := validateEnum("--auth-provider", strings.ToLower(strings.TrimSpace(*authProvider)), validAuthProviders); err != nil {
+
+	provVal := strings.ToLower(strings.TrimSpace(*authProvider))
+	authVal := strings.TrimSpace(*authority)
+	clientVal := strings.TrimSpace(*clientID)
+	apiVal := strings.TrimSpace(*apiURL)
+	webVal := strings.TrimSpace(*webURL)
+
+	// Auto-discover any auth fields not explicitly set via CLI flags or environment variables.
+	// Note: WebConsoleURL remains strictly opt-in via --web-url / EXORIG_WEB_URL so PKCE login
+	// routes directly to the real OIDC AuthorizationEndpoint rather than /cli-auth.
+	if provVal == "" || authVal == "" || clientVal == "" {
+		discovered, discErr := auth.DiscoverControlPlaneAuthConfig(ctx, deps.HTTPClient, apiVal)
+		if discErr == nil && discovered != nil {
+			if provVal == "" && discovered.AuthProvider != "" {
+				provVal = discovered.AuthProvider
+			}
+			if authVal == "" && discovered.Authority != "" {
+				authVal = discovered.Authority
+			}
+			if clientVal == "" && discovered.ClientID != "" {
+				clientVal = discovered.ClientID
+			}
+		} else if authVal == "" || clientVal == "" {
+			return fmt.Errorf("failed to discover auth configuration from %s/api/v1/auth/config: %w (pass --authority and --client-id, or set EXORIG_OIDC_AUTHORITY and EXORIG_OIDC_CLIENT_ID to override)",
+				strings.TrimRight(apiVal, "/"), discErr)
+		}
+	}
+
+	if authVal == "" || clientVal == "" {
+		return errors.New("missing OIDC authority or client_id; ensure control plane /api/v1/auth/config is configured or pass --authority and --client-id")
+	}
+	if provVal != "" {
+		if err := validateEnum("--auth-provider", provVal, validAuthProviders); err != nil {
 			return err
 		}
 	}
 
-	resolvedProvider := config.ResolveAuthProvider(*authProvider, *authority)
+	resolvedProvider := config.ResolveAuthProvider(provVal, authVal)
+
+	workosAPI := strings.TrimSpace(deps.WorkOSAPIBaseURL)
+	if workosAPI == "" {
+		workosAPI = strings.TrimSpace(deps.Getenv("EXORIG_WORKOS_API_URL"))
+	}
 
 	sess, err := auth.Login(ctx, auth.LoginOptions{
-		AuthProvider:  resolvedProvider,
-		Authority:     *authority,
-		ClientID:      *clientID,
-		APIBaseURL:    *apiURL,
-		WebConsoleURL: *webURL,
-		Scopes:        *scopes,
-		UseDeviceFlow: *deviceFlow,
-		NoBrowser:     *noBrowser,
-		HTTPClient:    deps.HTTPClient,
-		OpenBrowser:   deps.OpenBrowser,
-		Out:           deps.Out,
+		AuthProvider:     resolvedProvider,
+		Authority:        authVal,
+		ClientID:         clientVal,
+		APIBaseURL:       apiVal,
+		WebConsoleURL:    webVal,
+		WorkOSAPIBaseURL: workosAPI,
+		Scopes:           *scopes,
+		UseDeviceFlow:    *deviceFlow,
+		NoBrowser:        *noBrowser,
+		HTTPClient:       deps.HTTPClient,
+		OpenBrowser:      deps.OpenBrowser,
+		Out:              deps.Out,
+		PollInterval:     deps.PollInterval,
 	})
 	if err != nil {
 		return err

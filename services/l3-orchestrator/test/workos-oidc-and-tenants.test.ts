@@ -344,6 +344,55 @@ describe('WorkOS AuthKit OIDC RS256 Verifier & Provider-Agnostic Tenant Modes', 
     }
   });
 
+  it('serves public unauthenticated GET /api/v1/auth/config with CORS headers for CLI/Web auto-discovery', async () => {
+    const verifier = new OidcJwtVerifier({
+      issuer: workosIssuer,
+      authProvider: 'workos',
+      jwksUrl,
+      allowedClientIds: [workosClientId],
+    });
+    const api = new ControlPlaneServer({
+      coordinator: new CoordinatorEngine({
+        machineProvider: new MockMachineProvider(),
+        snapshotStore: new InMemorySnapshotIndexStore(),
+      }),
+      jwtVerifier: verifier,
+      authConfig: {
+        auth_provider: 'workos',
+        authority: workosIssuer,
+        client_id: workosClientId,
+        web_url: 'https://app.exorig.dev',
+      },
+    });
+    const { url } = await api.listen(0);
+
+    try {
+      // Unauthenticated request (no Authorization header) must succeed with HTTP 200
+      const res = await fetch(`${url}/api/v1/auth/config`, {
+        headers: { Origin: 'https://app.exorig.dev' },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('access-control-allow-origin'),
+        'https://app.exorig.dev',
+      );
+      const body = (await res.json()) as {
+        auth_provider: string;
+        authority: string;
+        client_id: string;
+        web_url: string;
+      };
+      assert.deepEqual(body, {
+        auth_provider: 'workos',
+        authority: workosIssuer,
+        client_id: workosClientId,
+        web_url: 'https://app.exorig.dev',
+      });
+    } finally {
+      await api.close();
+    }
+  });
+
   it('auto-maps WorkOS org_id directly to tenant_id in workos-org mode', async () => {
     const verifier = new OidcJwtVerifier({
       issuer: workosIssuer,

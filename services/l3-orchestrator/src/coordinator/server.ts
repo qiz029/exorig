@@ -48,12 +48,20 @@ import type {
 } from './coordinator.js';
 import type { StateTransitionEvent } from './state-machine.js';
 
+export interface PublicAuthConfig {
+  auth_provider: 'workos' | 'cognito' | 'dev-hs256';
+  authority: string;
+  client_id: string;
+  web_url: string;
+}
+
 export interface ControlPlaneServerConfig {
   coordinator: CoordinatorEngine;
   jwtVerifier: JwtVerifier;
   tenantService?: TenantService;
   projectService?: ProjectService;
   githubService?: GitHubService;
+  authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
   corsAllowedOrigins?: string[];
 }
@@ -115,6 +123,7 @@ export class ControlPlaneServer {
   private readonly tenantService?: TenantService;
   private readonly projectService?: ProjectService;
   private readonly githubService?: GitHubService;
+  private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
   private readonly corsAllowedOrigins: ReadonlySet<string>;
   private readonly httpServer: http.Server;
@@ -127,6 +136,7 @@ export class ControlPlaneServer {
     this.tenantService = config.tenantService;
     this.projectService = config.projectService;
     this.githubService = config.githubService;
+    this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.corsAllowedOrigins = new Set(
       config.corsAllowedOrigins ?? [
@@ -286,6 +296,17 @@ export class ControlPlaneServer {
     try {
       if (method === 'GET' && path === '/healthz') {
         sendJson(res, 200, { status: 'ok', service: 'l3-orchestrator' }, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/auth/config') {
+        const publicConfig: PublicAuthConfig = this.authConfig ?? {
+          auth_provider: 'dev-hs256',
+          authority: '',
+          client_id: '',
+          web_url: 'https://app.exorig.dev',
+        };
+        sendJson(res, 200, publicConfig, cors);
         return;
       }
 
