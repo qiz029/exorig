@@ -1,6 +1,6 @@
 ---
 name: exorig-setup
-description: Interactive 5-step onboarding skill for Claude Code, Codex, and Antigravity to connect a developer to ExoRig — authenticating via SSO Device Flow, joining or bootstrapping a workspace, syncing one or more local AI subscriptions without exposing secrets, mounting single or multi-repo Git projects, and launching a first cloud agent.
+description: Interactive 5-step onboarding skill for Claude Code, Codex, and Antigravity to connect a developer to ExoRig — installing the CLI and Skill, authenticating via SSO Device Flow, joining or bootstrapping a workspace, syncing one or more local AI subscriptions without exposing secrets, mounting single or multi-repo Git projects, and launching a first cloud agent.
 ---
 
 # ExoRig Agent-Native Setup (`exorig-setup`)
@@ -19,17 +19,31 @@ Guide the user through setting up their ExoRig cloud workstation workspace in **
 
 You can execute every step below using either:
 - The single-binary `exorig` CLI with `--json` for machine-readable output, **or**
-- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_stop_worker`, `exorig_list_checkpoints`, and `exorig_export_checkpoint`.
+- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_stop_worker`, `exorig_list_checkpoints`, and `exorig_export_checkpoint`.
 
 ---
 
-## Step 1: Verify `exorig` CLI (and Optional MCP Registration) + Sign In
+## Step 1: Install or Upgrade `exorig` CLI & Skill + Sign In
 
-1. Check if `exorig` is available on `PATH`:
+1. Check if `exorig` is already installed on `PATH`:
    ```bash
-   command -v exorig && exorig --help | head -n 5
+   command -v exorig && exorig version --json
    ```
-   - If `exorig` is not installed yet and the user is inside the ExoRig repository, offer to build it locally (`cd apps/cli && go build -o ~/.local/bin/exorig ./cmd/exorig`) or ask where their binary is located.
+   - If `exorig` is **not installed**, guide the user to run the official one-line installer (downloads the SHA256-verified binary and automatically installs this embedded Skill):
+     - **macOS / Linux**:
+       ```bash
+       curl -fsSL https://app.exorig.dev/install.sh | sh
+       ```
+     - **Windows (PowerShell)**:
+       ```powershell
+       irm https://app.exorig.dev/install.ps1 | iex
+       ```
+   - If `exorig` **is already installed**, optionally check for updates or refresh the installed Skill:
+     ```bash
+     exorig upgrade --check --json
+     exorig upgrade --yes --json      # downloads SHA256-verified binary and syncs Skill automatically
+     exorig skill install --json      # ensures ~/.agents/skills/exorig-setup/SKILL.md and detected agent skill dirs are up to date
+     ```
 2. Optionally mention that the user can register ExoRig's built-in MCP server (`command: "exorig"`, `args: ["mcp"]`) in Claude Code, Codex, or Antigravity so future sessions have native ExoRig tools.
 3. Check if an active session already exists:
    ```bash
@@ -102,8 +116,9 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
 
 ## Step 4: Detect Repositories & Create a Multi-Repo Project
 
-1. Inspect the current working directory (and immediate child directories) for 1..N Git repositories and detect whether large binary directories exist:
+1. Check GitHub App status (and authorized private/public repositories if connected), plus inspect the current working directory (and immediate child directories) for 1..N Git repositories:
    ```bash
+   exorig git status --json
    # Check current repo remote & branch
    git rev-parse --is-inside-work-tree 2>/dev/null && git remote -v && git branch --show-current
    # Check child directories for multi-repo layouts
@@ -115,18 +130,14 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
    ```
 2. Propose a clear plan to the user:
    - **Project name** (e.g., derived from the root folder name)
-   - **Default machine preset**:
-     - `code-cpu` (Linux 4 vCPU, headless — general engineering & builds)
-     - `gpu-render` (Linux L4 GPU, headless — GPU compute & headless rendering)
-     - `desktop-gpu` (Windows L4 GPU, virtual desktop — interactive GUI workflows)
-   - **Default agent**: `claude-code`, `codex`, or `antigravity`
    - **Mounted repositories**: for each repo, its `alias`, `git_url`, `default_branch`, workspace `mount_path` (e.g. `app`, `libs/core` -> mounted at `/workspace/<mount_path>`), and `large_file_policy`:
      - `inline` (small text/code repositories)
      - `git-lfs` (repositories already using Git LFS)
      - `manifest-pointer` (repositories with large binary assets that should stay in ExoRig object storage while PRs carry lightweight pointers)
+   - *(Machine preset and agent choice are selected per cloud agent when launching in Step 5.)*
 3. After user confirmation, create the project and attach each repo:
    ```bash
-   exorig project create "<project-name>" --preset <code-cpu|gpu-render|desktop-gpu> --agent <claude-code|codex|antigravity> --json
+   exorig project create "<project-name>" --json
    exorig project repo add "<project-id>" \
      --alias "<alias>" \
      --url "<git-url>" \
@@ -140,11 +151,15 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
 
 ## Step 5: Launch First Cloud Agent & Open the Web Console
 
-1. Offer to launch the user's first cloud agent for the new project, explaining:
-   - `--provider auto` automatically routes across AWS EC2 and Modal GPU capacity (respecting quotas and cost).
-   - `--credential auto` automatically balances across all synced accounts for the chosen agent.
-   - All checkpoint exports create non-force PR branches (`exorig/cp-*`) and never mutate `main`.
-2. After the user confirms, map their chosen preset (`code-cpu`: `--os linux --compute cpu-large --display headless`; `gpu-render`: `--os linux --compute gpu-l4 --display headless`; `desktop-gpu`: `--os windows --compute gpu-l4 --display virtual-gui`) and run:
+1. Offer to launch the user's first cloud agent for the new project, asking them to pick an agent (`claude-code`, `codex`, or `antigravity`) and a machine preset:
+   - `code-cpu`: Linux 4 vCPU, headless (`--os linux --compute cpu-large --display headless`) — general engineering & builds
+   - `gpu-render`: Linux L4 GPU, headless (`--os linux --compute gpu-l4 --display headless`) — GPU compute & headless rendering
+   - `desktop-gpu`: Windows L4 GPU, virtual desktop (`--os windows --compute gpu-l4 --display virtual-gui`) — interactive GUI workflows
+   - Explain:
+     - `--provider auto` automatically routes across available cloud compute providers (respecting quotas and cost).
+     - `--credential auto` automatically balances across all synced accounts for the chosen agent.
+     - All checkpoint exports create non-force PR branches (`exorig/cp-*`) and never mutate `main`.
+2. After the user confirms, run:
    ```bash
    exorig worker spawn \
      --project "<project-id>" \

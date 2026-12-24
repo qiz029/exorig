@@ -20,9 +20,8 @@ import (
 	"github.com/exorig/cli/internal/auth"
 	"github.com/exorig/cli/internal/config"
 	"github.com/exorig/cli/internal/mcp"
+	"github.com/exorig/cli/internal/version"
 )
-
-const Version = "0.2.0"
 
 var (
 	validAgents        = []string{"claude-code", "codex", "antigravity"}
@@ -47,10 +46,13 @@ type Dependencies struct {
 	HTTPClient  *http.Client
 	OpenBrowser func(url string) error
 	RunCommand  func(ctx context.Context, name string, args ...string) ([]byte, error)
-	Now         func() time.Time
-	Getenv      func(string) string
-	HomeDir     func() (string, error)
-	JSON        bool
+	Now            func() time.Time
+	Getenv         func(string) string
+	HomeDir        func() (string, error)
+	ExecutablePath string
+	Platform       string
+	RunSkillSync   func(ctx context.Context, exePath string) ([]byte, error)
+	JSON           bool
 }
 
 func (d *Dependencies) normalize() {
@@ -100,44 +102,50 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		return nil
 	}
 
+	var cmdErr error
 	switch args[0] {
 	case "-h", "--help", "help":
 		printUsage(deps.Out)
 		return nil
 	case "version", "--version":
-		if deps.JSON {
-			return writeJSON(deps.Out, map[string]string{"version": Version})
-		}
-		fmt.Fprintf(deps.Out, "exorig %s\n", Version)
-		return nil
+		return runVersion(args[1:], deps)
+	case "skill":
+		cmdErr = runSkill(args[1:], deps)
+	case "upgrade":
+		return runUpgrade(ctx, args[1:], deps)
 	case "mcp":
 		return runMCP(ctx, args[1:], deps)
 	case "login":
-		return runLogin(ctx, args[1:], deps)
+		cmdErr = runLogin(ctx, args[1:], deps)
 	case "whoami":
-		return runWhoami(ctx, args[1:], deps)
+		cmdErr = runWhoami(ctx, args[1:], deps)
 	case "status":
-		return runStatus(ctx, args[1:], deps)
+		cmdErr = runStatus(ctx, args[1:], deps)
 	case "tenant":
-		return runTenant(ctx, args[1:], deps)
+		cmdErr = runTenant(ctx, args[1:], deps)
 	case "project":
-		return runProject(ctx, args[1:], deps)
+		cmdErr = runProject(ctx, args[1:], deps)
 	case "git":
-		return runGit(ctx, args[1:], deps)
+		cmdErr = runGit(ctx, args[1:], deps)
 	case "credentials", "creds":
-		return runCredentials(ctx, args[1:], deps)
+		cmdErr = runCredentials(ctx, args[1:], deps)
 	case "byok":
-		return runBYOK(ctx, args[1:], deps)
+		cmdErr = runBYOK(ctx, args[1:], deps)
 	case "worker":
-		return runWorker(ctx, args[1:], deps)
+		cmdErr = runWorker(ctx, args[1:], deps)
 	case "dcv":
-		return runDCV(ctx, args[1:], deps)
+		cmdErr = runDCV(ctx, args[1:], deps)
 	case "checkpoint":
-		return runCheckpoint(ctx, args[1:], deps)
+		cmdErr = runCheckpoint(ctx, args[1:], deps)
 	default:
 		printUsage(deps.ErrOut)
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+
+	if cmdErr == nil {
+		maybeNotifyUpdate(ctx, args[0], deps)
+	}
+	return cmdErr
 }
 
 func printUsage(w io.Writer) {
@@ -175,9 +183,12 @@ Commands:
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
   worker resume <worker-id> [flags]    Restore worker from S3 snapshot (optionally switching --agent)
   dcv <worker-id>                      Fetch NICE DCV stream ticket URL and open browser
-  checkpoint list                      List L2 semantic checkpoints
-  checkpoint export <id> [flags]       Export L2 checkpoint to external Git PR branch
-  version                              Print CLI version`)
+  checkpoint list                      List semantic checkpoints
+  checkpoint export <id> [flags]       Export checkpoint to external Git PR branch
+  skill install [flags]                Install/sync embedded exorig-setup Skill to agent directories
+  skill status                         Check embedded Skill sync status across agent directories
+  upgrade [--check] [--version <v>]    Self-upgrade CLI binary (SHA256 verified) and sync Skill
+  version                              Print CLI version, commit, platform, and embedded Skill SHA256`)
 }
 
 func runLogin(ctx context.Context, args []string, deps Dependencies) error {
@@ -242,7 +253,7 @@ func runMCP(ctx context.Context, args []string, deps Dependencies) error {
 		return err
 	}
 	srv := mcp.NewServer(mcp.Options{
-		ServerVersion: Version,
+		ServerVersion: version.Version,
 		SessionPath:   deps.SessionPath,
 		HTTPClient:    deps.HTTPClient,
 		Now:           deps.Now,

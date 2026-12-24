@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Boxes,
   CheckCircle2,
   Circle,
@@ -24,6 +25,7 @@ import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
+import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { InviteRedeemView } from './components/InviteRedeemView';
@@ -195,6 +197,7 @@ export const ConsoleShell: React.FC = () => {
 
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
     setRoutePath(path);
   }, []);
 
@@ -234,6 +237,15 @@ export const ConsoleShell: React.FC = () => {
     return locks.filter((l) => !l.project_id || l.project_id === activeProject.project_id);
   }, [activeProject, locks]);
 
+  if (routePath.startsWith('/docs')) {
+    return (
+      <DocsPage
+        isAuthenticated={Boolean(session && !session.needs_onboarding)}
+        onBackToConsole={() => navigate('/')}
+      />
+    );
+  }
+
   if (routePath.startsWith('/cli-auth')) {
     return <CliAuthPage onReturnToConsole={() => navigate('/')} />;
   }
@@ -266,11 +278,11 @@ export const ConsoleShell: React.FC = () => {
   }
 
   if (!session) {
-    return <LoginScreen />;
+    return <LoginScreen onOpenDocs={() => navigate('/docs')} />;
   }
 
   if (session.needs_onboarding) {
-    return <InviteRedeemView />;
+    return <InviteRedeemView onOpenDocs={() => navigate('/docs')} />;
   }
 
   const runningWorkers = workers.filter((w) => w.state === 'running' || w.state === 'snapshotting');
@@ -1115,6 +1127,15 @@ export const ConsoleShell: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => navigate('/docs')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 hover:text-cyan-200 text-xs font-medium transition cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+              Docs &amp; CLI
+            </button>
+
+            <button
+              type="button"
               onClick={handleEmergencyStopAll}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-rose-200 text-xs font-semibold transition cursor-pointer"
             >
@@ -1289,6 +1310,7 @@ export const ConsoleShell: React.FC = () => {
                 credentials={credentials}
                 githubStatus={githubStatus}
                 cliLoginSnippet={cliLoginSnippet}
+                onOpenDocs={() => navigate('/docs')}
                 onUpdateTenant={handleUpdateTenant}
                 onCreateInvite={handleCreateInvite}
                 onCreateCredential={handleCreateCredential}

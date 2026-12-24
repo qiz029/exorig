@@ -1,8 +1,12 @@
 import React from 'react';
-import { Boxes, KeyRound, PlayCircle, Ticket } from 'lucide-react';
+import { BookOpen, Boxes, KeyRound, PlayCircle, Ticket } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 
-export const LoginScreen: React.FC = () => {
+interface LoginScreenProps {
+  onOpenDocs?: () => void;
+}
+
+export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
   const {
     loginWithOidc,
     loginWithGoogleSso,
@@ -131,9 +135,26 @@ export const LoginScreen: React.FC = () => {
             )}
           </div>
 
-          <p className="text-center text-[11px] text-slate-500 leading-relaxed">
-            Invite-only workspaces · Isolated cloud compute · Encrypted BYOK credentials
-          </p>
+          <div className="pt-2 border-t border-slate-800/80 flex flex-col items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenDocs) {
+                  onOpenDocs();
+                } else {
+                  window.history.pushState({}, '', '/docs');
+                  window.dispatchEvent(new PopStateEvent('popstate'));
+                }
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-300 hover:text-cyan-200 transition cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Install CLI &amp; Docs
+            </button>
+            <p className="text-center text-[11px] text-slate-500 leading-relaxed">
+              Invite-only workspaces · Isolated cloud compute · Encrypted BYOK credentials
+            </p>
+          </div>
         </div>
       </div>
     </div>

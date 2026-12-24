@@ -1,0 +1,118 @@
+# ExoRig
+
+> Elastic cloud workspaces for autonomous coding & GPU agents. Install the single-binary `exorig` CLI, connect the built-in stdio MCP server (`exorig mcp`), sync local subscriptions without ever exposing plaintext tokens, mount multi-repo projects, launch cloud agents, and export verified checkpoints to GitHub Pull Requests.
+
+## Canonical Endpoints
+
+- Web Console: https://app.exorig.dev
+- Interactive Docs & CLI Guide: https://app.exorig.dev/docs
+- Agent Setup Skill (Markdown): https://app.exorig.dev/skill.md
+- macOS / Linux Installer: https://app.exorig.dev/install.sh
+- Windows PowerShell Installer: https://app.exorig.dev/install.ps1
+- Latest Release Manifest (JSON + SHA256): https://app.exorig.dev/releases/latest.json
+
+## Quick Install
+
+### macOS & Linux
+
+```sh
+curl -fsSL https://app.exorig.dev/install.sh | sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://app.exorig.dev/install.ps1 | iex
+```
+
+Both installers verify binary SHA256 checksums against `https://app.exorig.dev/releases/latest.json`, install `exorig`, and automatically run `exorig skill install` to keep the local agent skill locked in sync with the CLI version.
+
+## MCP Server Configuration
+
+Run `exorig mcp` over stdio to expose ExoRig workspace, credentials, GitHub, project, agent, and checkpoint tools directly to Claude Code, Codex, or Antigravity:
+
+```json
+{
+  "mcpServers": {
+    "exorig": {
+      "command": "exorig",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or register directly in Claude Code:
+
+```sh
+claude mcp add exorig -- exorig mcp
+```
+
+### Built-In MCP Tools
+
+- `exorig_status` — Inspect current identity, onboarding status, budget usage, projects, and active cloud agents
+- `exorig_bootstrap_workspace` — Provision initial workspace (owner only)
+- `exorig_redeem_invite` — Redeem a single-use invite code
+- `exorig_list_credentials` — List connected AI accounts (masked last-4 metadata only)
+- `exorig_sync_credential` — Sync local subscription credentials directly into the encrypted workspace vault (zero plaintext echoed)
+- `exorig_github_status` — Inspect GitHub App installations and PAT fallback status
+- `exorig_list_github_repos` — List authorized private and public GitHub repositories
+- `exorig_list_projects` — List projects and mounted repositories
+- `exorig_create_project` — Create a project container
+- `exorig_add_project_repo` — Mount a Git repository into a project
+- `exorig_list_workers` — List cloud agents and machine states
+- `exorig_spawn_worker` — Launch a cloud agent with preset (`code-cpu`, `gpu-render`, `desktop-gpu`), provider (`auto`, `aws-ec2`, `modal`), and credential profile
+- `exorig_stop_worker` — Snapshot state and stop a cloud machine
+- `exorig_list_checkpoints` — List verified workspace checkpoints
+- `exorig_export_checkpoint` — Export a checkpoint to a dedicated `exorig/cp-*` GitHub Pull Request branch
+
+## CLI Command Overview
+
+All commands support `--json` for deterministic machine-readable output.
+
+```sh
+# Authenticate (browser device approval) & inspect status
+exorig login --device
+exorig whoami --json
+exorig status --json
+
+# Workspace onboarding & invites
+exorig tenant bootstrap --name "My Workspace" --budget 150 --max-workers 4
+exorig tenant redeem EXOR-XXXX-XXXX
+
+# Zero-secret local subscription sync (never prints plaintext tokens)
+exorig credentials sync claude --label "Claude Max #1"
+exorig credentials sync codex --label "Codex Pro #1"
+exorig credentials sync antigravity --label "Antigravity Main"
+exorig credentials list --json
+
+# GitHub connection & repository discovery
+exorig git status --json
+exorig git connect
+exorig git repos --json
+exorig git sync --from-gh
+
+# Projects & repository mounts
+exorig project list --json
+exorig project create "Core Platform"
+exorig project repo add <project-id> --alias app --url https://github.com/org/app.git --mount app
+
+# Cloud agents & checkpoints
+exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu
+exorig worker list --json
+exorig worker stop <worker-id>
+exorig checkpoint list --json
+exorig checkpoint export <checkpoint-id> --policy manifest-pointer
+
+# Self-upgrade & embedded skill management
+exorig version --json
+exorig skill status --json
+exorig skill install --json
+exorig upgrade --check
+exorig upgrade
+```
+
+## Security Guarantees
+
+- Local subscription credentials (`~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, `CLAUDE_CODE_OAUTH_TOKEN`, `gh auth token`) are read directly by the compiled `exorig` binary and uploaded over HTTPS into your isolated workspace vault — never printed to stdout/stderr or exposed to chat logs.
+- Every `exorig upgrade` downloads the release manifest from `https://app.exorig.dev/releases/latest.json`, verifies the SHA256 digest before swapping the binary, and re-syncs the embedded `exorig-setup` skill automatically.

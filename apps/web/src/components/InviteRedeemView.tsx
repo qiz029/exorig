@@ -18,7 +18,11 @@ import {
   validateIntegerDraft,
 } from '../utils/numericInput';
 
-export const InviteRedeemView: React.FC = () => {
+interface InviteRedeemViewProps {
+  onOpenDocs?: () => void;
+}
+
+export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }) => {
   const {
     session,
     config,
@@ -291,6 +295,24 @@ export const InviteRedeemView: React.FC = () => {
               </button>
             </form>
           )}
+
+          <div className="pt-3 border-t border-slate-800/80 text-center text-[11px] text-slate-400">
+            Prefer terminal or AI-guided setup?{' '}
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenDocs) {
+                  onOpenDocs();
+                } else {
+                  window.history.pushState({}, '', '/docs');
+                  window.dispatchEvent(new PopStateEvent('popstate'));
+                }
+              }}
+              className="text-cyan-300 hover:text-cyan-200 font-medium transition cursor-pointer"
+            >
+              Install CLI &amp; Docs →
+            </button>
+          </div>
         </div>
       </div>
     </div>

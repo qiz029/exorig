@@ -18,6 +18,10 @@ func TestClientAuthHeadersAndEndpoints(t *testing.T) {
 			http.Error(w, "missing tenant", http.StatusForbidden)
 			return
 		}
+		if r.Header.Get("X-ExoRig-CLI-Version") == "" {
+			http.Error(w, "missing cli version header", http.StatusBadRequest)
+			return
+		}
 
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/workers":

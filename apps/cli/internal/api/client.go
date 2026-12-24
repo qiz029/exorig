@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/exorig/cli/internal/version"
 )
 
 // Client communicates with the ExoRig Multi-Tenant Control Plane API.
@@ -336,6 +338,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 		return fmt.Errorf("build HTTP request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-ExoRig-CLI-Version", version.Version)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
