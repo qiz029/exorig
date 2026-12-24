@@ -82,6 +82,44 @@ describe('ExorigL1MachineRuntimeStack', () => {
       ToPort: 8443,
       Description: 'NICE DCV TCP stream from DCV Connection Gateway',
     });
+
+    template.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
+      IpProtocol: 'tcp',
+      FromPort: 8443,
+      ToPort: 8443,
+      Description: 'NICE DCV HTTPS/WSS reverse proxy from internal Hub',
+    });
+
+    template.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
+      IpProtocol: 'tcp',
+      FromPort: 9443,
+      ToPort: 9443,
+      Description: 'Worker sidecar encrypted WebSocket channel from internal Hub',
+    });
+
+    template.hasResourceProperties('AWS::EC2::SecurityGroupEgress', {
+      IpProtocol: 'tcp',
+      FromPort: 8443,
+      ToPort: 8443,
+      Description: 'Hub to worker NICE DCV HTTPS/WSS reverse proxy',
+    });
+
+    // ZERO public inbound rules and ZERO port 3389 (RDP) on Worker SG
+    const standaloneIngress = template.findResources('AWS::EC2::SecurityGroupIngress');
+    for (const rule of Object.values(standaloneIngress)) {
+      const p = rule.Properties as {
+        FromPort?: number;
+        ToPort?: number;
+        CidrIp?: string;
+        GroupId?: unknown;
+      };
+      if (typeof p.FromPort === 'number' && typeof p.ToPort === 'number') {
+        expect(p.FromPort <= 3389 && p.ToPort >= 3389).toBe(false);
+      }
+      if (JSON.stringify(p.GroupId ?? '').includes('WorkerSecurityGroup')) {
+        expect(p.CidrIp).not.toBe('0.0.0.0/0');
+      }
+    }
   });
 
   it('enforces IMDSv2 (HttpTokens=required, HopLimit=2), EBS encryption, and DeleteOnTermination on ALL Launch Templates', () => {

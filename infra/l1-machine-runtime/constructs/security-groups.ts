@@ -100,7 +100,7 @@ export class MachineSecurityGroups extends Construct {
       ec2.Port.tcp(41339),
       'Internal VPC Lore HTTP management inbound',
     );
-    // NICE DCV (8443 TCP/UDP) allowed ONLY from DCV Connection Gateway SG.
+    // NICE DCV (8443 TCP/UDP) allowed ONLY from DCV Connection Gateway SG or internal Hub SG (reverse proxy).
     this.workerSecurityGroup.addIngressRule(
       this.dcvGatewaySecurityGroup,
       ec2.Port.tcp(8443),
@@ -110,6 +110,11 @@ export class MachineSecurityGroups extends Construct {
       this.dcvGatewaySecurityGroup,
       ec2.Port.udp(8443),
       'NICE DCV QUIC/UDP stream from DCV Connection Gateway',
+    );
+    this.workerSecurityGroup.addIngressRule(
+      this.hubSecurityGroup,
+      ec2.Port.tcp(8443),
+      'NICE DCV HTTPS/WSS reverse proxy from internal Hub',
     );
     // Sidecar WebSocket bridge (9443 TCP) allowed ONLY from Hub SG.
     this.workerSecurityGroup.addIngressRule(
@@ -170,6 +175,11 @@ export class MachineSecurityGroups extends Construct {
       this.workerSecurityGroup,
       ec2.Port.tcp(9443),
       'Hub to worker sidecar WebSocket control plane',
+    );
+    this.hubSecurityGroup.addEgressRule(
+      this.workerSecurityGroup,
+      ec2.Port.tcp(8443),
+      'Hub to worker NICE DCV HTTPS/WSS reverse proxy',
     );
     this.hubSecurityGroup.addEgressRule(
       ec2.Peer.anyIpv4(),
