@@ -711,3 +711,117 @@ func TestMCPToolAutoRefreshesExpiredWorkOSSession(t *testing.T) {
 		t.Fatalf("expected rotated MCP refresh_token persisted, got err=%v sess=%+v", err, saved)
 	}
 }
+
+func TestMCPWave21ModelEffortQueueAndCommittedPush(t *testing.T) {
+	var queueBody map[string]any
+	var pushBody map[string]any
+	var spawnBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId": "wrk-mcp-w21",
+					"state":    "running",
+					"model":    spawnBody["model"],
+					"effort":   spawnBody["effort"],
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w21/queue":
+			_ = json.NewDecoder(r.Body).Decode(&queueBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id": "wrk-mcp-w21",
+				"queued":    2,
+				"queue": []map[string]any{
+					{"id": "q1", "prompt": "Task A", "model": "claude-opus-4-7", "effort": "high"},
+					{"id": "q2", "prompt": "Task B", "model": "claude-opus-4-7", "effort": "high"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w21/push":
+			_ = json.NewDecoder(r.Body).Decode(&pushBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":        "pushed",
+				"branch":        "exorig/mcp-w21",
+				"commit_sha":    "abc1234",
+				"files_changed": 1,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w21",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w21",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	call := func(id int, name string, args map[string]any) string {
+		b, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": name, "arguments": args},
+		})
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %s", name)
+		}
+		return sc.Text()
+	}
+
+	resp := call(1, "exorig_spawn_worker", map[string]any{
+		"agent":                    "claude-code",
+		"preset":                   "desktop-gpu",
+		"model":                    "claude-opus-4-7",
+		"effort":                   "high",
+		"auto_push_branch":         "exorig/auto",
+		"auto_push_committed_only": true,
+		"wait":                     false,
+	})
+	if strings.Contains(resp, `"isError":true`) || spawnBody["model"] != "claude-opus-4-7" || spawnBody["effort"] != "high" || spawnBody["pricing"] != "on-demand" || spawnBody["auto_push_branch"] != "exorig/auto" {
+		t.Fatalf("unexpected exorig_spawn_worker result: resp=%s body=%+v", resp, spawnBody)
+	}
+
+	resp = call(2, "exorig_queue_prompts", map[string]any{
+		"worker_id": "wrk-mcp-w21",
+		"prompts":   []string{"Task A", "Task B"},
+		"model":     "claude-opus-4-7",
+		"effort":    "high",
+	})
+	if strings.Contains(resp, `"isError":true`) || !strings.Contains(resp, "Task A") || !strings.Contains(resp, "Task B") {
+		t.Fatalf("unexpected exorig_queue_prompts result: %s", resp)
+	}
+
+	resp = call(3, "exorig_push_worker", map[string]any{
+		"worker_id":      "wrk-mcp-w21",
+		"branch":         "exorig/mcp-w21",
+		"committed_only": true,
+	})
+	if strings.Contains(resp, `"isError":true`) || pushBody["committed_only"] != true {
+		t.Fatalf("unexpected exorig_push_worker result: resp=%s body=%+v", resp, pushBody)
+	}
+
+	_ = inW.Close()
+}

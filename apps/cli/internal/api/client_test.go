@@ -290,3 +290,104 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 		t.Fatalf("unexpected push result: %+v", pushRes)
 	}
 }
+
+func TestFractionalTotalBilledSecondsAndApiV1Status(t *testing.T) {
+	var hitApiV1Status bool
+	var hitApiV1Workers bool
+	var hitApiV1Checkpoints bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			hitApiV1Status = true
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id": "tenant-live",
+				"budget": map[string]any{
+					"tenant_id":               "tenant-live",
+					"billing_period":          "2026-12",
+					"budget_usd_monthly":      500.0,
+					"spent_usd":               12.34,
+					"running_machines":        1,
+					"max_concurrent_machines": 4,
+				},
+				"workers": []map[string]any{
+					{
+						"workerId":             "wrk-float-1",
+						"agentProfile":         "claude-code",
+						"state":                "running",
+						"totalBilledSeconds":   1784.999,
+						"total_billed_seconds": 1784.999,
+						"estimatedCostUsd":     0.089,
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers":
+			hitApiV1Workers = true
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"workers": []map[string]any{
+					{
+						"worker_id":            "wrk-float-1",
+						"name":                 "wrk-float-1",
+						"agent":                "claude-code",
+						"state":                "running",
+						"total_billed_seconds": 1784.999,
+						"estimated_cost_usd":   0.089,
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-float-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":             "wrk-float-1",
+					"agentProfile":         "claude-code",
+					"state":                "running",
+					"totalBilledSeconds":   1784.999,
+					"total_billed_seconds": 1784.999,
+					"estimatedCostUsd":     0.089,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/checkpoints":
+			hitApiV1Checkpoints = true
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"checkpoints": []Checkpoint{
+					{CheckpointID: "cp-v1", Intent: "Verified api/v1 checkpoints"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "tok-live", "tenant-live")
+	c.HTTPClient = srv.Client()
+
+	st, err := c.GetStatus(context.Background())
+	if err != nil {
+		t.Fatalf("GetStatus failed: %v", err)
+	}
+	if !hitApiV1Status || st.TenantID != "tenant-live" || len(st.Workers) != 1 || st.Workers[0].TotalBilledSeconds != 1784.999 {
+		t.Fatalf("unexpected GetStatus result (hit=%v): %+v", hitApiV1Status, st)
+	}
+
+	workers, err := c.ListWorkers(context.Background())
+	if err != nil {
+		t.Fatalf("ListWorkers failed on fractional total_billed_seconds: %v", err)
+	}
+	if !hitApiV1Workers || len(workers) != 1 || workers[0].TotalBilledSeconds != 1784.999 {
+		t.Fatalf("unexpected ListWorkers result: %+v", workers)
+	}
+
+	worker, err := c.GetWorker(context.Background(), "wrk-float-1")
+	if err != nil {
+		t.Fatalf("GetWorker failed on fractional total_billed_seconds: %v", err)
+	}
+	if worker.TotalBilledSeconds != 1784.999 || worker.EstimatedCostUSD != 0.089 {
+		t.Fatalf("unexpected GetWorker telemetry: %+v", worker)
+	}
+
+	cps, err := c.ListCheckpoints(context.Background())
+	if err != nil || !hitApiV1Checkpoints || len(cps) != 1 || cps[0].CheckpointID != "cp-v1" {
+		t.Fatalf("ListCheckpoints /api/v1 failed: err=%v hit=%v cps=%+v", err, hitApiV1Checkpoints, cps)
+	}
+}

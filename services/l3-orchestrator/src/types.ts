@@ -45,6 +45,10 @@ export interface MachineHandle {
   sidecarHttpUrl?: string;
   /** Ephemeral per-machine Bearer token for sidecar HTTP/WS control plane. Never expose on WorkerRecord. */
   sidecarAuthToken?: string;
+  /** Internal-only remote desktop username (e.g. Administrator). Never expose on WorkerRecord. */
+  desktopUser?: string;
+  /** Internal-only per-instance remote desktop password. Never expose on WorkerRecord. */
+  desktopPassword?: string;
   createdAt: string;
 }
 
@@ -149,6 +153,15 @@ export interface PendingApproval {
   requestedAt: string;
 }
 
+export interface QueuedPromptItem {
+  id: string;
+  prompt: string;
+  model?: string;
+  effort?: string;
+  queuedAt: string;
+  queued_at?: string;
+}
+
 export interface WorkerRecord {
   workerId: string;
   tenantId: string;
@@ -158,6 +171,14 @@ export interface WorkerRecord {
   credential_id?: string;
   credential_label?: string;
   agentProfile: AgentProfileId;
+  model?: string;
+  effort?: string;
+  autoPushBranch?: string;
+  auto_push_branch?: string;
+  autoPushCommittedOnly?: boolean;
+  auto_push_committed_only?: boolean;
+  promptQueue?: QueuedPromptItem[];
+  prompt_queue?: QueuedPromptItem[];
   machineSpec: MachineSpec;
   machineId?: string;
   actualProvider?: ActualMachineProvider;

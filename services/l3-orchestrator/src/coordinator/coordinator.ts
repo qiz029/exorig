@@ -11,7 +11,11 @@ import {
   type AdapterRegistry,
   type McpServerConfig,
 } from '../acp/index.js';
-import { modalHourlyRateUsd, type MachineProvider } from '../machines/index.js';
+import {
+  awsEc2HourlyRateUsd,
+  modalHourlyRateUsd,
+  type MachineProvider,
+} from '../machines/index.js';
 import {
   buildSnapshotUris,
   type SnapshotIndexStore,
@@ -23,6 +27,7 @@ import type {
   HandoffDocument,
   MachineSpec,
   PendingApproval,
+  QueuedPromptItem,
   ResumeMode,
   SnapshotManifest,
   WorkerBootPhase,
@@ -46,6 +51,10 @@ export interface CreateWorkerInput {
   credentialId?: string;
   credentialLabel?: string;
   agentProfile: AgentProfileId;
+  model?: string;
+  effort?: string;
+  autoPushBranch?: string;
+  autoPushCommittedOnly?: boolean;
   machineSpec: MachineSpec;
   objective: string;
   cwd?: string;
@@ -61,12 +70,24 @@ export interface ResumeWorkerInput {
   tenantId: string;
   workerId: string;
   agentProfile?: AgentProfileId;
+  credentialId?: string;
+  credentialLabel?: string;
+  model?: string;
+  effort?: string;
+  autoPushBranch?: string;
+  autoPushCommittedOnly?: boolean;
   machineSpec?: MachineSpec;
   cwd?: string;
   mcpServers?: McpServerConfig[];
   sidecarAuthToken?: string;
   /** When true, transitions immediately to booting and runs resume asynchronously. */
   async?: boolean;
+}
+
+export interface QueuePromptInput {
+  prompt: string;
+  model?: string;
+  effort?: string;
 }
 
 export interface WorkerCredentialPayload {
@@ -94,6 +115,7 @@ export interface WorkerPushInput {
   mount_path?: string;
   branch?: string;
   commit_message?: string;
+  committed_only?: boolean;
   create_pr?: boolean;
   pr_title?: string;
   pr_body?: string;
@@ -270,6 +292,9 @@ interface WorkerRuntime {
   sidecarHttpUrl?: string;
   sidecarWsUrl?: string;
   sidecarAuthToken?: string;
+  privateIp?: string;
+  desktopUser?: string;
+  desktopPassword?: string;
   lastMeteredAtMs?: number;
   totalBilledSeconds?: number;
   totalCostUsd?: number;
@@ -278,6 +303,8 @@ interface WorkerRuntime {
   lastLogSeq: number;
   lastSidecarEventIndex: number;
   inSessionLoadReplay?: boolean;
+  activeTurn?: boolean;
+  drainingQueue?: boolean;
 }
 
 export interface SidecarProbeResult {
@@ -341,6 +368,23 @@ function formatAcpUpdateMessage(raw: unknown): {
 function deriveSidecarWsUrl(sidecarHttpUrl: string): string {
   const base = sidecarHttpUrl.replace(/\/+$/, '');
   return `${base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`;
+}
+
+function workerHourlyRateUsd(
+  spec: MachineSpec,
+  provider: string | undefined,
+): number {
+  if (provider === 'modal') {
+    return modalHourlyRateUsd(spec);
+  }
+  if (provider === 'aws-ec2') {
+    return awsEc2HourlyRateUsd(spec);
+  }
+  return 0;
+}
+
+function isMeteredCloudProvider(provider: string | undefined): boolean {
+  return provider === 'modal' || provider === 'aws-ec2';
 }
 
 export function isGpuCompute(compute: MachineSpec['compute']): boolean {
@@ -455,6 +499,9 @@ export class CoordinatorEngine extends EventEmitter {
         sidecarHttpUrl: item.sidecarHttpUrl,
         sidecarWsUrl,
         sidecarAuthToken: item.sidecarAuthToken,
+        privateIp: item.privateIp,
+        desktopUser: item.desktopUser,
+        desktopPassword: item.desktopPassword,
         lastMeteredAtMs:
           lastMeteredAtMs && Number.isFinite(lastMeteredAtMs)
             ? lastMeteredAtMs
@@ -641,11 +688,15 @@ export class CoordinatorEngine extends EventEmitter {
   }
 
   /**
-   * Computes live un-flushed Modal USD accrued since `lastMeteredAtMs` across
-   * active Modal workers for `tenantId` so status/tenant endpoints report
+   * Computes live un-flushed USD accrued since `lastMeteredAtMs` across active
+   * Modal AND AWS EC2 workers for `tenantId` so status/tenant endpoints report
    * real-time spend even before the 60s billing flush runs.
    */
   getPendingModalCostUsd(tenantId: string, nowMs = Date.now()): number {
+    return this.getPendingComputeCostUsd(tenantId, nowMs);
+  }
+
+  getPendingComputeCostUsd(tenantId: string, nowMs = Date.now()): number {
     let total = 0;
     for (const rt of this.workers.values()) {
       if (rt.record.tenantId !== tenantId) continue;
@@ -658,14 +709,54 @@ export class CoordinatorEngine extends EventEmitter {
         continue;
       }
       const provider = rt.record.actualProvider ?? rt.record.actual_provider;
-      if (provider !== 'modal') continue;
+      if (!isMeteredCloudProvider(provider)) continue;
       if (!rt.lastMeteredAtMs) continue;
       const elapsedMs = Math.max(0, nowMs - rt.lastMeteredAtMs);
       if (elapsedMs <= 0) continue;
-      const hourlyRate = modalHourlyRateUsd(rt.record.machineSpec);
+      const hourlyRate = workerHourlyRateUsd(rt.record.machineSpec, provider);
       total += hourlyRate * (elapsedMs / 3_600_000);
     }
     return Number(total.toFixed(6));
+  }
+
+  /**
+   * Internal-only lookup used by ControlPlaneServer to mint a short-lived
+   * opaque desktop proxy ticket for a running virtual-gui / Windows worker.
+   */
+  getDesktopTarget(
+    tenantId: string,
+    workerId: string,
+  ): {
+    machineId: string;
+    privateIp: string;
+    username: string;
+    password: string;
+  } {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (rt.record.state !== 'running') {
+      throw new Error(
+        `Worker "${workerId}" must be running to open a desktop session (current: ${rt.record.state})`,
+      );
+    }
+    if (
+      rt.record.machineSpec.display !== 'virtual-gui' &&
+      rt.record.machineSpec.os !== 'windows'
+    ) {
+      throw new Error(
+        `Worker "${workerId}" is headless and does not expose an interactive desktop session`,
+      );
+    }
+    if (!rt.record.machineId || !rt.privateIp) {
+      throw new Error(
+        `Worker "${workerId}" does not have an active private VPC desktop endpoint`,
+      );
+    }
+    return {
+      machineId: rt.record.machineId,
+      privateIp: rt.privateIp,
+      username: rt.desktopUser ?? 'Administrator',
+      password: rt.desktopPassword ?? '',
+    };
   }
 
   getWorker(tenantId: string, workerId: string): WorkerRecord | undefined {
@@ -693,6 +784,9 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     const now = new Date().toISOString();
+    const trimmedModel = input.model?.trim() || undefined;
+    const trimmedEffort = input.effort?.trim() || undefined;
+    const trimmedAutoPushBranch = input.autoPushBranch?.trim() || undefined;
     const record: WorkerRecord = {
       workerId,
       tenantId: input.tenantId,
@@ -707,6 +801,22 @@ export class CoordinatorEngine extends EventEmitter {
           }
         : {}),
       agentProfile: input.agentProfile,
+      ...(trimmedModel ? { model: trimmedModel } : {}),
+      ...(trimmedEffort ? { effort: trimmedEffort } : {}),
+      ...(trimmedAutoPushBranch
+        ? {
+            autoPushBranch: trimmedAutoPushBranch,
+            auto_push_branch: trimmedAutoPushBranch,
+          }
+        : {}),
+      ...(input.autoPushCommittedOnly !== undefined
+        ? {
+            autoPushCommittedOnly: Boolean(input.autoPushCommittedOnly),
+            auto_push_committed_only: Boolean(input.autoPushCommittedOnly),
+          }
+        : {}),
+      promptQueue: [],
+      prompt_queue: [],
       machineSpec: { ...input.machineSpec },
       state: 'idle',
       latestSnapshotSeq: 0,
@@ -718,9 +828,11 @@ export class CoordinatorEngine extends EventEmitter {
       updatedAt: now,
     };
 
+    const defaultWorkerCwd =
+      input.machineSpec.os === 'windows' ? 'C:\\workspace' : this.defaultCwd;
     const rt: WorkerRuntime = {
       record,
-      cwd: input.cwd ?? this.defaultCwd,
+      cwd: input.cwd ?? defaultWorkerCwd,
       explicitCwd: Boolean(input.cwd),
       mcpServers: input.mcpServers ?? [],
       vcsRevision: input.vcsRevision ?? 'rev-initial',
@@ -769,9 +881,65 @@ export class CoordinatorEngine extends EventEmitter {
       );
     }
 
+    const agentSwitched = Boolean(
+      input.agentProfile && input.agentProfile !== rt.record.agentProfile,
+    );
     if (input.agentProfile) {
       this.adapterRegistry.get(input.agentProfile);
       rt.record.agentProfile = input.agentProfile;
+    }
+    if (agentSwitched) {
+      // Clear stale native/ACP session ID so new agent starts a fresh session while keeping /workspace intact
+      rt.record.acpSessionId = undefined;
+      if (input.credentialId === undefined) {
+        if (this.selectFailoverCredential) {
+          const selected = await this.selectFailoverCredential(
+            rt.record.tenantId,
+            rt.record.agentProfile,
+            [],
+          );
+          if (selected) {
+            rt.record.credentialId = selected.credential_id;
+            rt.record.credential_id = selected.credential_id;
+            rt.record.credential_label = selected.label;
+          } else {
+            rt.record.credentialId = undefined;
+            rt.record.credential_id = undefined;
+            rt.record.credential_label = undefined;
+          }
+        } else {
+          rt.record.credentialId = undefined;
+          rt.record.credential_id = undefined;
+          rt.record.credential_label = undefined;
+        }
+      }
+    }
+    if (input.credentialId !== undefined) {
+      const cid = input.credentialId.trim();
+      if (cid) {
+        rt.record.credentialId = cid;
+        rt.record.credential_id = cid;
+        rt.record.credential_label = input.credentialLabel;
+      } else {
+        rt.record.credentialId = undefined;
+        rt.record.credential_id = undefined;
+        rt.record.credential_label = undefined;
+      }
+    }
+    if (input.model !== undefined) {
+      rt.record.model = input.model.trim() || undefined;
+    }
+    if (input.effort !== undefined) {
+      rt.record.effort = input.effort.trim() || undefined;
+    }
+    if (input.autoPushBranch !== undefined) {
+      const b = input.autoPushBranch.trim() || undefined;
+      rt.record.autoPushBranch = b;
+      rt.record.auto_push_branch = b;
+    }
+    if (input.autoPushCommittedOnly !== undefined) {
+      rt.record.autoPushCommittedOnly = Boolean(input.autoPushCommittedOnly);
+      rt.record.auto_push_committed_only = Boolean(input.autoPushCommittedOnly);
     }
     if (input.machineSpec) {
       rt.record.machineSpec = { ...input.machineSpec };
@@ -812,6 +980,7 @@ export class CoordinatorEngine extends EventEmitter {
     tenantId: string,
     workerId: string,
     text: string,
+    opts?: { model?: string; effort?: string },
   ): Promise<AcpSessionPromptResult> {
     const rt = this.requireWorker(tenantId, workerId);
     if (rt.record.state !== 'running') {
@@ -826,11 +995,13 @@ export class CoordinatorEngine extends EventEmitter {
       throw new Error(`Worker "${workerId}" does not have an active ACP session`);
     }
 
+    rt.activeTurn = true;
     try {
-      const res = await this.executePromptWithRateLimitFailover(rt, text);
+      const res = await this.executePromptWithRateLimitFailover(rt, text, opts);
 
       rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
       await this.captureSnapshot(rt, 'turn_completed');
+      await this.maybeAutoPushAfterTurn(rt, res);
       return res;
     } catch (err) {
       const probe = await this.probeSidecarSession(rt);
@@ -847,6 +1018,227 @@ export class CoordinatorEngine extends EventEmitter {
         void this.reconnectWorkerAcp(rt).catch(() => undefined);
       }
       throw err;
+    } finally {
+      rt.activeTurn = false;
+      if (
+        rt.record.state === 'running' &&
+        (rt.record.promptQueue?.length ?? 0) > 0 &&
+        !rt.drainingQueue
+      ) {
+        void this.drainPromptQueue(rt);
+      }
+    }
+  }
+
+  async enqueuePrompts(
+    tenantId: string,
+    workerId: string,
+    items: Array<string | QueuePromptInput>,
+  ): Promise<{
+    worker_id: string;
+    queued: number;
+    queue: QueuedPromptItem[];
+  }> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('At least one prompt is required');
+    }
+    const queue = rt.record.promptQueue ?? [];
+    const nowIso = new Date().toISOString();
+    let added = 0;
+
+    for (const raw of items) {
+      const text = (typeof raw === 'string' ? raw : raw?.prompt ?? '').trim();
+      if (!text) continue;
+      const model =
+        typeof raw === 'object' && raw.model ? raw.model.trim() : undefined;
+      const effort =
+        typeof raw === 'object' && raw.effort ? raw.effort.trim() : undefined;
+      queue.push({
+        id: `q-${crypto.randomBytes(4).toString('hex')}`,
+        prompt: text,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        queuedAt: nowIso,
+        queued_at: nowIso,
+      });
+      added++;
+    }
+    if (added === 0) {
+      throw new Error('At least one non-empty prompt is required');
+    }
+
+    rt.record.promptQueue = queue;
+    rt.record.prompt_queue = queue;
+    rt.record.updatedAt = nowIso;
+    this.appendLog(
+      rt,
+      'hub',
+      'info',
+      `Queued ${added} prompt(s); pending=${queue.length}`,
+    );
+    await this.persistWorker(rt);
+
+    if (
+      rt.record.state === 'running' &&
+      !rt.activeTurn &&
+      !rt.drainingQueue
+    ) {
+      void this.drainPromptQueue(rt);
+    }
+
+    return {
+      worker_id: workerId,
+      queued: added,
+      queue: structuredClone(queue),
+    };
+  }
+
+  getPromptQueue(
+    tenantId: string,
+    workerId: string,
+  ): {
+    worker_id: string;
+    active_turn: boolean;
+    queue: QueuedPromptItem[];
+  } {
+    const rt = this.requireWorker(tenantId, workerId);
+    return {
+      worker_id: workerId,
+      active_turn: Boolean(rt.activeTurn),
+      queue: structuredClone(rt.record.promptQueue ?? []),
+    };
+  }
+
+  async clearPromptQueue(
+    tenantId: string,
+    workerId: string,
+  ): Promise<{
+    worker_id: string;
+    cleared: number;
+    queue: QueuedPromptItem[];
+  }> {
+    const rt = this.requireWorker(tenantId, workerId);
+    const cleared = (rt.record.promptQueue ?? []).length;
+    rt.record.promptQueue = [];
+    rt.record.prompt_queue = [];
+    rt.record.updatedAt = new Date().toISOString();
+    this.appendLog(rt, 'hub', 'info', `Cleared ${cleared} queued prompt(s)`);
+    await this.persistWorker(rt);
+    return {
+      worker_id: workerId,
+      cleared,
+      queue: [],
+    };
+  }
+
+  private async drainPromptQueue(rt: WorkerRuntime): Promise<void> {
+    if (rt.drainingQueue || rt.activeTurn) return;
+    rt.drainingQueue = true;
+    try {
+      while (
+        rt.record.state === 'running' &&
+        (rt.record.promptQueue?.length ?? 0) > 0
+      ) {
+        if (!rt.client?.isConnected && rt.sidecarHttpUrl) {
+          const ok = await this.reconnectWorkerAcp(rt).catch(() => false);
+          if (!ok) break;
+        }
+        if (!rt.client || !rt.record.acpSessionId) break;
+
+        const next = rt.record.promptQueue!.shift()!;
+        rt.record.prompt_queue = rt.record.promptQueue;
+        rt.record.updatedAt = new Date().toISOString();
+        this.appendLog(
+          rt,
+          'hub',
+          'info',
+          `Dequeued prompt ${next.id}: ${next.prompt.slice(0, 80)}`,
+        );
+        await this.persistWorker(rt);
+
+        rt.activeTurn = true;
+        let res: AcpSessionPromptResult;
+        try {
+          res = await this.executePromptWithRateLimitFailover(rt, next.prompt, {
+            model: next.model,
+            effort: next.effort,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.appendLog(
+            rt,
+            'hub',
+            'error',
+            `Queue paused after turn error (${next.id}): ${msg}; ${rt.record.promptQueue?.length ?? 0} prompt(s) remaining`,
+          );
+          await this.persistWorker(rt).catch(() => undefined);
+          break;
+        } finally {
+          rt.activeTurn = false;
+        }
+
+        rt.completedSteps.push(
+          `queued:${next.prompt.slice(0, 80)} (${res.stopReason})`,
+        );
+        await this.captureSnapshot(rt, 'turn_completed').catch(() => undefined);
+
+        const failedTurn =
+          res.stopReason === 'error' ||
+          (typeof res.exitCode === 'number' && res.exitCode !== 0);
+        if (failedTurn) {
+          this.appendLog(
+            rt,
+            'hub',
+            'error',
+            `Queue paused: turn ${next.id} returned stopReason=${res.stopReason}${res.exitCode !== undefined ? ` exitCode=${res.exitCode}` : ''}; ${rt.record.promptQueue?.length ?? 0} prompt(s) remaining`,
+          );
+          await this.persistWorker(rt).catch(() => undefined);
+          break;
+        }
+
+        await this.maybeAutoPushAfterTurn(rt, res);
+      }
+    } finally {
+      rt.drainingQueue = false;
+    }
+  }
+
+  private async maybeAutoPushAfterTurn(
+    rt: WorkerRuntime,
+    res: AcpSessionPromptResult,
+  ): Promise<void> {
+    const failedTurn =
+      res.stopReason === 'error' ||
+      (typeof res.exitCode === 'number' && res.exitCode !== 0);
+    if (failedTurn) return;
+    const autoPushBranch = (
+      rt.record.autoPushBranch ?? rt.record.auto_push_branch
+    )?.trim();
+    if (!autoPushBranch || !rt.sidecarHttpUrl) return;
+
+    const committedOnly = Boolean(
+      rt.record.autoPushCommittedOnly ?? rt.record.auto_push_committed_only,
+    );
+    try {
+      const pushResult = await this.pushWorker(
+        rt.record.tenantId,
+        rt.record.workerId,
+        {
+          branch: autoPushBranch,
+          committed_only: committedOnly,
+          create_pr: !rt.record.lastPrUrl,
+        },
+      );
+      this.appendLog(
+        rt,
+        'hub',
+        'info',
+        `Auto-push (${pushResult.status}) -> ${pushResult.branch}${pushResult.pr_url ? ` (${pushResult.pr_url})` : ''}`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.appendLog(rt, 'hub', 'warn', `Auto-push failed: ${msg}`);
     }
   }
 
@@ -881,6 +1273,7 @@ export class CoordinatorEngine extends EventEmitter {
     const sidecarPayload: Record<string, unknown> = {
       branch,
       commit_message: commitMessage,
+      ...(input.committed_only ? { committed_only: true } : {}),
     };
     const resolvedAlias = (input.alias ?? target?.alias)?.trim();
     const resolvedMount = (input.mount_path ?? target?.mountPath)?.trim();
@@ -1363,14 +1756,23 @@ export class CoordinatorEngine extends EventEmitter {
       }
 
       rt.record.machineId = handle.machineId;
-      rt.sidecarHttpUrl = handle.sidecarHttpUrl;
+      rt.sidecarHttpUrl = handle.sidecarHttpUrl ?? rt.sidecarHttpUrl;
       rt.sidecarWsUrl =
         handle.sidecarWsUrl ??
-        (handle.sidecarHttpUrl
-          ? deriveSidecarWsUrl(handle.sidecarHttpUrl)
-          : undefined);
+        (rt.sidecarHttpUrl
+          ? deriveSidecarWsUrl(rt.sidecarHttpUrl)
+          : rt.sidecarWsUrl);
       if (handle.sidecarAuthToken) {
         rt.sidecarAuthToken = handle.sidecarAuthToken;
+      }
+      if (handle.privateIp) {
+        rt.privateIp = handle.privateIp;
+      }
+      if (handle.desktopUser) {
+        rt.desktopUser = handle.desktopUser;
+      }
+      if (handle.desktopPassword) {
+        rt.desktopPassword = handle.desktopPassword;
       }
       if (handle.actualProvider ?? handle.actual_provider) {
         const provider = handle.actualProvider ?? handle.actual_provider;
@@ -1382,7 +1784,11 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.routingReason = reason;
         rt.record.routing_reason = reason;
       }
-      if ((rt.record.actualProvider ?? rt.record.actual_provider) === 'modal') {
+      if (
+        isMeteredCloudProvider(
+          rt.record.actualProvider ?? rt.record.actual_provider,
+        )
+      ) {
         rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
       }
 
@@ -1444,7 +1850,16 @@ export class CoordinatorEngine extends EventEmitter {
             if (!rt.explicitCwd) {
               const first = bootstrap.repos[0];
               const mountPath = first.mount_path.trim();
-              if (mountPath.startsWith('/workspace/')) {
+              if (rt.record.machineSpec.os === 'windows') {
+                const rel = mountPath
+                  .replace(/^\/workspace\/?/i, '')
+                  .replace(/^C:\\workspace\\?/i, '')
+                  .replace(/^[/\\]+/, '')
+                  .replaceAll('/', '\\');
+                rt.cwd = rel
+                  ? `C:\\workspace\\${rel}`
+                  : `C:\\workspace\\${first.alias}`;
+              } else if (mountPath.startsWith('/workspace/')) {
                 rt.cwd = mountPath;
               } else if (mountPath.length > 0) {
                 rt.cwd = `/workspace/${mountPath.replace(/^\/+/, '')}`;
@@ -1506,6 +1921,11 @@ export class CoordinatorEngine extends EventEmitter {
       let sessionId: string;
       rt.injectedHandoff = undefined;
 
+      const sessionModelOpts = {
+        ...(rt.record.model ? { model: rt.record.model } : {}),
+        ...(rt.record.effort ? { effort: rt.record.effort } : {}),
+      };
+
       if (
         latestSnapshot &&
         latestSnapshot.agentProfile === rt.record.agentProfile &&
@@ -1518,6 +1938,7 @@ export class CoordinatorEngine extends EventEmitter {
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
           profile: rt.record.agentProfile,
+          ...sessionModelOpts,
         });
         sessionId = loaded.sessionId;
         resumeMode = 'session_load';
@@ -1527,6 +1948,7 @@ export class CoordinatorEngine extends EventEmitter {
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
           profile: rt.record.agentProfile,
+          ...sessionModelOpts,
           metadata: {
             handoff: latestSnapshot.handoff,
             previousAgent: latestSnapshot.agentProfile,
@@ -1540,6 +1962,7 @@ export class CoordinatorEngine extends EventEmitter {
         await client.sessionPrompt({
           sessionId,
           profile: rt.record.agentProfile,
+          ...sessionModelOpts,
           prompt: [
             {
               type: 'text',
@@ -1553,6 +1976,7 @@ export class CoordinatorEngine extends EventEmitter {
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
           profile: rt.record.agentProfile,
+          ...sessionModelOpts,
         });
         sessionId = created.sessionId;
         resumeMode = 'fresh';
@@ -1573,7 +1997,11 @@ export class CoordinatorEngine extends EventEmitter {
       // Persist running worker state + sidecar/session/billing metadata BEFORE dispatching initial objective!
       this.setBootPhase(rt, 'ready');
       this.transition(rt, 'running', `session_ready:${resumeMode}`);
-      if ((rt.record.actualProvider ?? rt.record.actual_provider) === 'modal') {
+      if (
+        isMeteredCloudProvider(
+          rt.record.actualProvider ?? rt.record.actual_provider,
+        )
+      ) {
         rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
       }
       await this.persistWorker(rt);
@@ -1602,6 +2030,8 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.acpSessionId &&
       rt.record.objective.trim().length > 0
     ) {
+      rt.activeTurn = true;
+      let objectiveSucceeded = false;
       try {
         const res = await this.executePromptWithRateLimitFailover(
           rt,
@@ -1611,6 +2041,10 @@ export class CoordinatorEngine extends EventEmitter {
           `objective:${rt.record.objective.slice(0, 80)} (${res.stopReason})`,
         );
         await this.captureSnapshot(rt, 'turn_completed');
+        await this.maybeAutoPushAfterTurn(rt, res);
+        objectiveSucceeded =
+          res.stopReason !== 'error' &&
+          !(typeof res.exitCode === 'number' && res.exitCode !== 0);
       } catch (err) {
         if (isRateLimitError(err)) {
           throw err;
@@ -1641,13 +2075,32 @@ export class CoordinatorEngine extends EventEmitter {
         }
         await this.persistWorker(rt).catch(() => undefined);
         throw err;
+      } finally {
+        rt.activeTurn = false;
       }
+
+      if (
+        objectiveSucceeded &&
+        rt.record.state === 'running' &&
+        (rt.record.promptQueue?.length ?? 0) > 0 &&
+        !rt.drainingQueue
+      ) {
+        void this.drainPromptQueue(rt);
+      }
+    } else if (
+      rt.record.state === 'running' &&
+      (rt.record.promptQueue?.length ?? 0) > 0 &&
+      !rt.activeTurn &&
+      !rt.drainingQueue
+    ) {
+      void this.drainPromptQueue(rt);
     }
   }
 
   private async executePromptWithRateLimitFailover(
     rt: WorkerRuntime,
     text: string,
+    opts?: { model?: string; effort?: string },
   ): Promise<AcpSessionPromptResult> {
     const MAX_FAILOVERS = 5;
     const triedCredIds: string[] = [];
@@ -1655,6 +2108,9 @@ export class CoordinatorEngine extends EventEmitter {
     if (initialCredId) {
       triedCredIds.push(initialCredId);
     }
+    const effectiveModel = (opts?.model ?? rt.record.model)?.trim() || undefined;
+    const effectiveEffort =
+      (opts?.effort ?? rt.record.effort)?.trim() || undefined;
 
     for (let attempt = 0; attempt <= MAX_FAILOVERS; attempt++) {
       if (!rt.client || !rt.record.acpSessionId) {
@@ -1668,6 +2124,8 @@ export class CoordinatorEngine extends EventEmitter {
         const res = await rt.client.sessionPrompt({
           sessionId: rt.record.acpSessionId,
           profile: rt.record.agentProfile,
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          ...(effectiveEffort ? { effort: effectiveEffort } : {}),
           prompt: [{ type: 'text', text }],
         });
         if (!isRateLimitError(res)) {
@@ -1894,6 +2352,8 @@ export class CoordinatorEngine extends EventEmitter {
             cwd: rt.cwd,
             mcpServers: rt.mcpServers,
             profile: rt.record.agentProfile,
+            ...(rt.record.model ? { model: rt.record.model } : {}),
+            ...(rt.record.effort ? { effort: rt.record.effort } : {}),
           });
           rt.record.acpSessionId = loaded.sessionId;
         } finally {
@@ -1904,6 +2364,8 @@ export class CoordinatorEngine extends EventEmitter {
           cwd: rt.cwd,
           mcpServers: rt.mcpServers,
           profile: rt.record.agentProfile,
+          ...(rt.record.model ? { model: rt.record.model } : {}),
+          ...(rt.record.effort ? { effort: rt.record.effort } : {}),
         });
         rt.record.acpSessionId = created.sessionId;
       }
@@ -2115,7 +2577,7 @@ export class CoordinatorEngine extends EventEmitter {
   ): Promise<boolean> {
     if (!this.recordUsageUsd) return false;
     const provider = rt.record.actualProvider ?? rt.record.actual_provider;
-    if (provider !== 'modal') return false;
+    if (!isMeteredCloudProvider(provider)) return false;
     if (!rt.lastMeteredAtMs) {
       if (!stopping) rt.lastMeteredAtMs = nowMs;
       return false;
@@ -2126,7 +2588,7 @@ export class CoordinatorEngine extends EventEmitter {
     if (elapsedMs <= 0) return false;
 
     const elapsedSeconds = elapsedMs / 1_000;
-    const hourlyRate = modalHourlyRateUsd(rt.record.machineSpec);
+    const hourlyRate = workerHourlyRateUsd(rt.record.machineSpec, provider);
     const deltaUsd = Number(
       (hourlyRate * (elapsedMs / 3_600_000)).toFixed(6),
     );
@@ -2178,9 +2640,9 @@ export class CoordinatorEngine extends EventEmitter {
       const elapsedMs = Math.max(0, nowMs - rt.lastMeteredAtMs);
       if (elapsedMs > 0) {
         billedSeconds += elapsedMs / 1_000;
-        if (provider === 'modal') {
+        if (isMeteredCloudProvider(provider)) {
           estCostUsd +=
-            modalHourlyRateUsd(rt.record.machineSpec) *
+            workerHourlyRateUsd(rt.record.machineSpec, provider) *
             (elapsedMs / 3_600_000);
         }
       }
@@ -2210,6 +2672,9 @@ export class CoordinatorEngine extends EventEmitter {
       ...(rt.sidecarHttpUrl ? { sidecarHttpUrl: rt.sidecarHttpUrl } : {}),
       ...(rt.sidecarWsUrl ? { sidecarWsUrl: rt.sidecarWsUrl } : {}),
       ...(rt.sidecarAuthToken ? { sidecarAuthToken: rt.sidecarAuthToken } : {}),
+      ...(rt.privateIp ? { privateIp: rt.privateIp } : {}),
+      ...(rt.desktopUser ? { desktopUser: rt.desktopUser } : {}),
+      ...(rt.desktopPassword ? { desktopPassword: rt.desktopPassword } : {}),
       ...(rt.lastMeteredAtMs
         ? { lastMeteredAt: new Date(rt.lastMeteredAtMs).toISOString() }
         : {}),

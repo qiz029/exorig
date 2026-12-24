@@ -88,12 +88,35 @@ export interface BootstrapWorkspaceInput {
   max_concurrent_machines: number;
 }
 
+export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max' | 'xhigh';
+
+export interface QueuedPromptItem {
+  id: string;
+  prompt: string;
+  model?: string;
+  effort?: ReasoningEffort | string;
+  queued_at?: string;
+}
+
+export interface WorkerQueueResponse {
+  worker_id: string;
+  active_turn?: boolean;
+  queued?: number;
+  cleared?: number;
+  queue: QueuedPromptItem[];
+}
+
 export interface WorkerRecord {
   worker_id: string;
   project_id?: string;
   name: string;
   tenant_id: string;
   agent: AgentType;
+  model?: string;
+  effort?: ReasoningEffort | string;
+  auto_push_branch?: string;
+  auto_push_committed_only?: boolean;
+  prompt_queue?: QueuedPromptItem[];
   credential_id?: string;
   credential_label?: string;
   actual_provider?: ActualMachineProvider;
@@ -126,6 +149,10 @@ export interface DisplayStreamTicket {
   worker_id: string;
   machine_id: string;
   stream_url: string;
+  url?: string;
+  username?: string;
+  password?: string;
+  protocol?: string;
   expires_at: string;
   max_bitrate_kbps: number;
   session_mode: DisplayMode;
@@ -395,6 +422,10 @@ export interface SpawnWorkerInput {
   project_id?: string;
   name: string;
   agent: AgentType;
+  model?: string;
+  effort?: ReasoningEffort | string;
+  auto_push_branch?: string;
+  auto_push_committed_only?: boolean;
   credential_id?: string;
   preset: MachinePreset;
   provider: MachineProviderKind;
@@ -419,6 +450,7 @@ export interface PushWorkerInput {
   pr_title?: string;
   pr_body?: string;
   base_branch?: string;
+  committed_only?: boolean;
 }
 
 export interface PushWorkerResult {

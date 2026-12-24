@@ -26,6 +26,7 @@ import (
 
 var (
 	validAgents        = []string{"claude-code", "codex", "antigravity"}
+	validEfforts       = []string{"low", "medium", "high", "max", "xhigh"}
 	validOS            = []string{"windows", "linux"}
 	validCompute       = []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}
 	validDisplay       = []string{"headless", "virtual-gui"}
@@ -138,7 +139,7 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runWorker(ctx, args[1:], deps)
 	case "artifact":
 		cmdErr = runArtifact(ctx, args[1:], deps)
-	case "dcv":
+	case "dcv", "desktop":
 		cmdErr = runDCV(ctx, args[1:], deps)
 	case "checkpoint":
 		cmdErr = runCheckpoint(ctx, args[1:], deps)
@@ -184,18 +185,20 @@ Commands:
   byok list                            List legacy default BYOK LLM providers (masked last4 only)
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
-  worker spawn [flags]                 Provision a cloud worker machine (--vcpu 4|8|16, --memory-gb, --image <ref>, --objective <text>)
+  worker spawn [flags]                 Provision a cloud worker (--vcpu, --image, --model, --effort, --auto-push-branch)
   worker list                          List tenant workers and their compute state
-  worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt "...")
-  worker push <worker-id> [flags]      Commit & push worker branch and open a GitHub PR (--branch, --message, --no-pr, --base)
+  worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt, --model, --effort)
+  worker queue add|list|clear <id>     Manage server-side prompt queue for autonomous multi-turn execution
+  worker push <worker-id> [flags]      Commit & push worker branch and open a GitHub PR (--branch, --committed-only, --no-pr)
   worker logs <worker-id> [flags]      View or stream live worker boot, agent, and snapshot logs (--follow|-f, --tail)
   worker artifacts <worker-id>         List S3 artifacts with preview URLs for a worker
   worker pull-artifact <id> --path <p> Pull a file from worker /workspace or /scratch into S3 artifacts
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
-  worker resume <worker-id> [flags]    Restore worker asynchronously from snapshot (--no-wait, --wait-timeout, --agent)
+  worker resume <worker-id> [flags]    Restore worker asynchronously (--agent, --model, --effort, --auto-push-branch)
   worker delete <worker-id>            Permanently remove a stopped worker record
   artifact upload <file> --worker <id> Upload a local file directly to a worker's S3 artifact store
-  dcv <worker-id>                      Fetch NICE DCV stream ticket URL and open browser
+  desktop open <worker-id> [flags]     Open remote desktop session in browser (alias: dcv open)
+  dcv open <worker-id> [flags]         Open remote desktop session in browser (--no-browser, --json)
   checkpoint list                      List semantic checkpoints
   checkpoint export <id> [flags]       Export checkpoint to external Git PR branch
   skill install [flags]                Install/sync embedded exorig-setup Skill to agent directories
@@ -786,7 +789,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | prompt | push | logs | artifacts | pull-artifact | stop | resume | delete")
+		return errors.New("worker requires a subcommand: spawn | list | prompt | queue | push | logs | artifacts | pull-artifact | stop | resume | delete")
 	}
 	switch args[0] {
 	case "spawn":
@@ -795,6 +798,8 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerList(ctx, args[1:], deps)
 	case "prompt":
 		return runWorkerPrompt(ctx, args[1:], deps)
+	case "queue":
+		return runWorkerQueue(ctx, args[1:], deps)
 	case "push":
 		return runWorkerPush(ctx, args[1:], deps)
 	case "logs":
@@ -810,7 +815,7 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	case "delete":
 		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, push, logs, artifacts, pull-artifact, stop, resume, or delete)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, queue, push, logs, artifacts, pull-artifact, stop, resume, or delete)", args[0])
 	}
 }
 
@@ -824,10 +829,14 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
 	provider := fs.String("provider", "auto", "Compute provider: auto|aws-ec2|modal")
 	objective := fs.String("objective", "", "Optional initial objective/prompt for the worker")
+	model := fs.String("model", "", "Optional model override for the selected agent (e.g. claude-opus-4-7, gpt-5.4)")
+	effort := fs.String("effort", "", "Optional reasoning effort: low|medium|high|max|xhigh")
+	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
+	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
-	pricing := fs.String("pricing", "spot", "Pricing mode: spot|on-demand")
+	pricing := fs.String("pricing", "", "Pricing mode: spot|on-demand (default: on-demand for desktop-gpu/windows/virtual-gui, spot otherwise)")
 	name := fs.String("name", "", "Optional worker name")
 	imageRef := fs.String("image", "", "Optional custom container/environment image reference (e.g. ECR or registry tag)")
 	imageID := fs.String("image-id", "", "Alias for --image (optional container/AMI image reference)")
@@ -896,6 +905,14 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if resolvedDisplay == "" {
 		resolvedDisplay = "headless"
 	}
+	resolvedPricing := strings.TrimSpace(*pricing)
+	if resolvedPricing == "" {
+		if *preset == "desktop-gpu" || resolvedOS == "windows" || resolvedDisplay == "virtual-gui" {
+			resolvedPricing = "on-demand"
+		} else {
+			resolvedPricing = "spot"
+		}
+	}
 
 	if err := validateEnum("--agent", *agent, validAgents); err != nil {
 		return err
@@ -909,11 +926,16 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if err := validateEnum("--display", resolvedDisplay, validDisplay); err != nil {
 		return err
 	}
-	if err := validateEnum("--pricing", *pricing, validPricing); err != nil {
+	if err := validateEnum("--pricing", resolvedPricing, validPricing); err != nil {
 		return err
 	}
 	if err := validateEnum("--provider", *provider, validProviders); err != nil {
 		return err
+	}
+	if ef := strings.TrimSpace(*effort); ef != "" {
+		if err := validateEnum("--effort", ef, validEfforts); err != nil {
+			return err
+		}
 	}
 	if *vcpu < 1 || *vcpu > 16 {
 		return fmt.Errorf("invalid value %d for --vcpu (allowed range: 1..16, recommended: 4, 8, or 16)", *vcpu)
@@ -938,12 +960,16 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Agent:          *agent,
 		CredentialID:   strings.TrimSpace(*credentialID),
 		Provider:       *provider,
-		Objective:      strings.TrimSpace(*objective),
-		Async:          true,
+		Objective:             strings.TrimSpace(*objective),
+		Model:                 strings.TrimSpace(*model),
+		Effort:                strings.TrimSpace(*effort),
+		AutoPushBranch:        strings.TrimSpace(*autoPushBranch),
+		AutoPushCommittedOnly: *autoPushCommittedOnly,
+		Async:                 true,
 		OS:             resolvedOS,
 		Compute:        resolvedCompute,
 		Display:        resolvedDisplay,
-		Pricing:        *pricing,
+		Pricing:        resolvedPricing,
 		ImageID:        resolvedImage,
 		VCPU:           *vcpu,
 		MemoryGB:       *memoryGB,
@@ -1025,6 +1051,8 @@ func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) erro
 	fs := flag.NewFlagSet("worker prompt", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	promptText := fs.String("prompt", "", "Prompt instruction to send to the worker")
+	model := fs.String("model", "", "Optional per-prompt model override")
+	effort := fs.String("effort", "", "Optional per-prompt reasoning effort: low|medium|high|max|xhigh")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -1041,26 +1069,186 @@ func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) erro
 		}
 	}
 	if workerID == "" || p == "" {
-		return errors.New(`usage: exorig worker prompt <worker-id> --prompt "<instruction>"`)
+		return errors.New(`usage: exorig worker prompt <worker-id> --prompt "<instruction>" [--model <id>] [--effort <level>]`)
+	}
+	if ef := strings.TrimSpace(*effort); ef != "" {
+		if err := validateEnum("--effort", ef, validEfforts); err != nil {
+			return err
+		}
 	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
-	res, err := client.PromptWorker(ctx, workerID, p)
+	res, err := client.PromptWorkerWithOptions(ctx, workerID, api.PromptWorkerRequest{
+		Prompt: p,
+		Model:  strings.TrimSpace(*model),
+		Effort: strings.TrimSpace(*effort),
+	})
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeJSON(deps.Out, res)
+		if werr := writeJSON(deps.Out, res); werr != nil {
+			return werr
+		}
+	} else {
+		fmt.Fprintf(deps.Out, "Worker %s finished (stop_reason=%s)\n", workerID, fallbackStr(res.StopReason, "completed"))
+		if res.Output != "" {
+			fmt.Fprintln(deps.Out, res.Output)
+		} else if res.Summary != "" {
+			fmt.Fprintln(deps.Out, res.Summary)
+		}
 	}
-	fmt.Fprintf(deps.Out, "Worker %s finished (stop_reason=%s)\n", workerID, fallbackStr(res.StopReason, "completed"))
-	if res.Output != "" {
-		fmt.Fprintln(deps.Out, res.Output)
-	} else if res.Summary != "" {
-		fmt.Fprintln(deps.Out, res.Summary)
+	if strings.EqualFold(strings.TrimSpace(res.StopReason), "error") || res.ExitCode != 0 {
+		return fmt.Errorf("worker prompt failed (stop_reason=%s, exit_code=%d)", fallbackStr(res.StopReason, "error"), res.ExitCode)
 	}
+	return nil
+}
+
+type multiStringFlag []string
+
+func (m *multiStringFlag) String() string { return strings.Join(*m, "; ") }
+func (m *multiStringFlag) Set(val string) error {
+	*m = append(*m, val)
+	return nil
+}
+
+func runWorkerQueue(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("worker queue requires a subcommand: add | list | clear")
+	}
+	switch args[0] {
+	case "add":
+		return runWorkerQueueAdd(ctx, args[1:], deps)
+	case "list":
+		return runWorkerQueueList(ctx, args[1:], deps)
+	case "clear":
+		return runWorkerQueueClear(ctx, args[1:], deps)
+	default:
+		return fmt.Errorf("unknown worker queue subcommand %q (expected add, list, or clear)", args[0])
+	}
+}
+
+func runWorkerQueueAdd(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker queue add", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	var prompts multiStringFlag
+	fs.Var(&prompts, "prompt", "Prompt instruction to enqueue (repeatable)")
+	model := fs.String("model", "", "Optional model override for queued prompts")
+	effort := fs.String("effort", "", "Optional reasoning effort: low|medium|high|max|xhigh")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if ef := strings.TrimSpace(*effort); ef != "" {
+		if err := validateEnum("--effort", ef, validEfforts); err != nil {
+			return err
+		}
+	}
+	items := make([]api.QueuePromptInput, 0, len(prompts))
+	for _, rawP := range prompts {
+		trimmed := strings.TrimSpace(rawP)
+		if trimmed != "" {
+			items = append(items, api.QueuePromptInput{
+				Prompt: trimmed,
+				Model:  strings.TrimSpace(*model),
+				Effort: strings.TrimSpace(*effort),
+			})
+		}
+	}
+	if workerID == "" || len(items) == 0 {
+		return errors.New(`usage: exorig worker queue add <worker-id> --prompt "..." [--prompt "..."] [--model <id>] [--effort <level>] [--json]`)
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	resp, err := client.QueueWorkerPrompts(ctx, workerID, api.QueueAddRequest{Prompts: items})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, resp)
+	}
+	fmt.Fprintf(deps.Out, "Queued %d prompt(s) on worker %s (total pending=%d)\n", resp.Queued, workerID, len(resp.Queue))
+	return nil
+}
+
+func runWorkerQueueList(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker queue list", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker queue list <worker-id> [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	resp, err := client.GetWorkerQueue(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, resp)
+	}
+	if len(resp.Queue) == 0 {
+		fmt.Fprintf(deps.Out, "Queue for worker %s is empty (active_turn=%v).\n", workerID, resp.ActiveTurn)
+		return nil
+	}
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tMODEL\tEFFORT\tPROMPT")
+	for _, it := range resp.Queue {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.ID, fallbackStr(it.Model, "-"), fallbackStr(it.Effort, "-"), it.Prompt)
+	}
+	return tw.Flush()
+}
+
+func runWorkerQueueClear(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker queue clear", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker queue clear <worker-id> [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	resp, err := client.ClearWorkerQueue(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, resp)
+	}
+	fmt.Fprintf(deps.Out, "Cleared %d queued prompt(s) on worker %s\n", resp.Cleared, workerID)
 	return nil
 }
 
@@ -1071,6 +1259,7 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 	branch := fs.String("branch", "", "Target Git branch name (auto-generated if omitted)")
 	message := fs.String("message", "", "Optional commit message for uncommitted changes")
 	noPR := fs.Bool("no-pr", false, "Push branch without opening a GitHub Pull Request")
+	committedOnly := fs.Bool("committed-only", false, "Push only already-committed changes without staging/committing dirty files")
 	baseBranch := fs.String("base", "", "Optional PR base branch (defaults to repository default branch)")
 	alias := fs.String("alias", "", "Optional repository alias in a multi-repo workspace")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
@@ -1096,6 +1285,7 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 		CommitMessage: strings.TrimSpace(*message),
 		CreatePR:      &createPR,
 		BaseBranch:    strings.TrimSpace(*baseBranch),
+		CommittedOnly: *committedOnly,
 	})
 	if err != nil {
 		return err
@@ -1261,6 +1451,10 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	fs := flag.NewFlagSet("worker resume", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	agent := fs.String("agent", "", "Optional target agent adapter to switch to: claude-code|codex|antigravity")
+	model := fs.String("model", "", "Optional model override on resume")
+	effort := fs.String("effort", "", "Optional reasoning effort on resume: low|medium|high|max|xhigh")
+	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
+	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
 	noWait := fs.Bool("no-wait", false, "Return immediately while worker resumes asynchronously")
 	waitTimeout := fs.Duration("wait-timeout", 5*time.Minute, "Maximum time to wait for an async resuming worker to reach running state")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
@@ -1278,12 +1472,23 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 			return err
 		}
 	}
+	if ef := strings.TrimSpace(*effort); ef != "" {
+		if err := validateEnum("--effort", ef, validEfforts); err != nil {
+			return err
+		}
+	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
-	worker, err := client.ResumeWorker(ctx, workerID, *agent)
+	worker, err := client.ResumeWorkerWithOptions(ctx, workerID, api.ResumeWorkerRequest{
+		Agent:                 *agent,
+		Model:                 strings.TrimSpace(*model),
+		Effort:                strings.TrimSpace(*effort),
+		AutoPushBranch:        strings.TrimSpace(*autoPushBranch),
+		AutoPushCommittedOnly: *autoPushCommittedOnly,
+	})
 	if err != nil {
 		return err
 	}
@@ -1528,11 +1733,15 @@ func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) er
 }
 
 func runDCV(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) > 0 && args[0] == "open" {
+		args = args[1:]
+	}
 	workerID, flagArgs := extractLeadingPositional(args)
-	fs := flag.NewFlagSet("dcv", flag.ContinueOnError)
+	fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	ttl := fs.Int("ttl", 30, "NICE DCV ticket TTL in minutes")
-	noOpen := fs.Bool("no-open", false, "Print DCV URL without launching browser")
+	ttl := fs.Int("ttl", 30, "Remote desktop ticket TTL in minutes (legacy fallback)")
+	noOpen := fs.Bool("no-open", false, "Print desktop session URL without launching browser")
+	noBrowser := fs.Bool("no-browser", false, "Print desktop session URL without launching browser")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -1541,28 +1750,58 @@ func runDCV(ctx context.Context, args []string, deps Dependencies) error {
 		workerID = fs.Arg(0)
 	}
 	if workerID == "" {
-		return errors.New("usage: exorig dcv <worker-id> [--ttl 30] [--no-open]")
+		return errors.New("usage: exorig desktop open <worker-id> [--no-browser] [--json]")
 	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
-	ticket, err := client.GetDCVTicket(ctx, workerID, *ttl)
-	if err != nil {
-		return err
-	}
-	if !*noOpen {
-		if err := deps.OpenBrowser(ticket.DCVURL); err != nil {
-			fmt.Fprintf(deps.ErrOut, "Warning: could not open browser (%v)\n", err)
+
+	skipBrowser := *noOpen || *noBrowser || *asJSON
+	session, err := client.RequestDesktopSession(ctx, workerID)
+	if err == nil {
+		if !skipBrowser {
+			if bErr := deps.OpenBrowser(session.URL); bErr != nil {
+				fmt.Fprintf(deps.ErrOut, "Warning: could not open browser (%v)\n", bErr)
+			}
 		}
+		if *asJSON {
+			return writeJSON(deps.Out, session)
+		}
+		fmt.Fprintf(deps.Out, "Remote Desktop Session (%s):\n", session.WorkerID)
+		fmt.Fprintf(deps.Out, "  URL:      %s\n", session.URL)
+		if session.Username != "" {
+			fmt.Fprintf(deps.Out, "  Username: %s\n", session.Username)
+		}
+		if session.Password != "" {
+			fmt.Fprintf(deps.Out, "  Password: %s\n", session.Password)
+		}
+		if session.ExpiresAt != "" {
+			fmt.Fprintf(deps.Out, "  Expires:  %s\n", session.ExpiresAt)
+		}
+		return nil
 	}
-	if *asJSON {
-		return writeJSON(deps.Out, ticket)
+
+	if api.IsNotFound(err) {
+		ticket, legacyErr := client.GetDCVTicket(ctx, workerID, *ttl)
+		if legacyErr != nil {
+			return err
+		}
+		if !skipBrowser {
+			if bErr := deps.OpenBrowser(ticket.DCVURL); bErr != nil {
+				fmt.Fprintf(deps.ErrOut, "Warning: could not open browser (%v)\n", bErr)
+			}
+		}
+		if *asJSON {
+			return writeJSON(deps.Out, ticket)
+		}
+		fmt.Fprintf(deps.Out, "Remote Desktop Stream URL (%s, expires %s):\n  %s\n",
+			ticket.WorkerID, ticket.ExpiresAt, ticket.DCVURL)
+		return nil
 	}
-	fmt.Fprintf(deps.Out, "NICE DCV Stream URL (%s, expires %s):\n  %s\n",
-		ticket.WorkerID, ticket.ExpiresAt, ticket.DCVURL)
-	return nil
+
+	return err
 }
 
 func runCheckpoint(ctx context.Context, args []string, deps Dependencies) error {
@@ -2408,14 +2647,22 @@ func loadAuthenticatedClient(ctx context.Context, deps Dependencies) (*api.Clien
 
 func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tPROVIDER\tSTATE\tOS\tCOMPUTE\tDISPLAY\tGPU_PAUSED")
+	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tDISPLAY\tGPU_PAUSED")
 	for _, wk := range workers {
 		prov := wk.ActualProvider
 		if prov == "" {
 			prov = fallbackStr(wk.Spec.Provider, "auto")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
-			wk.WorkerID, wk.Name, wk.Agent, prov, wk.State, wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, wk.GPUPaused)
+		modelCol := fallbackStr(wk.Model, "-")
+		if wk.Effort != "" {
+			if modelCol == "-" {
+				modelCol = "(" + wk.Effort + ")"
+			} else {
+				modelCol = modelCol + " (" + wk.Effort + ")"
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
+			wk.WorkerID, wk.Name, wk.Agent, modelCol, prov, wk.State, wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, wk.GPUPaused)
 	}
 	return tw.Flush()
 }

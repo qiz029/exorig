@@ -68,8 +68,14 @@ interface WorkersGridPanelProps {
   externalOpenSpawn?: boolean;
   onExternalSpawnHandled?: () => void;
   onOpenDesktop: (worker: WorkerRecord) => void;
-  onSnapshotAndSwitch: (workerId: string, nextAgent: AgentType) => void;
+  onSnapshotAndSwitch: (
+    workerId: string,
+    nextAgent: AgentType,
+    options?: { model?: string; effort?: string },
+  ) => void;
   onSendPrompt?: (workerId: string, prompt: string) => Promise<void>;
+  onQueuePrompt?: (workerId: string, prompt: string) => Promise<void>;
+  onClearQueue?: (workerId: string) => Promise<void>;
   onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
   onFetchWorkerLogs?: (workerId: string, since: number, tail?: number) => Promise<WorkerLogsResponse>;
   onListArtifacts?: (workerId: string) => Promise<ListWorkerArtifactsResponse>;
@@ -82,6 +88,42 @@ interface WorkersGridPanelProps {
 
 type WorkerFilterTab = 'all' | 'active' | 'stopped';
 type LogSourceFilter = 'all' | 'agent' | 'hub';
+
+const MODEL_PRESETS_BY_AGENT: Record<AgentType, Array<{ value: string; label: string }>> = {
+  'claude-code': [
+    { value: '', label: 'Default' },
+    { value: 'claude-opus-4-7', label: 'claude-opus-4-7' },
+    { value: 'claude-sonnet-4-6', label: 'claude-sonnet-4-6' },
+  ],
+  codex: [
+    { value: '', label: 'Default' },
+    { value: 'gpt-5.4', label: 'gpt-5.4' },
+    { value: 'o3', label: 'o3' },
+  ],
+  antigravity: [
+    { value: '', label: 'Default' },
+    { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro' },
+  ],
+};
+
+function effortOptionsForAgent(agent: AgentType): Array<{ value: string; label: string }> {
+  if (agent === 'codex') {
+    return [
+      { value: '', label: 'Default' },
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+      { value: 'xhigh', label: 'Max' },
+    ];
+  }
+  return [
+    { value: '', label: 'Default' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'max', label: 'Max' },
+  ];
+}
 
 function formatRuntimeDuration(totalSeconds?: number, uptimeMinutes?: number): string {
   const secs =
@@ -110,6 +152,7 @@ const PRESET_CARDS: Array<{
   id: MachinePreset;
   title: string;
   specs: string;
+  hint?: string;
   price: string;
   os: MachineOS;
   compute: ComputeTier;
@@ -140,6 +183,7 @@ const PRESET_CARDS: Array<{
     id: 'desktop-gpu',
     title: 'Desktop GPU',
     specs: 'Windows · L4 GPU · Remote Desktop',
+    hint: 'Persistent 150 GB disk · Stop pauses GPU billing while keeping installed apps',
     price: '~$1.35/h',
     os: 'windows',
     compute: 'gpu-l4',
@@ -211,6 +255,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onOpenDesktop,
   onSnapshotAndSwitch,
   onSendPrompt,
+  onQueuePrompt,
+  onClearQueue,
   onPushWorker,
   onFetchWorkerLogs,
   onListArtifacts,
@@ -223,13 +269,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [workerFilter, setWorkerFilter] = useState<WorkerFilterTab>('all');
   const [switchModalWorker, setSwitchModalWorker] = useState<WorkerRecord | null>(null);
   const [targetAgent, setTargetAgent] = useState<AgentType>('codex');
+  const [switchModel, setSwitchModel] = useState<string>('');
+  const [switchCustomModel, setSwitchCustomModel] = useState<string>('');
+  const [switchEffort, setSwitchEffort] = useState<string>('');
   const [spawnModalOpen, setSpawnModalOpen] = useState(false);
+  const [spawnModelChoice, setSpawnModelChoice] = useState<string>('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [pushingWorkerId, setPushingWorkerId] = useState<string | null>(null);
   const [pushResults, setPushResults] = useState<Record<string, PushWorkerResult>>({});
   const [pushErrors, setPushErrors] = useState<Record<string, string>>({});
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
   const [sendingPromptWorkerId, setSendingPromptWorkerId] = useState<string | null>(null);
+  const [openQueueWorkerId, setOpenQueueWorkerId] = useState<string | null>(null);
+  const [queueDrafts, setQueueDrafts] = useState<Record<string, string>>({});
+  const [queueBusyWorkerId, setQueueBusyWorkerId] = useState<string | null>(null);
   const [confirmDeleteWorkerId, setConfirmDeleteWorkerId] = useState<string | null>(null);
   const [deletingWorkerId, setDeletingWorkerId] = useState<string | null>(null);
 
@@ -259,13 +312,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     project_id: activeProjectId,
     name: 'agent-01',
     agent: defaultAgent,
+    model: '',
+    effort: '',
+    auto_push_branch: '',
+    auto_push_committed_only: false,
     credential_id: 'auto',
     preset: initialPreset.id,
     provider: 'auto',
     os: initialPreset.os,
     compute: initialPreset.compute,
     display: initialPreset.display,
-    pricing: 'spot',
+    pricing: initialPreset.id === 'desktop-gpu' ? 'on-demand' : 'spot',
     image_id: '',
     vcpu: 4,
     memory_gb: 8,
@@ -394,6 +451,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       os: p.os,
       compute: p.compute,
       display: p.display,
+      pricing: p.id === 'desktop-gpu' ? 'on-demand' : 'spot',
       scratch_nvme: p.scratch_nvme,
     }));
   };
@@ -401,13 +459,44 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const openSwitchModal = (worker: WorkerRecord) => {
     setSwitchModalWorker(worker);
     const alternatives: AgentType[] = ['claude-code', 'codex', 'antigravity'];
-    setTargetAgent(alternatives.find((a) => a !== worker.agent) ?? 'codex');
+    const nextAg = alternatives.find((a) => a !== worker.agent) ?? 'codex';
+    setTargetAgent(nextAg);
+    setSwitchModel('');
+    setSwitchCustomModel('');
+    setSwitchEffort(worker.effort ?? '');
   };
 
   const handleConfirmSwitch = () => {
     if (!switchModalWorker) return;
-    onSnapshotAndSwitch(switchModalWorker.worker_id, targetAgent);
+    const resolvedModel = switchModel === '__custom__' ? switchCustomModel.trim() : switchModel.trim();
+    onSnapshotAndSwitch(switchModalWorker.worker_id, targetAgent, {
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(switchEffort.trim() ? { effort: switchEffort.trim() } : {}),
+    });
     setSwitchModalWorker(null);
+  };
+
+  const handleQueueSubmit = async (e: React.FormEvent, workerId: string) => {
+    e.preventDefault();
+    const text = (queueDrafts[workerId] ?? '').trim();
+    if (!text || !onQueuePrompt) return;
+    setQueueBusyWorkerId(workerId);
+    try {
+      await onQueuePrompt(workerId, text);
+      setQueueDrafts((prev) => ({ ...prev, [workerId]: '' }));
+    } finally {
+      setQueueBusyWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
+  const handleClearQueueClick = async (workerId: string) => {
+    if (!onClearQueue) return;
+    setQueueBusyWorkerId(workerId);
+    try {
+      await onClearQueue(workerId);
+    } finally {
+      setQueueBusyWorkerId((curr) => (curr === workerId ? null : curr));
+    }
   };
 
   const handlePushBranch = async (workerId: string) => {
@@ -505,8 +594,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     const ttlIdleMinutes =
       Number.isFinite(parsedTtl) ? Math.min(120, Math.max(5, parsedTtl)) : spawnForm.ttl_idle_minutes;
     const customImage = spawnForm.image_id?.trim() || undefined;
+    const resolvedModel =
+      spawnModelChoice === '__custom__'
+        ? spawnForm.model?.trim() || undefined
+        : spawnModelChoice.trim() || spawnForm.model?.trim() || undefined;
+    const resolvedEffort = spawnForm.effort?.trim() || undefined;
+    const resolvedAutoPushBranch = spawnForm.auto_push_branch?.trim() || undefined;
     onSpawnWorker({
       ...spawnForm,
+      model: resolvedModel,
+      effort: resolvedEffort,
+      auto_push_branch: resolvedAutoPushBranch,
+      auto_push_committed_only: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_committed_only) : false,
       image_id: customImage,
       ttl_idle_minutes: ttlIdleMinutes,
       project_id: activeProjectId,
@@ -646,6 +745,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] font-mono tabular-nums text-slate-400">
                       <span className="text-slate-200">{worker.agent}</span>
+                      {(worker.model || worker.effort) && (
+                        <span
+                          data-testid={`worker-model-badge-${worker.worker_id}`}
+                          className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[10px] text-slate-300"
+                        >
+                          {[worker.model, worker.effort].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
                       {worker.credential_label && (
                         <>
                           <span className="text-slate-600">·</span>
@@ -688,6 +795,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <Layers className="w-2.5 h-2.5 text-slate-400" />
                       snap #{worker.snapshot_seq}
                     </span>
+                    {(worker.prompt_queue?.length ?? 0) > 0 && (
+                      <span
+                        data-testid={`worker-queue-badge-${worker.worker_id}`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-400/[0.08] border border-cyan-400/30 text-cyan-300"
+                      >
+                        {worker.prompt_queue!.length} queued
+                      </span>
+                    )}
                     <span
                       className={`inline-flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded border ${st.badge}`}
                     >
@@ -778,10 +893,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
                 <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/[0.06]">
                   {/* Primary Actions */}
-                  {worker.spec.display === 'virtual-gui' && (
+                  {(worker.spec.display === 'virtual-gui' || worker.spec.os === 'windows') && (
                     <button
                       type="button"
-                      disabled={!worker.desktop_available || worker.state !== 'running'}
+                      disabled={worker.state !== 'running'}
                       onClick={() => onOpenDesktop(worker)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:bg-white/[0.04] disabled:text-slate-500 text-slate-950 font-medium text-xs transition cursor-pointer"
                     >
@@ -863,6 +978,22 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
 
+                  {worker.state !== 'stopped' && onQueuePrompt && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenQueueWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
+                        openQueueWorkerId === worker.worker_id
+                          ? 'bg-white/[0.08] border-white/[0.18] text-white'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Queue{(worker.prompt_queue?.length ?? 0) > 0 ? ` (${worker.prompt_queue!.length})` : ''}
+                    </button>
+                  )}
+
                   {worker.state === 'stopped' ? (
                     <div className="ml-auto flex items-center gap-1.5">
                       {onDeleteWorker &&
@@ -937,6 +1068,71 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           : ''}
                         <ExternalLink className="w-3 h-3" />
                       </a>
+                    )}
+                  </div>
+                )}
+
+                {openQueueWorkerId === worker.worker_id && onQueuePrompt && (
+                  <div
+                    data-testid={`worker-queue-drawer-${worker.worker_id}`}
+                    className="exorig-well rounded-md p-3 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                      <span className="text-slate-300">
+                        Prompt Queue · {worker.prompt_queue?.length ?? 0} pending
+                      </span>
+                      {(worker.prompt_queue?.length ?? 0) > 0 && onClearQueue && (
+                        <button
+                          type="button"
+                          disabled={queueBusyWorkerId === worker.worker_id}
+                          onClick={() => void handleClearQueueClick(worker.worker_id)}
+                          className="px-2 py-0.5 rounded border border-rose-500/30 bg-rose-500/[0.08] hover:bg-rose-500/[0.16] text-rose-300 text-[10px] cursor-pointer"
+                        >
+                          Clear Queue
+                        </button>
+                      )}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => void handleQueueSubmit(e, worker.worker_id)}
+                      className="flex items-center gap-2"
+                    >
+                      <input
+                        type="text"
+                        aria-label={`Queue prompt for ${worker.name}`}
+                        value={queueDrafts[worker.worker_id] ?? ''}
+                        onChange={(e) =>
+                          setQueueDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
+                        }
+                        disabled={hardStopActive || queueBusyWorkerId === worker.worker_id}
+                        placeholder="Enqueue next autonomous step..."
+                        className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                      />
+                      <button
+                        type="submit"
+                        disabled={
+                          hardStopActive ||
+                          queueBusyWorkerId === worker.worker_id ||
+                          !(queueDrafts[worker.worker_id] ?? '').trim()
+                        }
+                        className="px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-[11px] cursor-pointer shrink-0"
+                      >
+                        Enqueue
+                      </button>
+                    </form>
+
+                    {(worker.prompt_queue?.length ?? 0) > 0 && (
+                      <ol className="space-y-1 text-[11px] font-mono text-slate-300">
+                        {worker.prompt_queue!.map((qItem, idx) => (
+                          <li
+                            key={qItem.id || idx}
+                            className="rounded bg-[#0B0E14] border border-white/[0.06] px-2.5 py-1.5 flex items-center gap-2"
+                          >
+                            <span className="text-slate-500 tabular-nums">{idx + 1}.</span>
+                            <span className="truncate">{qItem.prompt}</span>
+                          </li>
+                        ))}
+                      </ol>
                     )}
                   </div>
                 )}
@@ -1161,7 +1357,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   <button
                     key={ag}
                     type="button"
-                    onClick={() => setTargetAgent(ag)}
+                    onClick={() => {
+                      setTargetAgent(ag);
+                      setSwitchModel('');
+                      setSwitchCustomModel('');
+                    }}
                     className={`px-2.5 py-2 rounded-md border text-xs font-mono transition cursor-pointer ${
                       targetAgent === ag
                         ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
@@ -1171,6 +1371,57 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     {ag}
                   </button>
                 ))}
+              </div>
+
+              {/* Switch Model & Effort */}
+              <div className="space-y-3 text-xs">
+                <label className="block space-y-1.5">
+                  <span className="text-slate-300 font-medium">Model (optional)</span>
+                  <select
+                    aria-label="Switch target model"
+                    value={switchModel}
+                    onChange={(e) => setSwitchModel(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70"
+                  >
+                    {MODEL_PRESETS_BY_AGENT[targetAgent].map((opt) => (
+                      <option key={opt.value || 'default'} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  {switchModel === '__custom__' && (
+                    <input
+                      type="text"
+                      aria-label="Switch custom model ID"
+                      value={switchCustomModel}
+                      onChange={(e) => setSwitchCustomModel(e.target.value)}
+                      placeholder="Enter model ID"
+                      className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                    />
+                  )}
+                </label>
+
+                <div className="space-y-1.5">
+                  <span className="text-slate-300 font-medium block">Reasoning Effort</span>
+                  <div className="grid grid-cols-5 gap-1">
+                    {effortOptionsForAgent(targetAgent).map((ef) => (
+                      <button
+                        key={ef.label}
+                        type="button"
+                        aria-pressed={switchEffort === ef.value}
+                        onClick={() => setSwitchEffort(ef.value)}
+                        className={`px-2 py-1.5 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                          switchEffort === ef.value
+                            ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                            : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
+                        }`}
+                      >
+                        {ef.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -1237,7 +1488,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <button
                         key={ag.id}
                         type="button"
-                        onClick={() => setSpawnForm({ ...spawnForm, agent: ag.id, credential_id: 'auto' })}
+                        onClick={() => {
+                          setSpawnModelChoice('');
+                          setSpawnForm({ ...spawnForm, agent: ag.id, model: '', effort: '', credential_id: 'auto' });
+                        }}
                         className={`px-2 py-2 rounded-md border font-medium transition cursor-pointer ${
                           spawnForm.agent === ag.id
                             ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
@@ -1247,6 +1501,64 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {ag.label}
                       </button>
                     ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Model & Reasoning Effort */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1.5">
+                  <span className="text-slate-300 font-medium">Model</span>
+                  <select
+                    aria-label="Model"
+                    value={spawnModelChoice}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSpawnModelChoice(val);
+                      setSpawnForm({ ...spawnForm, model: val === '__custom__' ? '' : val });
+                    }}
+                    className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
+                  >
+                    {MODEL_PRESETS_BY_AGENT[spawnForm.agent].map((opt) => (
+                      <option key={opt.value || 'default'} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model ID...</option>
+                  </select>
+                  {spawnModelChoice === '__custom__' && (
+                    <input
+                      type="text"
+                      aria-label="Custom Model ID"
+                      value={spawnForm.model ?? ''}
+                      onChange={(e) => setSpawnForm({ ...spawnForm, model: e.target.value })}
+                      placeholder="e.g. claude-opus-4-7 or gpt-5.4"
+                      className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                    />
+                  )}
+                </label>
+
+                <div className="space-y-1.5">
+                  <span className="text-slate-300 font-medium block">Reasoning Effort</span>
+                  <div className="grid grid-cols-5 gap-1">
+                    {effortOptionsForAgent(spawnForm.agent).map((ef) => {
+                      const active = (spawnForm.effort ?? '') === ef.value;
+                      return (
+                        <button
+                          key={ef.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setSpawnForm({ ...spawnForm, effort: ef.value })}
+                          className={`px-1.5 py-2 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                            active
+                              ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                              : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
+                          }`}
+                        >
+                          {ef.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1294,6 +1606,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           <span className="font-mono tabular-nums text-[11px] text-cyan-400">{card.price}</span>
                         </div>
                         <div className="text-[11px] text-slate-400 mt-1.5 leading-snug">{card.specs}</div>
+                        {card.hint && (
+                          <div className="text-[10px] text-slate-400/90 mt-1.5 pt-1.5 border-t border-white/[0.06] leading-snug">
+                            {card.hint}
+                          </div>
+                        )}
                       </button>
                     );
                   })}
@@ -1432,6 +1749,31 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         spellCheck={false}
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                       />
+                    </label>
+
+                    <label className="space-y-1 col-span-2 sm:col-span-3">
+                      <span className="text-slate-400">Auto-Push Branch (optional)</span>
+                      <input
+                        type="text"
+                        aria-label="Auto-Push Branch"
+                        value={spawnForm.auto_push_branch ?? ''}
+                        onChange={(e) => setSpawnForm({ ...spawnForm, auto_push_branch: e.target.value })}
+                        placeholder="e.g. exorig/nightly-work"
+                        spellCheck={false}
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-2 pt-5 col-span-2 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(spawnForm.auto_push_committed_only)}
+                        onChange={(e) =>
+                          setSpawnForm({ ...spawnForm, auto_push_committed_only: e.target.checked })
+                        }
+                        className="rounded border-white/[0.15] bg-[#0E1218]"
+                      />
+                      Committed changes only
                     </label>
                   </div>
                 )}

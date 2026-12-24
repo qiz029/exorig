@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import https from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { WebSocket, WebSocketServer } from 'ws';
 import nodePath from 'node:path';
+import tls from 'node:tls';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { AcpPermissionOutcome } from '../acp/index.js';
 import { ArtifactError, ArtifactService } from '../artifacts/index.js';
 import {
@@ -9,7 +12,11 @@ import {
   type GitHubCallbackRequest,
   type GitHubService,
 } from '../github/index.js';
-import { BudgetExceededError, modalHourlyRateUsd } from '../machines/index.js';
+import {
+  BudgetExceededError,
+  awsEc2HourlyRateUsd,
+  modalHourlyRateUsd,
+} from '../machines/index.js';
 import {
   ProjectError,
   type AddProjectRepoInput,
@@ -67,7 +74,25 @@ export interface ControlPlaneServerConfig {
   artifactService?: ArtifactService;
   authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
+  /** Public HTTPS base URL for remote desktop proxy links (env EXORIG_PUBLIC_API_URL). */
+  publicApiBaseUrl?: string;
+  /** VPC-internal NICE DCV HTTPS/WSS port on worker instances (default 8443). */
+  dcvPort?: number;
+  /** Remote desktop ticket TTL in ms (default 30 minutes). */
+  dcvTicketTtlMs?: number;
   corsAllowedOrigins?: string[];
+}
+
+interface DcvTicketEntry {
+  ticket: string;
+  tenantId: string;
+  workerId: string;
+  machineId: string;
+  privateIp: string;
+  dcvPort: number;
+  username: string;
+  password: string;
+  expiresAtMs: number;
 }
 
 interface WsClientRecord {
@@ -149,6 +174,9 @@ function estimateWorkerHourlyUsd(
   if (actualProvider === 'modal') {
     return modalHourlyRateUsd(spec);
   }
+  if (actualProvider === 'aws-ec2') {
+    return awsEc2HourlyRateUsd(spec);
+  }
   const base = ESTIMATED_HOURLY_USD[spec.compute] ?? 0.18;
   const compute = spec.pricing === 'spot' ? base * 0.4 : base;
   const osSurcharge = spec.os === 'windows' ? 0.184 : 0;
@@ -189,10 +217,14 @@ export class ControlPlaneServer {
   private readonly artifactService: ArtifactService;
   private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
+  private readonly publicApiBaseUrl?: string;
+  private readonly dcvPort: number;
+  private readonly dcvTicketTtlMs: number;
   private readonly corsAllowedOrigins: ReadonlySet<string>;
   private readonly httpServer: http.Server;
   private readonly wss: WebSocketServer;
   private readonly clients = new Set<WsClientRecord>();
+  private readonly dcvTickets = new Map<string, DcvTicketEntry>();
 
   constructor(config: ControlPlaneServerConfig) {
     this.coordinator = config.coordinator;
@@ -203,6 +235,10 @@ export class ControlPlaneServer {
     this.artifactService = config.artifactService ?? new ArtifactService();
     this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
+    this.publicApiBaseUrl =
+      config.publicApiBaseUrl?.trim().replace(/\/+$/, '') || undefined;
+    this.dcvPort = config.dcvPort ?? 8443;
+    this.dcvTicketTtlMs = config.dcvTicketTtlMs ?? 30 * 60_000;
     this.corsAllowedOrigins = new Set(
       config.corsAllowedOrigins ?? [
         'https://app.exorig.dev',
@@ -314,7 +350,24 @@ export class ControlPlaneServer {
     socket: import('node:stream').Duplex,
     head: Buffer,
   ): Promise<void> {
-    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const parsedUrl = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = parsedUrl.pathname;
+
+    // VPC-internal NICE DCV WebSocket reverse proxy: /dcv/:ticket/*
+    const dcvMatch = pathname.match(/^\/dcv\/([a-fA-F0-9]{32,128})(\/.*)?$/);
+    if (dcvMatch) {
+      const ticket = dcvMatch[1];
+      const restPath = (dcvMatch[2] || '/') + parsedUrl.search;
+      const entry = this.lookupValidDcvTicket(ticket);
+      if (!entry) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      this.proxyDcvWebSocket(req, socket, head, entry, ticket, restPath);
+      return;
+    }
+
     if (pathname !== '/api/v1/ws') {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();
@@ -379,6 +432,30 @@ export class ControlPlaneServer {
           web_url: 'https://app.exorig.dev',
         };
         sendJson(res, 200, publicConfig, cors);
+        return;
+      }
+
+      // --- Opaque-Ticket NICE DCV Reverse Proxy (/dcv/:ticket/*) ---
+      const dcvProxyMatch = path.match(/^\/dcv\/([a-fA-F0-9]{32,128})(\/.*)?$/);
+      if (dcvProxyMatch) {
+        const ticket = dcvProxyMatch[1];
+        const rest = dcvProxyMatch[2];
+        const entry = this.lookupValidDcvTicket(ticket);
+        if (!entry) {
+          sendJson(
+            res,
+            401,
+            { error: 'Desktop session ticket is invalid or expired' },
+            cors,
+          );
+          return;
+        }
+        if (!rest) {
+          res.writeHead(302, { Location: `/dcv/${ticket}/${url.search}` });
+          res.end();
+          return;
+        }
+        await this.proxyDcvHttp(req, res, entry, ticket, rest + url.search);
         return;
       }
 
@@ -789,6 +866,12 @@ export class ControlPlaneServer {
           provider?: MachineProviderKind;
           imageId?: string;
           image_id?: string;
+          model?: string;
+          effort?: string;
+          autoPushBranch?: string;
+          auto_push_branch?: string;
+          autoPushCommittedOnly?: boolean;
+          auto_push_committed_only?: boolean;
           async?: boolean;
           agentProfile: AgentProfileId;
           machineSpec: RawMachineSpecInput;
@@ -877,6 +960,11 @@ export class ControlPlaneServer {
           credentialId: selectedCredId,
           credentialLabel: selectedCredLabel,
           agentProfile: body.agentProfile,
+          model: body.model,
+          effort: body.effort,
+          autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
+          autoPushCommittedOnly:
+            body.auto_push_committed_only ?? body.autoPushCommittedOnly,
           machineSpec: mergedSpec,
           objective: body.objective ?? '',
           cwd: body.cwd,
@@ -914,14 +1002,67 @@ export class ControlPlaneServer {
         }
 
         if (method === 'POST' && subPath === '/prompt') {
-          const body = await readJsonBody<{ prompt: string }>(req);
+          const body = await readJsonBody<{
+            prompt: string;
+            model?: string;
+            effort?: string;
+          }>(req);
           const result = await this.coordinator.promptWorker(
             tenantId,
             workerId,
             body.prompt,
+            { model: body.model, effort: body.effort },
           );
           sendJson(res, 200, { result }, cors);
           return;
+        }
+
+        if (subPath === '/queue') {
+          if (method === 'GET') {
+            const queueState = this.coordinator.getPromptQueue(
+              tenantId,
+              workerId,
+            );
+            sendJson(res, 200, queueState, cors);
+            return;
+          }
+          if (method === 'POST') {
+            const body = await readJsonBody<{
+              prompts?: Array<
+                string | { prompt: string; model?: string; effort?: string }
+              >;
+              prompt?: string;
+              model?: string;
+              effort?: string;
+            }>(req);
+            const items =
+              Array.isArray(body.prompts) && body.prompts.length > 0
+                ? body.prompts
+                : body.prompt
+                  ? [
+                      {
+                        prompt: body.prompt,
+                        model: body.model,
+                        effort: body.effort,
+                      },
+                    ]
+                  : [];
+            const queued = await this.coordinator.enqueuePrompts(
+              tenantId,
+              workerId,
+              items,
+            );
+            sendJson(res, 200, queued, cors);
+            return;
+          }
+          if (method === 'DELETE') {
+            const cleared = await this.coordinator.clearPromptQueue(
+              tenantId,
+              workerId,
+            );
+            sendJson(res, 200, cleared, cors);
+            return;
+          }
         }
 
         if (method === 'POST' && subPath === '/push') {
@@ -932,6 +1073,8 @@ export class ControlPlaneServer {
             branch?: string;
             commit_message?: string;
             commitMessage?: string;
+            committed_only?: boolean;
+            committedOnly?: boolean;
             create_pr?: boolean;
             createPr?: boolean;
             pr_title?: string;
@@ -946,6 +1089,7 @@ export class ControlPlaneServer {
             mount_path: body.mount_path ?? body.mountPath,
             branch: body.branch,
             commit_message: body.commit_message ?? body.commitMessage,
+            committed_only: body.committed_only ?? body.committedOnly,
             create_pr: body.create_pr ?? body.createPr,
             pr_title: body.pr_title ?? body.prTitle,
             pr_body: body.pr_body ?? body.prBody,
@@ -958,9 +1102,23 @@ export class ControlPlaneServer {
         if (method === 'POST' && subPath === '/resume') {
           const body = await readJsonBody<{
             agentProfile?: AgentProfileId;
+            agent_profile?: AgentProfileId;
+            credentialId?: string;
+            credential_id?: string;
+            model?: string;
+            effort?: string;
+            autoPushBranch?: string;
+            auto_push_branch?: string;
+            autoPushCommittedOnly?: boolean;
+            auto_push_committed_only?: boolean;
             machineSpec?: RawMachineSpecInput;
             async?: boolean;
           }>(req);
+          const existing = this.coordinator.getWorker(tenantId, workerId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'Worker not found' }, cors);
+            return;
+          }
           const isAsync =
             body.async === true ||
             url.searchParams.get('async') === '1' ||
@@ -968,10 +1126,44 @@ export class ControlPlaneServer {
           if (isAsync) {
             await this.assertTenantCanLaunchWorker(claims, tenantId);
           }
+
+          const requestedAgent = body.agentProfile ?? body.agent_profile;
+          const nextAgentProfile = requestedAgent ?? existing.agentProfile;
+          const explicitCredId = body.credential_id ?? body.credentialId;
+          const existingCredId = existing.credential_id ?? existing.credentialId;
+          const needsCredReselect =
+            nextAgentProfile !== existing.agentProfile ||
+            Boolean(explicitCredId) ||
+            !existingCredId;
+
+          let resolvedCredId: string | undefined;
+          let resolvedCredLabel: string | undefined;
+          if (needsCredReselect && this.tenantService) {
+            const activeCounts =
+              this.coordinator.countActiveWorkersByCredential(tenantId);
+            const selected = await this.tenantService.selectCredentialForWorker(
+              tenantId,
+              nextAgentProfile,
+              explicitCredId ?? 'auto',
+              activeCounts,
+            );
+            resolvedCredId = selected?.credential_id ?? '';
+            resolvedCredLabel = selected?.label;
+          } else if (explicitCredId && explicitCredId !== 'auto') {
+            resolvedCredId = explicitCredId;
+          }
+
           const worker = await this.coordinator.resumeWorker({
             tenantId,
             workerId,
-            agentProfile: body.agentProfile,
+            agentProfile: requestedAgent,
+            credentialId: resolvedCredId,
+            credentialLabel: resolvedCredLabel,
+            model: body.model,
+            effort: body.effort,
+            autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
+            autoPushCommittedOnly:
+              body.auto_push_committed_only ?? body.autoPushCommittedOnly,
             machineSpec: body.machineSpec
               ? normalizeMachineSpec(body.machineSpec)
               : undefined,
@@ -1124,6 +1316,40 @@ export class ControlPlaneServer {
           return;
         }
 
+        if (method === 'POST' && subPath === '/desktop-session') {
+          const target = this.coordinator.getDesktopTarget(tenantId, workerId);
+          this.pruneExpiredDcvTickets();
+          const ticket = crypto.randomBytes(32).toString('hex');
+          const expiresAtMs = Date.now() + this.dcvTicketTtlMs;
+          const entry: DcvTicketEntry = {
+            ticket,
+            tenantId,
+            workerId,
+            machineId: target.machineId,
+            privateIp: target.privateIp,
+            dcvPort: this.dcvPort,
+            username: target.username,
+            password: target.password,
+            expiresAtMs,
+          };
+          this.dcvTickets.set(ticket, entry);
+          const publicBase = this.resolvePublicApiBase(req);
+          sendJson(
+            res,
+            200,
+            {
+              url: `${publicBase}/dcv/${ticket}/`,
+              username: entry.username,
+              password: entry.password,
+              expires_at: new Date(expiresAtMs).toISOString(),
+              protocol: 'nice-dcv',
+              machine_id: entry.machineId,
+            },
+            cors,
+          );
+          return;
+        }
+
         if (method === 'POST' && subPath === '/display-stream') {
           const body = await readJsonBody<Partial<DisplayStreamOptions>>(req);
           const ticket = await this.coordinator.getDisplayStreamUrl(
@@ -1176,6 +1402,168 @@ export class ControlPlaneServer {
       const status = message.includes('not found') ? 404 : 400;
       sendJson(res, status, { error: message }, cors);
     }
+  }
+
+  private resolvePublicApiBase(req: IncomingMessage): string {
+    if (this.publicApiBaseUrl) {
+      return this.publicApiBaseUrl;
+    }
+    const hostHeader =
+      (typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : undefined) ??
+      (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+    if (!hostHeader) {
+      return 'https://api.exorig.dev';
+    }
+    const isLocal =
+      hostHeader.startsWith('127.0.0.1') || hostHeader.startsWith('localhost');
+    const proto =
+      typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : isLocal
+          ? 'http'
+          : 'https';
+    return `${proto}://${hostHeader}`;
+  }
+
+  private pruneExpiredDcvTickets(nowMs = Date.now()): void {
+    for (const [key, entry] of this.dcvTickets.entries()) {
+      if (entry.expiresAtMs <= nowMs) {
+        this.dcvTickets.delete(key);
+      }
+    }
+  }
+
+  private lookupValidDcvTicket(ticket: string): DcvTicketEntry | undefined {
+    const entry = this.dcvTickets.get(ticket);
+    if (!entry) return undefined;
+    if (entry.expiresAtMs <= Date.now()) {
+      this.dcvTickets.delete(ticket);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private async proxyDcvHttp(
+    req: IncomingMessage,
+    res: ServerResponse,
+    entry: DcvTicketEntry,
+    ticket: string,
+    upstreamPath: string,
+  ): Promise<void> {
+    const prefix = `/dcv/${ticket}`;
+    const forwardHeaders: Record<string, string | string[] | undefined> = {
+      ...req.headers,
+      host: `${entry.privateIp}:${entry.dcvPort}`,
+      'x-forwarded-prefix': prefix,
+      'x-forwarded-proto': 'https',
+    };
+    delete forwardHeaders.connection;
+
+    await new Promise<void>((resolve) => {
+      const upstreamReq = https.request(
+        {
+          hostname: entry.privateIp,
+          port: entry.dcvPort,
+          path: upstreamPath,
+          method: req.method ?? 'GET',
+          headers: forwardHeaders,
+          rejectUnauthorized: false,
+        },
+        (upstreamRes) => {
+          const outHeaders: Record<string, string | string[]> = {};
+          for (const [k, v] of Object.entries(upstreamRes.headers)) {
+            if (v === undefined) continue;
+            const lower = k.toLowerCase();
+            if (lower === 'location' && typeof v === 'string') {
+              outHeaders[k] = v.startsWith('/') ? `${prefix}${v}` : v;
+              continue;
+            }
+            if (lower === 'set-cookie') {
+              const arr = Array.isArray(v) ? v : [v];
+              outHeaders[k] = arr.map((cookie) =>
+                cookie.replace(/Path=\//gi, `Path=${prefix}/`),
+              );
+              continue;
+            }
+            outHeaders[k] = v;
+          }
+          res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+          upstreamRes.pipe(res);
+          upstreamRes.once('end', () => resolve());
+          upstreamRes.once('error', () => {
+            if (!res.writableEnded) res.end();
+            resolve();
+          });
+        },
+      );
+
+      upstreamReq.on('error', () => {
+        if (!res.headersSent) {
+          sendJson(res, 502, {
+            error: 'Remote desktop session is temporarily unreachable',
+          });
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+        resolve();
+      });
+
+      req.pipe(upstreamReq);
+    });
+  }
+
+  private proxyDcvWebSocket(
+    req: IncomingMessage,
+    clientSocket: import('node:stream').Duplex,
+    head: Buffer,
+    entry: DcvTicketEntry,
+    ticket: string,
+    upstreamPath: string,
+  ): void {
+    const prefix = `/dcv/${ticket}`;
+    const upstreamSocket = tls.connect({
+      host: entry.privateIp,
+      port: entry.dcvPort,
+      rejectUnauthorized: false,
+    });
+
+    const cleanup = () => {
+      if (!clientSocket.destroyed) clientSocket.destroy();
+      if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+    };
+
+    upstreamSocket.on('error', cleanup);
+    clientSocket.on('error', cleanup);
+
+    upstreamSocket.once('secureConnect', () => {
+      const headerLines: string[] = [
+        `${req.method ?? 'GET'} ${upstreamPath} HTTP/1.1`,
+        `Host: ${entry.privateIp}:${entry.dcvPort}`,
+        `X-Forwarded-Prefix: ${prefix}`,
+        'X-Forwarded-Proto: https',
+      ];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const name = req.rawHeaders[i];
+        const value = req.rawHeaders[i + 1];
+        const lower = name.toLowerCase();
+        if (
+          lower === 'host' ||
+          lower === 'x-forwarded-prefix' ||
+          lower === 'x-forwarded-proto'
+        ) {
+          continue;
+        }
+        headerLines.push(`${name}: ${value}`);
+      }
+      upstreamSocket.write(`${headerLines.join('\r\n')}\r\n\r\n`);
+      if (head.length > 0) {
+        upstreamSocket.write(head);
+      }
+      upstreamSocket.pipe(clientSocket);
+      clientSocket.pipe(upstreamSocket);
+    });
   }
 
   private async assertTenantCanLaunchWorker(

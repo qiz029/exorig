@@ -155,3 +155,99 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 		t.Fatalf("expected [REDACTED] in scrubbed error: %s", err.Error())
 	}
 }
+
+func TestPushCommittedOnlyLeavesDirtyAndUntrackedFilesUntouched(t *testing.T) {
+	ctx := context.Background()
+	bareDir, mainSHA := initTestBareRepo(t)
+	wsRoot := t.TempDir()
+
+	b := NewBootstrapper(wsRoot)
+	if _, err := b.Bootstrap(ctx, BootstrapRequest{
+		Repos: []RepoSpec{
+			{Alias: "app", CloneURL: bareDir, Branch: "main", MountPath: "app"},
+		},
+	}); err != nil {
+		t.Fatalf("Bootstrap failed: %v", err)
+	}
+
+	repoDir := filepath.Join(wsRoot, "app")
+	mustGit(t, repoDir, "config", "user.name", "Agent")
+	mustGit(t, repoDir, "config", "user.email", "agent@exorig.dev")
+
+	// 1. Only dirty tracked edit + untracked file (ZERO local commits!) -> committed_only returns no_changes
+	//    and leaves both dirty and untracked files untouched!
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("unstaged dirty edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "scratch.tmp"), []byte("untracked file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resNoCommit, err := b.Push(ctx, PushRequest{
+		Alias:         "app",
+		Branch:        "exorig/committed-only-1",
+		CommittedOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("committed_only push (no commits) failed: %v", err)
+	}
+	if resNoCommit.Status != "no_changes" || resNoCommit.CommitSHA != mainSHA {
+		t.Fatalf("expected no_changes when no commits exist, got %+v", resNoCommit)
+	}
+	statusAfter1 := mustGit(t, repoDir, "status", "--porcelain")
+	if !strings.Contains(statusAfter1, "README.md") || !strings.Contains(statusAfter1, "scratch.tmp") {
+		t.Fatalf("expected dirty and untracked files untouched, got status:\n%s", statusAfter1)
+	}
+
+	// 2. Make a real local commit (`committed.txt`) while keeping dirty README.md & untracked scratch.tmp untouched!
+	if err := os.WriteFile(filepath.Join(repoDir, "committed.txt"), []byte("committed feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repoDir, "add", "committed.txt")
+	mustGit(t, repoDir, "commit", "-m", "feat: real committed change")
+	committedSHA := mustGit(t, repoDir, "rev-parse", "HEAD")
+
+	resPush, err := b.Push(ctx, PushRequest{
+		Alias:         "app",
+		Branch:        "exorig/committed-only-1",
+		CommittedOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("committed_only push failed: %v", err)
+	}
+	if resPush.Status != "pushed" || resPush.CommitSHA != committedSHA || resPush.FilesChanged != 1 {
+		t.Fatalf("unexpected committed_only push result: %+v", resPush)
+	}
+
+	// Verify bare repo received committed.txt ONLY (NOT dirty README.md, NOT untracked scratch.tmp).
+	remoteSHA := mustGit(t, bareDir, "rev-parse", "refs/heads/exorig/committed-only-1")
+	if remoteSHA != committedSHA {
+		t.Fatalf("bare repo SHA %s != committedSHA %s", remoteSHA, committedSHA)
+	}
+	remoteTree := mustGit(t, bareDir, "ls-tree", "--name-only", "refs/heads/exorig/committed-only-1")
+	if !strings.Contains(remoteTree, "committed.txt") || strings.Contains(remoteTree, "scratch.tmp") {
+		t.Fatalf("unexpected remote tree:\n%s", remoteTree)
+	}
+	remoteReadme := mustGit(t, bareDir, "show", "refs/heads/exorig/committed-only-1:README.md")
+	if strings.Contains(remoteReadme, "unstaged dirty edit") {
+		t.Fatalf("dirty unstaged edit should NOT have been pushed: %q", remoteReadme)
+	}
+
+	// Local working tree STILL has dirty README.md and untracked scratch.tmp untouched!
+	statusAfter2 := mustGit(t, repoDir, "status", "--porcelain")
+	if !strings.Contains(statusAfter2, "README.md") || !strings.Contains(statusAfter2, "scratch.tmp") {
+		t.Fatalf("expected dirty and untracked files still untouched after push, got:\n%s", statusAfter2)
+	}
+
+	// 3. Second committed_only push with no new commits -> remote already matches HEAD -> no_changes!
+	resAgain, err := b.Push(ctx, PushRequest{
+		Alias:         "app",
+		Branch:        "exorig/committed-only-1",
+		CommittedOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("second committed_only push failed: %v", err)
+	}
+	if resAgain.Status != "no_changes" || resAgain.CommitSHA != committedSHA {
+		t.Fatalf("expected no_changes when remote matches HEAD, got %+v", resAgain)
+	}
+}

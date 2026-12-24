@@ -32,6 +32,14 @@ type rpcRequest struct {
 type CommandSpec struct {
 	Executable string
 	Args       []string
+	ExtraEnv   []string
+}
+
+// AgentCommandOptions configures optional resume, model, and reasoning effort flags.
+type AgentCommandOptions struct {
+	NativeSessionID string
+	Model           string
+	Effort          string
 }
 
 // SessionSnapshot is the JSON-serializable state returned by GET /sessions/{id}.
@@ -40,6 +48,8 @@ type SessionSnapshot struct {
 	Profile         string            `json:"profile"`
 	NativeSessionID string            `json:"native_session_id,omitempty"`
 	Cwd             string            `json:"cwd,omitempty"`
+	Model           string            `json:"model,omitempty"`
+	Effort          string            `json:"effort,omitempty"`
 	Running         bool              `json:"running"`
 	JobID           string            `json:"job_id,omitempty"`
 	Events          []json.RawMessage `json:"events"`
@@ -85,6 +95,8 @@ type managedSession struct {
 	profile         string
 	nativeSessionID string
 	cwd             string
+	model           string
+	effort          string
 	running         bool
 	jobID           string
 	cancelJob       context.CancelFunc
@@ -187,6 +199,8 @@ func (s *managedSession) snapshot() SessionSnapshot {
 		Profile:         s.profile,
 		NativeSessionID: s.nativeSessionID,
 		Cwd:             s.cwd,
+		Model:           s.model,
+		Effort:          s.effort,
 		Running:         s.running,
 		JobID:           s.jobID,
 		Events:          evCopy,
@@ -199,13 +213,19 @@ func (s *managedSession) snapshot() SessionSnapshot {
 
 // BuildAgentCommand constructs the real non-interactive CLI command for a prompt execution.
 func BuildAgentCommand(profile, prompt string, getenv func(string) string) (CommandSpec, error) {
-	return BuildAgentCommandWithResume(profile, prompt, "", getenv)
+	return BuildAgentCommandWithOptions(profile, prompt, AgentCommandOptions{}, getenv)
 }
 
 // BuildAgentCommandWithResume constructs the non-interactive CLI command, automatically
 // passing `--resume <nativeSessionID>` for Claude Code or `codex exec resume <nativeSessionID>`
 // for Codex when a prior native session ID exists.
 func BuildAgentCommandWithResume(profile, prompt, nativeSessionID string, getenv func(string) string) (CommandSpec, error) {
+	return BuildAgentCommandWithOptions(profile, prompt, AgentCommandOptions{NativeSessionID: nativeSessionID}, getenv)
+}
+
+// BuildAgentCommandWithOptions constructs the non-interactive CLI command with optional
+// native session resume, model selection, and reasoning effort configuration.
+func BuildAgentCommandWithOptions(profile, prompt string, opts AgentCommandOptions, getenv func(string) string) (CommandSpec, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -213,7 +233,9 @@ func BuildAgentCommandWithResume(profile, prompt, nativeSessionID string, getenv
 	if p == "" {
 		p = "claude-code"
 	}
-	resumeID := strings.TrimSpace(nativeSessionID)
+	resumeID := strings.TrimSpace(opts.NativeSessionID)
+	model := strings.TrimSpace(opts.Model)
+	effort := strings.ToLower(strings.TrimSpace(opts.Effort))
 
 	switch p {
 	case "claude-code", "claude":
@@ -227,6 +249,16 @@ func BuildAgentCommandWithResume(profile, prompt, nativeSessionID string, getenv
 			"--verbose",
 			"--dangerously-skip-permissions",
 		}
+		if model != "" {
+			args = append(args, "--model", model)
+		}
+		if effort != "" {
+			normEffort, err := normalizeClaudeEffort(effort)
+			if err != nil {
+				return CommandSpec{}, err
+			}
+			args = append(args, "--effort", normEffort)
+		}
 		if resumeID != "" {
 			args = append(args, "--resume", resumeID)
 		}
@@ -239,10 +271,31 @@ func BuildAgentCommandWithResume(profile, prompt, nativeSessionID string, getenv
 		}
 		var args []string
 		if resumeID != "" {
-			args = []string{"exec", "resume", resumeID, "--json", "--full-auto", prompt}
+			args = []string{
+				"exec", "resume", resumeID,
+				"--json",
+				"--skip-git-repo-check",
+				"--dangerously-bypass-approvals-and-sandbox",
+			}
 		} else {
-			args = []string{"exec", "--json", "--full-auto", prompt}
+			args = []string{
+				"exec",
+				"--json",
+				"--skip-git-repo-check",
+				"--dangerously-bypass-approvals-and-sandbox",
+			}
 		}
+		if model != "" {
+			args = append(args, "-m", model)
+		}
+		if effort != "" {
+			normEffort, err := normalizeCodexEffort(effort)
+			if err != nil {
+				return CommandSpec{}, err
+			}
+			args = append(args, "-c", "model_reasoning_effort="+normEffort)
+		}
+		args = append(args, prompt)
 		return CommandSpec{Executable: bin, Args: args}, nil
 
 	case "antigravity":
@@ -255,14 +308,44 @@ func BuildAgentCommandWithResume(profile, prompt, nativeSessionID string, getenv
 			fields = []string{"antigravity"}
 		}
 		args := append([]string(nil), fields[1:]...)
+		var extraEnv []string
+		if model != "" {
+			args = append(args, "--model", model)
+			extraEnv = append(extraEnv, "EXORIG_MODEL="+model)
+		}
+		if effort != "" {
+			extraEnv = append(extraEnv, "EXORIG_EFFORT="+effort)
+		}
 		if resumeID != "" {
 			args = append(args, "--resume", resumeID)
 		}
 		args = append(args, prompt)
-		return CommandSpec{Executable: fields[0], Args: args}, nil
+		return CommandSpec{Executable: fields[0], Args: args, ExtraEnv: extraEnv}, nil
 
 	default:
 		return CommandSpec{}, fmt.Errorf("unsupported agent profile %q", profile)
+	}
+}
+
+func normalizeClaudeEffort(effort string) (string, error) {
+	switch effort {
+	case "low", "medium", "high", "max":
+		return effort, nil
+	case "xhigh":
+		return "max", nil
+	default:
+		return "", fmt.Errorf("unsupported claude-code reasoning effort %q (valid: low, medium, high, max)", effort)
+	}
+}
+
+func normalizeCodexEffort(effort string) (string, error) {
+	switch effort {
+	case "low", "medium", "high", "xhigh":
+		return effort, nil
+	case "max":
+		return "xhigh", nil
+	default:
+		return "", fmt.Errorf("unsupported codex reasoning effort %q (valid: low, medium, high, xhigh)", effort)
 	}
 }
 
@@ -300,6 +383,8 @@ func (b *Bridge) lookupOrHydrateSession(sessionID string) *managedSession {
 	if b.store != nil {
 		if rec, found := b.store.Get(id); found {
 			sess := newManagedSession(id, firstNonEmpty(rec.Profile, b.cfg.Profile, "claude-code"), firstNonEmpty(rec.Cwd, b.cfg.WorkDir), rec.NativeSessionID, b.cfg.MaxBufferedEvents)
+			sess.model = strings.TrimSpace(rec.Model)
+			sess.effort = strings.TrimSpace(rec.Effort)
 			b.sessions[id] = sess
 			return sess
 		}
@@ -307,28 +392,53 @@ func (b *Bridge) lookupOrHydrateSession(sessionID string) *managedSession {
 	return nil
 }
 
-func (b *Bridge) getOrCreateSession(sessionID, profile, cwd string) *managedSession {
+func (b *Bridge) getOrCreateSession(sessionID, profile, cwd, model, effort string) *managedSession {
 	id := strings.TrimSpace(sessionID)
 	if id == "" {
 		id = newSessionID()
 	}
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+
 	b.sessionsMu.Lock()
 	defer b.sessionsMu.Unlock()
 
 	if existing, ok := b.sessions[id]; ok {
+		changed := false
 		existing.mu.Lock()
-		if profile != "" {
+		if profile != "" && profile != existing.profile {
 			existing.profile = profile
+			changed = true
 		}
-		if cwd != "" {
+		if cwd != "" && cwd != existing.cwd {
 			existing.cwd = cwd
+			changed = true
+		}
+		if model != "" && model != existing.model {
+			existing.model = model
+			changed = true
+		}
+		if effort != "" && effort != existing.effort {
+			existing.effort = effort
+			changed = true
 		}
 		if existing.nativeSessionID == "" && b.store != nil {
-			if rec, found := b.store.Get(id); found && rec.NativeSessionID != "" {
-				existing.nativeSessionID = rec.NativeSessionID
+			if rec, found := b.store.Get(id); found {
+				if rec.NativeSessionID != "" {
+					existing.nativeSessionID = rec.NativeSessionID
+				}
+				if existing.model == "" && rec.Model != "" {
+					existing.model = rec.Model
+				}
+				if existing.effort == "" && rec.Effort != "" {
+					existing.effort = rec.Effort
+				}
 			}
 		}
 		existing.mu.Unlock()
+		if changed {
+			b.persistSessionLocked(existing)
+		}
 		return existing
 	}
 
@@ -342,11 +452,19 @@ func (b *Bridge) getOrCreateSession(sessionID, profile, cwd string) *managedSess
 			if cwd == "" {
 				cwd = rec.Cwd
 			}
+			if model == "" {
+				model = rec.Model
+			}
+			if effort == "" {
+				effort = rec.Effort
+			}
 		}
 	}
 	prof := firstNonEmpty(profile, b.cfg.Profile, "claude-code")
 	dir := firstNonEmpty(cwd, b.cfg.WorkDir)
 	sess := newManagedSession(id, prof, dir, nativeID, b.cfg.MaxBufferedEvents)
+	sess.model = model
+	sess.effort = effort
 	b.sessions[id] = sess
 	b.persistSessionLocked(sess)
 	return sess
@@ -361,6 +479,8 @@ func (b *Bridge) persistSessionLocked(sess *managedSession) {
 		Profile:         sess.profile,
 		NativeSessionID: sess.nativeSessionID,
 		Cwd:             sess.cwd,
+		Model:           sess.model,
+		Effort:          sess.effort,
 		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
 	}
 	id := sess.id
@@ -499,19 +619,28 @@ func (b *Bridge) serveNativeACP(_ context.Context, ws *websocket.Conn) error {
 				Cwd     string `json:"cwd"`
 				Agent   string `json:"agent"`
 				Profile string `json:"profile"`
+				Model   string `json:"model"`
+				Effort  string `json:"effort"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
-			sess := b.getOrCreateSession("", firstNonEmpty(params.Profile, params.Agent, defaultProfile), params.Cwd)
+			sess := b.getOrCreateSession("", firstNonEmpty(params.Profile, params.Agent, defaultProfile), params.Cwd, params.Model, params.Effort)
 			attachSession(sess, false)
 			snap := sess.snapshot()
+			res := map[string]any{
+				"sessionId": snap.SessionID,
+				"cwd":       snap.Cwd,
+				"profile":   snap.Profile,
+			}
+			if snap.Model != "" {
+				res["model"] = snap.Model
+			}
+			if snap.Effort != "" {
+				res["effort"] = snap.Effort
+			}
 			_ = writeJSON(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
-				"result": map[string]any{
-					"sessionId": snap.SessionID,
-					"cwd":       snap.Cwd,
-					"profile":   snap.Profile,
-				},
+				"result":  res,
 			})
 
 		case "session/load":
@@ -520,21 +649,30 @@ func (b *Bridge) serveNativeACP(_ context.Context, ws *websocket.Conn) error {
 				Cwd       string `json:"cwd"`
 				Agent     string `json:"agent"`
 				Profile   string `json:"profile"`
+				Model     string `json:"model"`
+				Effort    string `json:"effort"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
-			sess := b.getOrCreateSession(params.SessionID, firstNonEmpty(params.Profile, params.Agent), params.Cwd)
+			sess := b.getOrCreateSession(params.SessionID, firstNonEmpty(params.Profile, params.Agent), params.Cwd, params.Model, params.Effort)
 			snap := sess.snapshot()
+			res := map[string]any{
+				"sessionId":       snap.SessionID,
+				"loaded":          true,
+				"running":         snap.Running,
+				"jobId":           snap.JobID,
+				"nativeSessionId": snap.NativeSessionID,
+				"lastResult":      snap.LastResult,
+			}
+			if snap.Model != "" {
+				res["model"] = snap.Model
+			}
+			if snap.Effort != "" {
+				res["effort"] = snap.Effort
+			}
 			_ = writeJSON(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
-				"result": map[string]any{
-					"sessionId":       snap.SessionID,
-					"loaded":          true,
-					"running":         snap.Running,
-					"jobId":           snap.JobID,
-					"nativeSessionId": snap.NativeSessionID,
-					"lastResult":      snap.LastResult,
-				},
+				"result":  res,
 			})
 			// Replay buffered session/update events and attach live stream if still running.
 			attachSession(sess, true)
@@ -587,13 +725,13 @@ func (b *Bridge) handleNativePrompt(
 	writeJSON func(any) error,
 	wsDone <-chan struct{},
 ) {
-	promptText, sessID, cwdOverride, profileOverride, err := parsePromptParams(req.Params)
+	parsed, err := parsePromptParams(req.Params)
 	if err != nil {
 		_ = writeJSON(rpcErrorResp(req.ID, -32602, err.Error()))
 		return
 	}
 
-	sess := b.getOrCreateSession(sessID, firstNonEmpty(profileOverride, defaultProfile), cwdOverride)
+	sess := b.getOrCreateSession(parsed.SessionID, firstNonEmpty(parsed.Profile, defaultProfile), parsed.Cwd, "", "")
 	sub := attachSession(sess, false)
 
 	sess.mu.Lock()
@@ -603,13 +741,19 @@ func (b *Bridge) handleNativePrompt(
 		_ = writeJSON(rpcErrorResp(req.ID, -32009, fmt.Sprintf("session %s already has running job %s", sess.id, activeJob)))
 		return
 	}
-	profile := firstNonEmpty(profileOverride, sess.profile, defaultProfile)
-	cwd := firstNonEmpty(cwdOverride, sess.cwd, b.cfg.WorkDir)
+	profile := firstNonEmpty(parsed.Profile, sess.profile, defaultProfile)
+	cwd := firstNonEmpty(parsed.Cwd, sess.cwd, b.cfg.WorkDir)
+	model := firstNonEmpty(parsed.Model, sess.model)
+	effort := firstNonEmpty(parsed.Effort, sess.effort)
 	nativeID := sess.nativeSessionID
 	sess.profile = profile
 	sess.cwd = cwd
 
-	spec, err := BuildAgentCommandWithResume(profile, promptText, nativeID, os.Getenv)
+	spec, err := BuildAgentCommandWithOptions(profile, parsed.PromptText, AgentCommandOptions{
+		NativeSessionID: nativeID,
+		Model:           model,
+		Effort:          effort,
+	}, os.Getenv)
 	if err != nil {
 		sess.mu.Unlock()
 		_ = writeJSON(rpcErrorResp(req.ID, -32602, err.Error()))
@@ -634,6 +778,9 @@ func (b *Bridge) handleNativePrompt(
 		cmd.Dir = cwd
 	}
 	cmd.Env = b.composeSubprocessEnv(cmd.Environ(), staticInjected)
+	if len(spec.ExtraEnv) > 0 {
+		cmd.Env = append(cmd.Env, spec.ExtraEnv...)
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -749,9 +896,24 @@ func (b *Bridge) handleNativePrompt(
 			}
 		}
 
-		summary := strings.TrimSpace(outBuf.String())
+		stdoutStr := strings.TrimSpace(outBuf.String())
+		stderrStr := strings.TrimSpace(errBuf.String())
+
+		if stopReason != "cancelled" {
+			if detectedErr := detectAgentOutputError(stdoutStr, stderrStr); detectedErr != "" {
+				stopReason = "error"
+				if exitCode == 0 {
+					exitCode = 1
+				}
+				if errDetail == "" {
+					errDetail = detectedErr
+				}
+			}
+		}
+
+		summary := stdoutStr
 		if summary == "" {
-			summary = strings.TrimSpace(errBuf.String())
+			summary = stderrStr
 		}
 
 		sess.mu.Lock()
@@ -827,18 +989,29 @@ func (b *Bridge) composeSubprocessEnv(base []string, staticInjected *creds.Injec
 	return env
 }
 
-func parsePromptParams(raw json.RawMessage) (promptText, sessionID, cwd, profile string, err error) {
+type parsedPromptParams struct {
+	PromptText string
+	SessionID  string
+	Cwd        string
+	Profile    string
+	Model      string
+	Effort     string
+}
+
+func parsePromptParams(raw json.RawMessage) (parsedPromptParams, error) {
 	var p struct {
 		SessionID string          `json:"sessionId"`
 		Cwd       string          `json:"cwd"`
 		Agent     string          `json:"agent"`
 		Profile   string          `json:"profile"`
+		Model     string          `json:"model"`
+		Effort    string          `json:"effort"`
 		Prompt    json.RawMessage `json:"prompt"`
 		Text      string          `json:"text"`
 		Message   string          `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		return "", "", "", "", fmt.Errorf("invalid session/prompt params: %w", err)
+		return parsedPromptParams{}, fmt.Errorf("invalid session/prompt params: %w", err)
 	}
 
 	var parts []string
@@ -867,11 +1040,94 @@ func parsePromptParams(raw json.RawMessage) (promptText, sessionID, cwd, profile
 		parts = append(parts, p.Message)
 	}
 
-	promptText = strings.TrimSpace(strings.Join(parts, "\n"))
+	promptText := strings.TrimSpace(strings.Join(parts, "\n"))
 	if promptText == "" {
-		return "", "", "", "", errors.New("session/prompt requires non-empty prompt text")
+		return parsedPromptParams{}, errors.New("session/prompt requires non-empty prompt text")
 	}
-	return promptText, strings.TrimSpace(p.SessionID), strings.TrimSpace(p.Cwd), firstNonEmpty(p.Profile, p.Agent), nil
+	return parsedPromptParams{
+		PromptText: promptText,
+		SessionID:  strings.TrimSpace(p.SessionID),
+		Cwd:        strings.TrimSpace(p.Cwd),
+		Profile:    firstNonEmpty(p.Profile, p.Agent),
+		Model:      strings.TrimSpace(p.Model),
+		Effort:     strings.TrimSpace(p.Effort),
+	}, nil
+}
+
+var agentAuthAndCLIErrorMarkers = []string{
+	"not logged in",
+	"please run /login",
+	"invalid api key",
+	"authentication_error",
+	"unexpected argument",
+}
+
+func containsErrorMarker(s string) bool {
+	lower := strings.ToLower(s)
+	for _, marker := range agentAuthAndCLIErrorMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectAgentOutputError inspects structured JSON output (Claude stream-json / Codex --json)
+// and stderr/stdout auth/CLI error markers so turns that fail authentication or CLI validation
+// never report stopReason="end_turn" even if the CLI exits with status 0.
+func detectAgentOutputError(stdoutText, stderrText string) string {
+	sawNonErrorResultJSON := false
+
+	for _, rawLine := range strings.Split(stdoutText, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			continue
+		}
+
+		isErr, _ := obj["is_error"].(bool)
+		subtype, _ := obj["subtype"].(string)
+		typ, _ := obj["type"].(string)
+		msgText := extractJSONMessage(obj)
+
+		if isErr || strings.HasPrefix(strings.ToLower(subtype), "error_") || strings.EqualFold(typ, "error") || strings.EqualFold(typ, "turn.failed") {
+			if msgText != "" {
+				return msgText
+			}
+			return line
+		}
+		if msgText != "" && containsErrorMarker(msgText) {
+			return msgText
+		}
+		if strings.EqualFold(typ, "result") && !isErr {
+			sawNonErrorResultJSON = true
+		}
+	}
+
+	if stderrText != "" && containsErrorMarker(stderrText) {
+		return stderrText
+	}
+	if !sawNonErrorResultJSON && stdoutText != "" && containsErrorMarker(stdoutText) {
+		return stdoutText
+	}
+	return ""
+}
+
+func extractJSONMessage(obj map[string]any) string {
+	for _, key := range []string{"result", "error", "message"} {
+		if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if nested, ok := obj[key].(map[string]any); ok {
+			if m, ok := nested["message"].(string); ok && strings.TrimSpace(m) != "" {
+				return strings.TrimSpace(m)
+			}
+		}
+	}
+	return ""
 }
 
 func rpcErrorResp(id json.RawMessage, code int, message string) map[string]any {

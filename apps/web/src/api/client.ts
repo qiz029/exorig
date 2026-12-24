@@ -32,6 +32,7 @@ import type {
   TenantProfile,
   UpdateProjectInput,
   WorkerLogsResponse,
+  WorkerQueueResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
 } from '../types/exorig';
@@ -494,6 +495,25 @@ export class ExoRigApiClient {
         : raw.lastPrUrl
           ? String(raw.lastPrUrl)
           : undefined,
+      model: raw.model ? String(raw.model) : undefined,
+      effort: raw.effort ? String(raw.effort) : undefined,
+      auto_push_branch: raw.auto_push_branch
+        ? String(raw.auto_push_branch)
+        : raw.autoPushBranch
+          ? String(raw.autoPushBranch)
+          : undefined,
+      auto_push_committed_only: Boolean(
+        raw.auto_push_committed_only ?? raw.autoPushCommittedOnly ?? false,
+      ),
+      prompt_queue: Array.isArray(raw.prompt_queue ?? raw.promptQueue)
+        ? ((raw.prompt_queue ?? raw.promptQueue) as Array<Record<string, unknown>>).map((it) => ({
+            id: String(it.id ?? ''),
+            prompt: String(it.prompt ?? ''),
+            model: it.model ? String(it.model) : undefined,
+            effort: it.effort ? String(it.effort) : undefined,
+            queued_at: it.queued_at ? String(it.queued_at) : it.queuedAt ? String(it.queuedAt) : undefined,
+          }))
+        : undefined,
       current_task:
         state === 'booting'
           ? `Booting (${String(raw.boot_phase ?? raw.bootPhase ?? 'provisioning_machine').replace(/_/g, ' ')})...`
@@ -527,6 +547,17 @@ export class ExoRigApiClient {
         name: input.name,
         agentProfile: input.agent,
         agent: input.agent,
+        ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+        ...(input.effort?.trim() ? { effort: input.effort.trim() } : {}),
+        ...(input.auto_push_branch?.trim()
+          ? {
+              auto_push_branch: input.auto_push_branch.trim(),
+              autoPushBranch: input.auto_push_branch.trim(),
+            }
+          : {}),
+        ...(input.auto_push_committed_only
+          ? { auto_push_committed_only: true, autoPushCommittedOnly: true }
+          : {}),
         provider: input.provider,
         ...(input.credential_id ? { credential_id: input.credential_id } : {}),
         objective: 'Workspace agent ready',
@@ -613,7 +644,11 @@ export class ExoRigApiClient {
     };
   }
 
-  async snapshotAndSwitchAgent(workerId: string, targetAgent?: AgentType): Promise<WorkerRecord> {
+  async snapshotAndSwitchAgent(
+    workerId: string,
+    targetAgent?: AgentType,
+    options?: { model?: string; effort?: string },
+  ): Promise<WorkerRecord> {
     const raw = await this.request<Record<string, unknown>>(
       `/api/v1/workers/${encodeURIComponent(workerId)}/resume`,
       {
@@ -621,10 +656,58 @@ export class ExoRigApiClient {
         body: JSON.stringify({
           async: true,
           ...(targetAgent ? { agentProfile: targetAgent, agent: targetAgent } : {}),
+          ...(options?.model?.trim() ? { model: options.model.trim() } : {}),
+          ...(options?.effort?.trim() ? { effort: options.effort.trim() } : {}),
         }),
       },
     );
     return this.normalizeWorker((raw.worker as Record<string, unknown> | undefined) ?? raw);
+  }
+
+  async queueWorkerPrompts(
+    workerId: string,
+    prompts: Array<string | { prompt: string; model?: string; effort?: string }>,
+  ): Promise<WorkerQueueResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/queue`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompts }),
+      },
+    );
+    return this.normalizeQueueResponse(workerId, raw);
+  }
+
+  async getWorkerQueue(workerId: string): Promise<WorkerQueueResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/queue`,
+    );
+    return this.normalizeQueueResponse(workerId, raw);
+  }
+
+  async clearWorkerQueue(workerId: string): Promise<WorkerQueueResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/queue`,
+      { method: 'DELETE' },
+    );
+    return this.normalizeQueueResponse(workerId, raw);
+  }
+
+  private normalizeQueueResponse(workerId: string, raw: Record<string, unknown>): WorkerQueueResponse {
+    const items = Array.isArray(raw.queue) ? (raw.queue as Array<Record<string, unknown>>) : [];
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      active_turn: raw.active_turn !== undefined ? Boolean(raw.active_turn) : undefined,
+      queued: raw.queued !== undefined ? Number(raw.queued) : undefined,
+      cleared: raw.cleared !== undefined ? Number(raw.cleared) : undefined,
+      queue: items.map((it) => ({
+        id: String(it.id ?? ''),
+        prompt: String(it.prompt ?? ''),
+        model: it.model ? String(it.model) : undefined,
+        effort: it.effort ? String(it.effort) : undefined,
+        queued_at: it.queued_at ? String(it.queued_at) : it.queuedAt ? String(it.queuedAt) : undefined,
+      })),
+    };
   }
 
   async deleteWorker(workerId: string): Promise<void> {
@@ -676,23 +759,36 @@ export class ExoRigApiClient {
     });
   }
 
-  async getDisplayStreamTicket(workerId: string, ttlMinutes = 30): Promise<DisplayStreamTicket> {
+  async requestDesktopSession(workerId: string): Promise<DisplayStreamTicket> {
     const raw = await this.request<Record<string, unknown>>(
-      `/api/v1/workers/${encodeURIComponent(workerId)}/display-stream`,
+      `/api/v1/workers/${encodeURIComponent(workerId)}/desktop-session`,
       {
         method: 'POST',
-        body: JSON.stringify({ ttlMinutes }),
+        body: JSON.stringify({}),
       },
     );
-    const t = (raw.ticket as Record<string, unknown> | undefined) ?? raw;
+    const t = (raw.session as Record<string, unknown> | undefined) ?? (raw.ticket as Record<string, unknown> | undefined) ?? raw;
+    const streamUrl = String(t.url ?? t.dcv_url ?? t.stream_url ?? '');
     return {
       worker_id: workerId,
-      machine_id: String(t.machineId ?? t.machine_id ?? ''),
-      stream_url: String(t.url ?? t.dcv_url ?? t.stream_url ?? ''),
-      expires_at: String(t.expiresAt ?? t.expires_at ?? `${ttlMinutes}m`),
-      max_bitrate_kbps: Number(t.maxBitrateKbps ?? t.max_bitrate_kbps ?? 12000),
+      machine_id: String(t.machine_id ?? t.machineId ?? ''),
+      stream_url: streamUrl,
+      url: streamUrl,
+      username: t.username ? String(t.username) : undefined,
+      password: t.password ? String(t.password) : undefined,
+      protocol: t.protocol ? String(t.protocol) : undefined,
+      expires_at: String(t.expires_at ?? t.expiresAt ?? ''),
+      max_bitrate_kbps: Number(t.max_bitrate_kbps ?? t.maxBitrateKbps ?? 12000),
       session_mode: 'virtual-gui',
     };
+  }
+
+  async getDcvSession(workerId: string): Promise<DisplayStreamTicket> {
+    return this.requestDesktopSession(workerId);
+  }
+
+  async getDisplayStreamTicket(workerId: string): Promise<DisplayStreamTicket> {
+    return this.requestDesktopSession(workerId);
   }
 
   async sendPrompt(workerId: string, agent: AgentType, prompt: string): Promise<ActivityEvent | null> {

@@ -55,6 +55,9 @@ function isGpuSpec(spec: MachineSpec): boolean {
 }
 
 function gpuVcpusForSpec(spec: MachineSpec): number {
+  if (spec.compute === 'gpu-l4' && (spec.vcpu ?? 0) >= 8) {
+    return 8;
+  }
   return GPU_COMPUTE_VCPUS[spec.compute] ?? 0;
 }
 
@@ -175,7 +178,7 @@ export class HybridMachineRouter implements MachineProvider {
       return { target: 'aws-ec2', reason: 'explicit_aws_ec2' };
     }
 
-    // 2. Capability filter: Windows (especially virtual-gui) requires AWS EC2
+    // 2. Capability filter: Windows or virtual-gui remote desktop requires AWS EC2
     if (spec.os === 'windows') {
       if (!this.awsProvider) {
         throw new Error(
@@ -188,6 +191,17 @@ export class HybridMachineRouter implements MachineProvider {
           spec.display === 'virtual-gui'
             ? 'windows_virtual_gui_requires_aws_ec2'
             : 'windows_requires_aws_ec2',
+      };
+    }
+
+    if (
+      spec.display === 'virtual-gui' &&
+      this.awsProvider &&
+      (!isGpu || this.awsGpuQuotaVcpus >= neededGpuVcpus)
+    ) {
+      return {
+        target: 'aws-ec2',
+        reason: 'virtual_gui_requires_aws_ec2',
       };
     }
 

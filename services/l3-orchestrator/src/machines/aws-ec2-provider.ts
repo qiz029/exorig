@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   DescribeInstancesCommand,
   EC2Client,
@@ -32,9 +33,27 @@ export interface AwsEc2MachineProviderConfig {
   defaultSubnetId?: string;
   defaultSecurityGroupIds?: string[];
   defaultIamInstanceProfileArn?: string;
+  /** Default Windows Golden AMI ID (env EXORIG_WINDOWS_AMI_ID). */
+  defaultWindowsAmiId?: string;
+  /** Default Linux Worker AMI ID (env EXORIG_LINUX_AMI_ID). */
+  defaultLinuxAmiId?: string;
+  /** Root EBS volume size in GiB for stateful Windows / virtual-gui machines (default 150). */
+  windowsRootVolumeGb?: number;
   dcvGatewayBaseUrl?: string;
   sidecarPort?: number;
   artifactsBucket?: string;
+  /** Whether to wait for sidecar HTTP /healthz 200 on spawn & start. */
+  waitForSidecarHealth?: boolean;
+  /** Cold-boot /healthz readiness timeout in ms (default 300000 = 5m). */
+  spawnHealthzTimeoutMs?: number;
+  /** Warm StartInstances /healthz readiness timeout in ms (default 120000 = 2m). */
+  startHealthzTimeoutMs?: number;
+  /** Poll interval for /healthz readiness checks in ms (default 2000). */
+  healthzPollIntervalMs?: number;
+  /** Poll interval for DescribeInstances IP/running checks in ms (default 1000). */
+  describePollIntervalMs?: number;
+  /** Injectable fetch implementation for /healthz polling in unit tests. */
+  fetchFn?: typeof fetch;
   ssmPollIntervalMs?: number;
   ssmPollMaxAttempts?: number;
 }
@@ -46,17 +65,157 @@ const COMPUTE_TO_INSTANCE_TYPE: Record<ComputeClass, _InstanceType> = {
   'gpu-a10g': 'g5.xlarge',
 };
 
+export function selectAwsInstanceType(spec: MachineSpec): _InstanceType {
+  if (spec.compute === 'gpu-l4' && (spec.vcpu ?? 0) >= 8) {
+    return 'g6.2xlarge';
+  }
+  return COMPUTE_TO_INSTANCE_TYPE[spec.compute] ?? 'c7i.large';
+}
+
+/**
+ * Deterministic AWS EC2 hourly compute rate (us-east-2 On-Demand / Spot)
+ * used for real-time 60s cost metering and monthly budget hard-stops.
+ */
+export function awsEc2HourlyRateUsd(spec: MachineSpec): number {
+  const isWindows = spec.os === 'windows';
+  let onDemandRate: number;
+  switch (spec.compute) {
+    case 'cpu-small':
+      onDemandRate = isWindows ? 0.18 : 0.09;
+      break;
+    case 'cpu-large':
+      onDemandRate = isWindows ? 0.54 : 0.36;
+      break;
+    case 'gpu-l4':
+      if ((spec.vcpu ?? 0) >= 8) {
+        onDemandRate = isWindows ? 1.35 : 1.0;
+      } else {
+        onDemandRate = isWindows ? 1.0 : 0.81;
+      }
+      break;
+    case 'gpu-a10g':
+      onDemandRate = isWindows ? 1.35 : 1.01;
+      break;
+    default:
+      onDemandRate = isWindows ? 0.36 : 0.18;
+      break;
+  }
+  const effective =
+    spec.pricing === 'spot' ? onDemandRate * 0.4 : onDemandRate;
+  return Number(effective.toFixed(4));
+}
+
+/**
+ * Generates a Windows password-complexity-compliant random password without
+ * shell-unsafe characters (no quotes, backticks, or dollar signs).
+ */
+export function generateWindowsDesktopPassword(): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#%+-_=';
+  const all = upper + lower + digits + symbols;
+  const bytes = crypto.randomBytes(20);
+  const chars: string[] = [
+    upper[bytes[0] % upper.length],
+    lower[bytes[1] % lower.length],
+    digits[bytes[2] % digits.length],
+    symbols[bytes[3] % symbols.length],
+  ];
+  for (let i = 4; i < 20; i++) {
+    chars.push(all[bytes[i] % all.length]);
+  }
+  return chars.join('');
+}
+
+/**
+ * Builds EC2 `<powershell>` UserData configuring persistent sidecar auth,
+ * local Administrator password for remote desktop login, and startup services.
+ */
+export function buildWindowsUserDataBase64(params: {
+  sidecarAuthToken: string;
+  desktopPassword: string;
+  sidecarPort: number;
+  tenantId: string;
+  workerId?: string;
+}): string {
+  const lines = [
+    '<powershell>',
+    '$ErrorActionPreference = "Continue"',
+    'New-Item -ItemType Directory -Force -Path "C:\\ProgramData\\ExoRig" | Out-Null',
+    'New-Item -ItemType Directory -Force -Path "C:\\workspace" | Out-Null',
+    'New-Item -ItemType Directory -Force -Path "C:\\scratch" | Out-Null',
+    '$envLines = @(',
+    `  'EXORIG_SIDECAR_TOKEN=${params.sidecarAuthToken}'`,
+    `  'EXORIG_SIDECAR_PORT=${params.sidecarPort}'`,
+    `  'EXORIG_TENANT_ID=${params.tenantId}'`,
+    ...(params.workerId ? [`  'EXORIG_WORKER_ID=${params.workerId}'`] : []),
+    ')',
+    'Set-Content -Path "C:\\ProgramData\\ExoRig\\sidecar.env" -Value $envLines -Encoding UTF8',
+    `net user Administrator '${params.desktopPassword}'`,
+    'Start-Service -Name "dcvserver" -ErrorAction SilentlyContinue',
+    '$dcvExe = "C:\\Program Files\\NICE\\DCV\\Server\\bin\\dcv.exe"',
+    'if (Test-Path $dcvExe) {',
+    '  $sessions = & $dcvExe list-sessions 2>$null',
+    '  if (-not ($sessions -match "console")) {',
+    '    & $dcvExe create-session console --owner Administrator 2>$null',
+    '  }',
+    '}',
+    'Start-ScheduledTask -TaskName "ExoRigSidecar" -ErrorAction SilentlyContinue',
+    '</powershell>',
+  ];
+  return Buffer.from(lines.join('\r\n'), 'utf8').toString('base64');
+}
+
 export class AwsEc2MachineProvider implements MachineProvider {
   readonly driverName = 'aws-ec2';
   private readonly ec2: Pick<EC2Client, 'send'>;
   private readonly ssm: Pick<SSMClient, 'send'>;
   private readonly config: AwsEc2MachineProviderConfig;
+  private readonly windowsRootVolumeGb: number;
+  private readonly waitForSidecarHealth: boolean;
+  private readonly spawnHealthzTimeoutMs: number;
+  private readonly startHealthzTimeoutMs: number;
+  private readonly healthzPollIntervalMs: number;
+  private readonly describePollIntervalMs: number;
+  private readonly fetchFn: typeof fetch;
   private readonly handles = new Map<string, MachineHandle>();
 
   constructor(config: AwsEc2MachineProviderConfig) {
     this.config = config;
     this.ec2 = config.ec2Client ?? new EC2Client({ region: config.region });
     this.ssm = config.ssmClient ?? new SSMClient({ region: config.region });
+    this.windowsRootVolumeGb = Math.max(30, config.windowsRootVolumeGb ?? 150);
+    // In production (real EC2Client) or when fetchFn is provided, always wait for /healthz 200.
+    // When a mock ec2Client is passed without fetchFn or explicit flag (legacy tests), skip HTTP poll.
+    this.waitForSidecarHealth =
+      config.waitForSidecarHealth ??
+      (!config.ec2Client || Boolean(config.fetchFn));
+    this.spawnHealthzTimeoutMs = config.spawnHealthzTimeoutMs ?? 300_000;
+    this.startHealthzTimeoutMs = config.startHealthzTimeoutMs ?? 120_000;
+    this.healthzPollIntervalMs = config.healthzPollIntervalMs ?? 2_000;
+    this.describePollIntervalMs = config.describePollIntervalMs ?? 1_000;
+    this.fetchFn = config.fetchFn ?? fetch;
+  }
+
+  private resolveAmiId(spec: MachineSpec): string {
+    const explicit = (spec.imageId ?? '').trim();
+    if (explicit.startsWith('ami-')) {
+      return explicit;
+    }
+    const fallback =
+      spec.os === 'windows'
+        ? this.config.defaultWindowsAmiId?.trim()
+        : this.config.defaultLinuxAmiId?.trim();
+    if (fallback && fallback.length > 0) {
+      return fallback;
+    }
+    if (explicit.length > 0) {
+      return explicit;
+    }
+    throw new Error(
+      `No AWS EC2 AMI configured for os="${spec.os}" (set ${spec.os === 'windows' ? 'EXORIG_WINDOWS_AMI_ID' : 'EXORIG_LINUX_AMI_ID'})`,
+    );
   }
 
   async spawn(tenantId: string, spec: MachineSpec): Promise<MachineHandle> {
@@ -67,7 +226,32 @@ export class AwsEc2MachineProvider implements MachineProvider {
     // Enforce L0 realtime budget gate BEFORE launching compute
     await this.config.budgetGate.assertCanSpawn(tenantId, spec);
 
-    const instanceType = COMPUTE_TO_INSTANCE_TYPE[spec.compute];
+    const amiId = this.resolveAmiId(spec);
+    const instanceType = selectAwsInstanceType(spec);
+    const isWindowsStateful =
+      spec.os === 'windows' || spec.display === 'virtual-gui';
+    const effectivePricing = spec.pricing ?? 'on-demand';
+    const sidecarPort = this.config.sidecarPort ?? 9443;
+
+    const sidecarAuthToken = isWindowsStateful
+      ? crypto.randomBytes(32).toString('hex')
+      : undefined;
+    const desktopUser = spec.os === 'windows' ? 'Administrator' : undefined;
+    const desktopPassword =
+      spec.os === 'windows' ? generateWindowsDesktopPassword() : undefined;
+
+    const userDataBase64 =
+      spec.userDataBase64 ??
+      (spec.os === 'windows' && sidecarAuthToken && desktopPassword
+        ? buildWindowsUserDataBase64({
+            sidecarAuthToken,
+            desktopPassword,
+            sidecarPort,
+            tenantId,
+            workerId: spec.workerId,
+          })
+        : undefined);
+
     const tags = [
       { Key: 'Project', Value: 'exorig' },
       { Key: 'TenantId', Value: tenantId },
@@ -78,6 +262,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
       { Key: 'OsType', Value: spec.os },
       { Key: 'TtlIdleMinutes', Value: String(spec.ttlIdleMinutes) },
       { Key: 'TtlMaxMinutes', Value: String(spec.ttlMaxMinutes) },
+      ...(spec.workerId ? [{ Key: 'WorkerId', Value: spec.workerId }] : []),
     ];
 
     const subnetId = spec.subnetId ?? this.config.defaultSubnetId;
@@ -87,7 +272,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
       spec.iamInstanceProfileArn ?? this.config.defaultIamInstanceProfileArn;
 
     const input: RunInstancesCommandInput = {
-      ImageId: spec.imageId,
+      ImageId: amiId,
       InstanceType: instanceType,
       MinCount: 1,
       MaxCount: 1,
@@ -99,9 +284,23 @@ export class AwsEc2MachineProvider implements MachineProvider {
       SubnetId: subnetId,
       SecurityGroupIds: securityGroupIds,
       IamInstanceProfile: profileArn ? { Arn: profileArn } : undefined,
-      UserData: spec.userDataBase64,
+      UserData: userDataBase64,
+      ...(isWindowsStateful
+        ? {
+            BlockDeviceMappings: [
+              {
+                DeviceName: '/dev/sda1',
+                Ebs: {
+                  VolumeSize: this.windowsRootVolumeGb,
+                  VolumeType: 'gp3',
+                  DeleteOnTermination: true,
+                },
+              },
+            ],
+          }
+        : {}),
       InstanceMarketOptions:
-        spec.pricing === 'spot'
+        effectivePricing === 'spot'
           ? {
               MarketType: 'spot',
               SpotOptions: {
@@ -122,23 +321,44 @@ export class AwsEc2MachineProvider implements MachineProvider {
       throw new Error('EC2 RunInstances did not return an InstanceId');
     }
 
-    const sidecarPort = this.config.sidecarPort ?? 9443;
-    const privateIp = instance.PrivateIpAddress;
+    let privateIp = instance.PrivateIpAddress;
+    if (!privateIp) {
+      privateIp = await this.waitForPrivateIp(
+        instance.InstanceId,
+        this.spawnHealthzTimeoutMs,
+      );
+    }
+
+    const sidecarHttpUrl = privateIp
+      ? `http://${privateIp}:${sidecarPort}`
+      : undefined;
+    const sidecarWsUrl = privateIp
+      ? `ws://${privateIp}:${sidecarPort}/acp`
+      : undefined;
+
+    if (this.waitForSidecarHealth && sidecarHttpUrl) {
+      await this.waitForHealthz(sidecarHttpUrl, this.spawnHealthzTimeoutMs);
+    }
+
     const handle: MachineHandle = {
       machineId: instance.InstanceId,
       tenantId,
-      spec,
+      spec: { ...spec, imageId: amiId },
       status: 'running',
       actualProvider: 'aws-ec2',
       actual_provider: 'aws-ec2',
       routingReason: 'explicit_aws_ec2',
       routing_reason: 'explicit_aws_ec2',
       privateIp,
-      sidecarWsUrl: privateIp ? `ws://${privateIp}:${sidecarPort}/acp` : undefined,
+      sidecarHttpUrl,
+      sidecarWsUrl,
+      sidecarAuthToken,
+      desktopUser,
+      desktopPassword,
       createdAt: new Date().toISOString(),
     };
     this.handles.set(handle.machineId, handle);
-    return handle;
+    return { ...handle };
   }
 
   async exec(
@@ -271,36 +491,52 @@ export class AwsEc2MachineProvider implements MachineProvider {
 
   async start(machineId: string): Promise<MachineHandle> {
     await this.ec2.send(new StartInstancesCommand({ InstanceIds: [machineId] }));
-    const desc = await this.ec2.send(
-      new DescribeInstancesCommand({ InstanceIds: [machineId] }),
-    );
-    const inst = desc.Reservations?.[0]?.Instances?.[0];
     const existing = this.handles.get(machineId);
     const sidecarPort = this.config.sidecarPort ?? 9443;
-    const privateIp = inst?.PrivateIpAddress ?? existing?.privateIp;
+
+    const { privateIp, imageId } = await this.waitForRunningInstance(
+      machineId,
+      this.startHealthzTimeoutMs,
+      existing?.privateIp,
+    );
+
+    const sidecarHttpUrl = privateIp
+      ? `http://${privateIp}:${sidecarPort}`
+      : existing?.sidecarHttpUrl;
+    const sidecarWsUrl = privateIp
+      ? `ws://${privateIp}:${sidecarPort}/acp`
+      : existing?.sidecarWsUrl;
+
+    if (this.waitForSidecarHealth && sidecarHttpUrl) {
+      await this.waitForHealthz(sidecarHttpUrl, this.startHealthzTimeoutMs);
+    }
 
     const updated: MachineHandle = {
       machineId,
       tenantId: existing?.tenantId ?? 'unknown',
       spec: existing?.spec ?? {
-        os: 'linux',
-        compute: 'cpu-small',
-        display: 'headless',
+        os: 'windows',
+        compute: 'gpu-l4',
+        display: 'virtual-gui',
         scratchNvme: false,
         pricing: 'on-demand',
-        imageId: inst?.ImageId ?? '',
+        imageId: imageId ?? '',
         ttlIdleMinutes: 20,
         ttlMaxMinutes: 240,
       },
       status: 'running',
+      actualProvider: 'aws-ec2',
+      actual_provider: 'aws-ec2',
       privateIp,
-      sidecarWsUrl: privateIp
-        ? `ws://${privateIp}:${sidecarPort}/acp`
-        : existing?.sidecarWsUrl,
+      sidecarHttpUrl,
+      sidecarWsUrl,
+      sidecarAuthToken: existing?.sidecarAuthToken,
+      desktopUser: existing?.desktopUser,
+      desktopPassword: existing?.desktopPassword,
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     this.handles.set(machineId, updated);
-    return updated;
+    return { ...updated };
   }
 
   async destroy(machineId: string): Promise<void> {
@@ -311,5 +547,100 @@ export class AwsEc2MachineProvider implements MachineProvider {
     if (handle) {
       handle.status = 'terminated';
     }
+  }
+
+  private async waitForPrivateIp(
+    instanceId: string,
+    timeoutMs: number,
+  ): Promise<string | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() <= deadline) {
+      const desc = await this.ec2.send(
+        new DescribeInstancesCommand({ InstanceIds: [instanceId] }),
+      );
+      const inst = desc.Reservations?.[0]?.Instances?.[0];
+      if (inst?.PrivateIpAddress) {
+        return inst.PrivateIpAddress;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (this.describePollIntervalMs > 0) {
+        await new Promise((r) =>
+          setTimeout(r, Math.min(this.describePollIntervalMs, remaining)),
+        );
+      } else {
+        break;
+      }
+    }
+    return undefined;
+  }
+
+  private async waitForRunningInstance(
+    instanceId: string,
+    timeoutMs: number,
+    fallbackIp?: string,
+  ): Promise<{ privateIp?: string; imageId?: string }> {
+    const deadline = Date.now() + timeoutMs;
+    let lastIp = fallbackIp;
+    let lastImageId: string | undefined;
+
+    while (Date.now() <= deadline) {
+      const desc = await this.ec2.send(
+        new DescribeInstancesCommand({ InstanceIds: [instanceId] }),
+      );
+      const inst = desc.Reservations?.[0]?.Instances?.[0];
+      if (inst?.ImageId) lastImageId = inst.ImageId;
+      if (inst?.PrivateIpAddress) lastIp = inst.PrivateIpAddress;
+
+      const stateName = inst?.State?.Name;
+      if ((!stateName || stateName === 'running') && lastIp) {
+        return { privateIp: lastIp, imageId: lastImageId };
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      if (this.describePollIntervalMs > 0) {
+        await new Promise((r) =>
+          setTimeout(r, Math.min(this.describePollIntervalMs, remaining)),
+        );
+      } else {
+        break;
+      }
+    }
+    return { privateIp: lastIp, imageId: lastImageId };
+  }
+
+  private async waitForHealthz(
+    sidecarHttpUrl: string,
+    timeoutMs: number,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    const healthUrl = `${sidecarHttpUrl.replace(/\/+$/, '')}/healthz`;
+    let delayMs = Math.max(10, this.healthzPollIntervalMs);
+    let lastError = 'no response';
+
+    while (Date.now() <= deadline) {
+      try {
+        const res = await this.fetchFn(healthUrl, {
+          method: 'GET',
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (res.status === 200) {
+          return;
+        }
+        lastError = `HTTP ${res.status}`;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((r) => setTimeout(r, Math.min(delayMs, remaining)));
+      delayMs = Math.min(Math.round(delayMs * 1.3), 5_000);
+    }
+
+    throw new Error(
+      `Timed out waiting for AWS EC2 sidecar readiness at ${healthUrl} after ${timeoutMs}ms (last: ${lastError})`,
+    );
   }
 }

@@ -660,7 +660,7 @@ export const ConsoleShell: React.FC = () => {
   const handleOpenDesktop = async (worker: WorkerRecord) => {
     if (apiClient) {
       try {
-        const ticket = await apiClient.getDisplayStreamTicket(worker.worker_id, 30);
+        const ticket = await apiClient.requestDesktopSession(worker.worker_id);
         setDcvState({ worker, ticket });
         return;
       } catch (err: unknown) {
@@ -669,18 +669,28 @@ export const ConsoleShell: React.FC = () => {
       }
     }
 
+    const demoExpires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const demoUrl = `https://api.exorig.dev/dcv/demo-${worker.worker_id}/`;
     const demoTicket: DisplayStreamTicket = {
       worker_id: worker.worker_id,
       machine_id: worker.machine_id ?? worker.worker_id,
-      stream_url: `https://dcv.exorig.dev/session/${worker.worker_id}?ttl=30m`,
-      expires_at: '30m TTL',
+      stream_url: demoUrl,
+      url: demoUrl,
+      username: 'Administrator',
+      password: 'ExoRig-Demo-Session!',
+      protocol: 'remote-desktop',
+      expires_at: demoExpires,
       max_bitrate_kbps: 12000,
       session_mode: worker.spec.display,
     };
     setDcvState({ worker, ticket: demoTicket });
   };
 
-  const handleSnapshotAndSwitch = (workerId: string, nextAgent: AgentType) => {
+  const handleSnapshotAndSwitch = (
+    workerId: string,
+    nextAgent: AgentType,
+    options?: { model?: string; effort?: string },
+  ) => {
     const existing = workers.find((w) => w.worker_id === workerId);
     if (!existing) return;
 
@@ -698,7 +708,7 @@ export const ConsoleShell: React.FC = () => {
 
     if (apiClient) {
       void apiClient
-        .snapshotAndSwitchAgent(workerId, nextAgent)
+        .snapshotAndSwitchAgent(workerId, nextAgent, options)
         .then((updated) => {
           setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
           notify(`Switched ${existing.name} to ${nextAgent}.`);
@@ -716,6 +726,8 @@ export const ConsoleShell: React.FC = () => {
             ? {
                 ...w,
                 agent: nextAgent,
+                ...(options?.model !== undefined ? { model: options.model || undefined } : {}),
+                ...(options?.effort !== undefined ? { effort: options.effort || undefined } : {}),
                 state: 'running',
                 gpu_paused: false,
                 desktop_available: w.spec.display === 'virtual-gui',
@@ -727,6 +739,52 @@ export const ConsoleShell: React.FC = () => {
       );
       notify(`Snapshotted ${existing.name} and switched to ${nextAgent}.`);
     }, 600);
+  };
+
+  const handleQueueWorkerPrompt = async (workerId: string, prompt: string) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    if (apiClient) {
+      const res = await apiClient.queueWorkerPrompts(workerId, [trimmed]);
+      setWorkers((prev) =>
+        prev.map((w) => (w.worker_id === workerId ? { ...w, prompt_queue: res.queue } : w)),
+      );
+      notify(`Queued prompt on ${workerId} (${res.queue.length} pending).`);
+      return;
+    }
+    setWorkers((prev) =>
+      prev.map((w) =>
+        w.worker_id === workerId
+          ? {
+              ...w,
+              prompt_queue: [
+                ...(w.prompt_queue ?? []),
+                {
+                  id: `q-${Date.now()}`,
+                  prompt: trimmed,
+                  queued_at: new Date().toISOString(),
+                },
+              ],
+            }
+          : w,
+      ),
+    );
+    notify(`Queued prompt on ${workerId}.`);
+  };
+
+  const handleClearWorkerQueue = async (workerId: string) => {
+    if (apiClient) {
+      const res = await apiClient.clearWorkerQueue(workerId);
+      setWorkers((prev) =>
+        prev.map((w) => (w.worker_id === workerId ? { ...w, prompt_queue: res.queue } : w)),
+      );
+      notify(`Cleared prompt queue on ${workerId}.`);
+      return;
+    }
+    setWorkers((prev) =>
+      prev.map((w) => (w.worker_id === workerId ? { ...w, prompt_queue: [] } : w)),
+    );
+    notify(`Cleared prompt queue on ${workerId}.`);
   };
 
   const handlePushWorker = async (workerId: string): Promise<PushWorkerResult> => {
@@ -1516,6 +1574,8 @@ export const ConsoleShell: React.FC = () => {
                     onPushWorker={handlePushWorker}
                     onFetchWorkerLogs={handleFetchWorkerLogs}
                     onSendPrompt={handleQuickWorkerPrompt}
+                    onQueuePrompt={handleQueueWorkerPrompt}
+                    onClearQueue={handleClearWorkerQueue}
                     onListArtifacts={handleListWorkerArtifacts}
                     onPullArtifact={handlePullWorkerArtifact}
                     onStopWorker={handleStopWorker}

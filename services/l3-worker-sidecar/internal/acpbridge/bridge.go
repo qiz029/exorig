@@ -98,7 +98,10 @@ func New(cfg Config) (*Bridge, error) {
 	if b.store != nil {
 		if all, err := b.store.LoadAll(); err == nil {
 			for id, rec := range all {
-				b.sessions[id] = newManagedSession(id, firstNonEmpty(rec.Profile, cfg.Profile, "claude-code"), firstNonEmpty(rec.Cwd, cfg.WorkDir), rec.NativeSessionID, cfg.MaxBufferedEvents)
+				sess := newManagedSession(id, firstNonEmpty(rec.Profile, cfg.Profile, "claude-code"), firstNonEmpty(rec.Cwd, cfg.WorkDir), rec.NativeSessionID, cfg.MaxBufferedEvents)
+				sess.model = strings.TrimSpace(rec.Model)
+				sess.effort = strings.TrimSpace(rec.Effort)
+				b.sessions[id] = sess
 			}
 		}
 	}

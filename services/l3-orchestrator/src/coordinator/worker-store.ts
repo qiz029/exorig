@@ -24,6 +24,12 @@ export interface PersistedWorkerState {
    * for Hub restart recovery. NEVER expose in public HTTP responses.
    */
   sidecarAuthToken?: string;
+  /** Internal-only VPC private IP for EC2 desktop proxying. NEVER expose publicly. */
+  privateIp?: string;
+  /** Internal-only remote desktop username. NEVER expose on WorkerRecord. */
+  desktopUser?: string;
+  /** Internal-only remote desktop password persisted in KMS-encrypted DynamoDB. NEVER expose on WorkerRecord. */
+  desktopPassword?: string;
   lastMeteredAt?: string;
   totalBilledSeconds?: number;
   estimatedCostUsd?: number;
@@ -58,6 +64,20 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
   const lastPushedBranch =
     record.lastPushedBranch ?? record.last_pushed_branch;
   const lastPrUrl = record.lastPrUrl ?? record.last_pr_url;
+  const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
+  const autoPushCommittedOnly =
+    record.autoPushCommittedOnly ?? record.auto_push_committed_only;
+  const rawQueue = record.promptQueue ?? record.prompt_queue;
+  const normalizedQueue = Array.isArray(rawQueue)
+    ? rawQueue.map((item) => ({
+        id: item.id,
+        prompt: item.prompt,
+        ...(item.model ? { model: item.model } : {}),
+        ...(item.effort ? { effort: item.effort } : {}),
+        queuedAt: item.queuedAt ?? item.queued_at ?? '',
+        queued_at: item.queuedAt ?? item.queued_at ?? '',
+      }))
+    : [];
 
   const clean: WorkerRecord = {
     workerId: record.workerId,
@@ -70,6 +90,22 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? { credential_label: record.credential_label }
       : {}),
     agentProfile: record.agentProfile,
+    ...(record.model ? { model: record.model } : {}),
+    ...(record.effort ? { effort: record.effort } : {}),
+    ...(autoPushBranch
+      ? {
+          autoPushBranch,
+          auto_push_branch: autoPushBranch,
+        }
+      : {}),
+    ...(autoPushCommittedOnly !== undefined
+      ? {
+          autoPushCommittedOnly,
+          auto_push_committed_only: autoPushCommittedOnly,
+        }
+      : {}),
+    promptQueue: normalizedQueue,
+    prompt_queue: normalizedQueue,
     machineSpec: structuredClone(record.machineSpec),
     ...(record.machineId ? { machineId: record.machineId } : {}),
     ...(record.actualProvider
@@ -247,6 +283,15 @@ export class DynamoDbWorkerStore implements WorkerStore {
     if (state.sidecarAuthToken) {
       item.sidecar_auth_token = state.sidecarAuthToken;
     }
+    if (state.privateIp) {
+      item.private_ip = state.privateIp;
+    }
+    if (state.desktopUser) {
+      item.desktop_user = state.desktopUser;
+    }
+    if (state.desktopPassword) {
+      item.desktop_password = state.desktopPassword;
+    }
     if (state.lastMeteredAt) {
       item.last_metered_at = state.lastMeteredAt;
     }
@@ -402,6 +447,14 @@ export class DynamoDbWorkerStore implements WorkerStore {
       sidecarAuthToken:
         typeof raw.sidecar_auth_token === 'string'
           ? raw.sidecar_auth_token
+          : undefined,
+      privateIp:
+        typeof raw.private_ip === 'string' ? raw.private_ip : undefined,
+      desktopUser:
+        typeof raw.desktop_user === 'string' ? raw.desktop_user : undefined,
+      desktopPassword:
+        typeof raw.desktop_password === 'string'
+          ? raw.desktop_password
           : undefined,
       lastMeteredAt:
         typeof raw.last_metered_at === 'string'

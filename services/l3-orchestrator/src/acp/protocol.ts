@@ -88,6 +88,8 @@ export interface AcpSessionNewParams {
   cwd: string;
   mcpServers: McpServerConfig[];
   profile?: AgentProfileId;
+  model?: string;
+  effort?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -100,6 +102,8 @@ export interface AcpSessionLoadParams {
   cwd: string;
   mcpServers: McpServerConfig[];
   profile?: AgentProfileId;
+  model?: string;
+  effort?: string;
 }
 
 export interface AcpSessionLoadResult {
@@ -115,10 +119,19 @@ export interface AcpSessionPromptParams {
   sessionId: string;
   prompt: AcpContentBlock[];
   profile?: AgentProfileId;
+  model?: string;
+  effort?: string;
 }
 
 export interface AcpSessionPromptResult {
-  stopReason: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled';
+  stopReason:
+    | 'end_turn'
+    | 'max_tokens'
+    | 'max_turn_requests'
+    | 'refusal'
+    | 'cancelled'
+    | 'error';
+  exitCode?: number;
 }
 
 export type AcpSessionUpdateKind =

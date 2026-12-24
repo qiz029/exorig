@@ -1407,3 +1407,390 @@ func TestCLIWave17ProjectDefaultImageAsyncResumeDeleteAndArtifacts(t *testing.T)
 		t.Fatalf("worker delete failed: err=%v out=%q", err, out)
 	}
 }
+
+func TestCLIWave20DesktopOpenAndDCVOpen(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	var desktopCalls int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok-w20" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-win-l4/desktop-session" {
+			desktopCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"url":        "https://api.exorig.dev/dcv/tkt-live-123/",
+				"username":   "Administrator",
+				"password":   "S3cur3-Desk!",
+				"expires_at": "2026-12-24T23:30:00Z",
+				"protocol":   "nice-dcv",
+				"machine_id": "i-0123456789abcdef0",
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w20",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-w20",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var openedURLs []string
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		deps := Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessionPath,
+			HTTPClient:  srv.Client(),
+			OpenBrowser: func(u string) error {
+				openedURLs = append(openedURLs, u)
+				return nil
+			},
+			Getenv: func(string) string { return "" },
+		}
+		err := Execute(context.Background(), args, deps)
+		return out.String(), err
+	}
+
+	// 1. exorig desktop open <worker-id> -> opens browser & prints URL + username + password + expiry
+	out, err := run("desktop", "open", "wrk-win-l4")
+	if err != nil {
+		t.Fatalf("desktop open failed: %v", err)
+	}
+	for _, want := range []string{
+		"https://api.exorig.dev/dcv/tkt-live-123/",
+		"Administrator",
+		"S3cur3-Desk!",
+		"2026-12-24T23:30:00Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in desktop open output, got:\n%s", want, out)
+		}
+	}
+	if len(openedURLs) != 1 || openedURLs[0] != "https://api.exorig.dev/dcv/tkt-live-123/" {
+		t.Fatalf("expected browser to open live desktop URL once, got %v", openedURLs)
+	}
+
+	// 2. exorig dcv open <worker-id> --no-browser -> does NOT open browser
+	out, err = run("dcv", "open", "wrk-win-l4", "--no-browser")
+	if err != nil || !strings.Contains(out, "https://api.exorig.dev/dcv/tkt-live-123/") {
+		t.Fatalf("dcv open --no-browser failed: err=%v out=%q", err, out)
+	}
+	if len(openedURLs) != 1 {
+		t.Fatalf("expected --no-browser not to launch browser, got %v", openedURLs)
+	}
+
+	// 3. exorig desktop open <worker-id> --json -> structured JSON, no browser launch
+	out, err = run("desktop", "open", "wrk-win-l4", "--json")
+	if err != nil {
+		t.Fatalf("desktop open --json failed: %v", err)
+	}
+	var decoded api.DesktopSession
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("failed to parse JSON output %q: %v", out, err)
+	}
+	if decoded.URL != "https://api.exorig.dev/dcv/tkt-live-123/" || decoded.Username != "Administrator" || decoded.Password != "S3cur3-Desk!" || decoded.MachineID != "i-0123456789abcdef0" {
+		t.Fatalf("unexpected JSON desktop session: %+v", decoded)
+	}
+	if len(openedURLs) != 1 || desktopCalls != 3 {
+		t.Fatalf("expected 3 desktop-session POST calls and 1 browser launch, got calls=%d opens=%d", desktopCalls, len(openedURLs))
+	}
+}
+
+func TestCLIDesktopGPUPricingDefaultAndStatusApiV1FractionalSeconds(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	var capturedPricings []string
+	var statusHits int
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if p, ok := body["pricing"].(string); ok {
+				capturedPricings = append(capturedPricings, p)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":             "wrk-desk-pricing",
+					"agentProfile":         "claude-code",
+					"state":                "running",
+					"total_billed_seconds": 1784.999,
+					"totalBilledSeconds":   1784.999,
+					"machineSpec": map[string]any{
+						"os":      body["os"],
+						"compute": body["compute"],
+						"display": body["display"],
+						"pricing": body["pricing"],
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			statusHits++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id": "tenant-w20",
+				"budget": map[string]any{
+					"tenant_id":               "tenant-w20",
+					"billing_period":          "2026-12",
+					"budget_usd_monthly":      500.0,
+					"spent_usd":               14.50,
+					"running_machines":        1,
+					"max_concurrent_machines": 4,
+				},
+				"workers": []map[string]any{
+					{
+						"workerId":             "wrk-desk-pricing",
+						"agentProfile":         "claude-code",
+						"state":                "running",
+						"total_billed_seconds": 1784.999,
+						"totalBilledSeconds":   1784.999,
+						"estimatedCostUsd":     0.495,
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w20",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-w20",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		deps := Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessionPath,
+			HTTPClient:  srv.Client(),
+			Getenv:      func(string) string { return "" },
+		}
+		err := Execute(context.Background(), args, deps)
+		return out.String(), err
+	}
+
+	// 1. desktop-gpu preset defaults pricing -> on-demand
+	if _, err := run("worker", "spawn", "--preset", "desktop-gpu", "--no-wait"); err != nil {
+		t.Fatalf("desktop-gpu spawn failed: %v", err)
+	}
+	// 2. code-cpu preset defaults pricing -> spot
+	if _, err := run("worker", "spawn", "--preset", "code-cpu", "--no-wait"); err != nil {
+		t.Fatalf("code-cpu spawn failed: %v", err)
+	}
+	// 3. explicit --pricing spot on desktop-gpu is still honored
+	if _, err := run("worker", "spawn", "--preset", "desktop-gpu", "--pricing", "spot", "--no-wait"); err != nil {
+		t.Fatalf("desktop-gpu explicit spot spawn failed: %v", err)
+	}
+	if len(capturedPricings) != 3 || capturedPricings[0] != "on-demand" || capturedPricings[1] != "spot" || capturedPricings[2] != "spot" {
+		t.Fatalf("unexpected pricing resolution sequence: %v", capturedPricings)
+	}
+
+	// 4. exorig status hits /api/v1/status and renders fractional total_billed_seconds cleanly
+	out, err := run("status")
+	if err != nil {
+		t.Fatalf("exorig status failed: %v", err)
+	}
+	if statusHits != 1 || !strings.Contains(out, "wrk-desk-pricing") || !strings.Contains(out, "$14.50 / $500.00") {
+		t.Fatalf("unexpected status output (hits=%d):\n%s", statusHits, out)
+	}
+}
+
+func TestCLIWave21ModelEffortPromptErrorQueueAndCommittedPush(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	var spawnBody map[string]any
+	var resumeBody map[string]any
+	var promptBody map[string]any
+	var pushBody map[string]any
+	var queuedItems []api.QueuedPrompt
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":              "wrk-w21",
+					"agentProfile":          "claude-code",
+					"state":                 "running",
+					"model":                 spawnBody["model"],
+					"effort":                spawnBody["effort"],
+					"autoPushBranch":        spawnBody["auto_push_branch"],
+					"autoPushCommittedOnly": spawnBody["auto_push_committed_only"],
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"workers": []map[string]any{
+					{
+						"workerId":     "wrk-w21",
+						"agentProfile": "claude-code",
+						"state":        "running",
+						"model":        "claude-opus-4-7",
+						"effort":       "high",
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w21/resume":
+			_ = json.NewDecoder(r.Body).Decode(&resumeBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":     "wrk-w21",
+					"agentProfile": "claude-code",
+					"state":        "running",
+					"model":        resumeBody["model"],
+					"effort":       resumeBody["effort"],
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w21/prompt":
+			_ = json.NewDecoder(r.Body).Decode(&promptBody)
+			if promptBody["prompt"] == "trigger-error" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"stop_reason": "error",
+					"exit_code":   1,
+					"output":      "Not logged in · Please run /login",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"stop_reason": "end_turn",
+				"exit_code":   0,
+				"output":      "Completed cleanly",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w21/queue":
+			var req api.QueueAddRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			for i, it := range req.Prompts {
+				queuedItems = append(queuedItems, api.QueuedPrompt{
+					ID:       "q-" + strings.Repeat("x", i+1),
+					Prompt:   it.Prompt,
+					Model:    it.Model,
+					Effort:   it.Effort,
+					QueuedAt: "2026-12-24T17:15:00Z",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(api.QueueAddResponse{
+				WorkerID: "wrk-w21",
+				Queued:   len(req.Prompts),
+				Queue:    queuedItems,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-w21/queue":
+			_ = json.NewEncoder(w).Encode(api.QueueStatusResponse{
+				WorkerID:   "wrk-w21",
+				ActiveTurn: false,
+				Queue:      queuedItems,
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/workers/wrk-w21/queue":
+			cleared := len(queuedItems)
+			queuedItems = nil
+			_ = json.NewEncoder(w).Encode(api.QueueClearResponse{
+				WorkerID: "wrk-w21",
+				Cleared:  cleared,
+				Queue:    []api.QueuedPrompt{},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w21/push":
+			_ = json.NewDecoder(r.Body).Decode(&pushBody)
+			_ = json.NewEncoder(w).Encode(api.PushWorkerResult{
+				Status:       "pushed",
+				Branch:       "exorig/w21",
+				CommitSHA:    "deadbee",
+				FilesChanged: 2,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w21",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-w21",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		deps := Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessionPath,
+			HTTPClient:  srv.Client(),
+			Getenv:      func(string) string { return "" },
+		}
+		err := Execute(context.Background(), args, deps)
+		return out.String(), err
+	}
+
+	// 1. worker spawn with --model, --effort, --auto-push-branch, --auto-push-committed-only
+	if _, err := run("worker", "spawn", "--agent", "claude-code", "--model", "claude-opus-4-7", "--effort", "high", "--auto-push-branch", "exorig/auto", "--auto-push-committed-only", "--no-wait"); err != nil {
+		t.Fatalf("spawn failed: %v", err)
+	}
+	if spawnBody["model"] != "claude-opus-4-7" || spawnBody["effort"] != "high" || spawnBody["auto_push_branch"] != "exorig/auto" || spawnBody["auto_push_committed_only"] != true {
+		t.Fatalf("unexpected spawn body: %+v", spawnBody)
+	}
+
+	// 2. worker list renders model + effort
+	out, err := run("worker", "list")
+	if err != nil || !strings.Contains(out, "claude-opus-4-7 (high)") {
+		t.Fatalf("worker list missing model/effort: err=%v out=%q", err, out)
+	}
+
+	// 3. worker resume with --model, --effort, --auto-push-branch
+	if _, err := run("worker", "resume", "wrk-w21", "--agent", "claude-code", "--model", "claude-sonnet-4-6", "--effort", "max", "--auto-push-branch", "exorig/res", "--no-wait"); err != nil {
+		t.Fatalf("resume failed: %v", err)
+	}
+	if resumeBody["model"] != "claude-sonnet-4-6" || resumeBody["effort"] != "max" || resumeBody["auto_push_branch"] != "exorig/res" {
+		t.Fatalf("unexpected resume body: %+v", resumeBody)
+	}
+
+	// 4. worker prompt with --model/--effort: error stop_reason MUST print output AND return non-zero error
+	out, err = run("worker", "prompt", "wrk-w21", "--prompt", "trigger-error", "--model", "claude-opus-4-7", "--effort", "high")
+	if err == nil {
+		t.Fatalf("expected non-zero error on stop_reason=error, got nil (out=%q)", out)
+	}
+	if !strings.Contains(out, "Not logged in") || promptBody["model"] != "claude-opus-4-7" || promptBody["effort"] != "high" {
+		t.Fatalf("expected error output printed and model/effort sent, out=%q body=%+v", out, promptBody)
+	}
+
+	// 5. worker queue add / list / clear
+	out, err = run("worker", "queue", "add", "wrk-w21", "--prompt", "Step 1", "--prompt", "Step 2", "--model", "gpt-5.4", "--effort", "xhigh")
+	if err != nil || !strings.Contains(out, "Queued 2 prompt(s)") {
+		t.Fatalf("queue add failed: err=%v out=%q", err, out)
+	}
+	out, err = run("worker", "queue", "list", "wrk-w21")
+	if err != nil || !strings.Contains(out, "Step 1") || !strings.Contains(out, "Step 2") || !strings.Contains(out, "gpt-5.4") {
+		t.Fatalf("queue list failed: err=%v out=%q", err, out)
+	}
+	out, err = run("worker", "queue", "clear", "wrk-w21")
+	if err != nil || !strings.Contains(out, "Cleared 2 queued prompt(s)") {
+		t.Fatalf("queue clear failed: err=%v out=%q", err, out)
+	}
+
+	// 6. worker push --committed-only
+	if _, err := run("worker", "push", "wrk-w21", "--branch", "exorig/w21", "--committed-only"); err != nil {
+		t.Fatalf("worker push --committed-only failed: %v", err)
+	}
+	if pushBody["committed_only"] != true {
+		t.Fatalf("expected committed_only=true in push body, got %+v", pushBody)
+	}
+}

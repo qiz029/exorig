@@ -343,8 +343,12 @@ func (s *Server) listTools() []toolDefinition {
 					"image_id":      map[string]any{"type": "string", "description": "Optional custom environment container/AMI image reference"},
 					"vcpu":          map[string]any{"type": "integer", "description": "Optional CPU core count (e.g. 4, 8, or 16)"},
 					"memory_gb":     map[string]any{"type": "integer", "description": "Optional RAM allocation in GiB (1..64)"},
-					"objective":     map[string]any{"type": "string", "description": "Optional initial task prompt for the worker"},
-					"wait":          map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
+					"objective":                map[string]any{"type": "string", "description": "Optional initial task prompt for the worker"},
+					"model":                    map[string]any{"type": "string", "description": "Optional model override for the agent"},
+					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
+					"auto_push_branch":         map[string]any{"type": "string", "description": "Optional Git branch to auto-push after each completed turn"},
+					"auto_push_committed_only": map[string]any{"type": "boolean", "description": "When auto-pushing, push only committed changes"},
+					"wait":                     map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
 			},
 		},
@@ -357,6 +361,26 @@ func (s *Server) listTools() []toolDefinition {
 				"properties": map[string]any{
 					"worker_id": map[string]any{"type": "string"},
 					"prompt":    map[string]any{"type": "string"},
+					"model":     map[string]any{"type": "string", "description": "Optional per-prompt model override"},
+					"effort":    map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
+				},
+			},
+		},
+		{
+			Name:        "exorig_queue_prompts",
+			Description: "Enqueue one or more prompts into a worker's server-side prompt queue for sequential autonomous execution.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id", "prompts"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"prompts": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Ordered list of prompt instructions to enqueue",
+					},
+					"model":  map[string]any{"type": "string", "description": "Optional model override applied to queued prompts"},
+					"effort": map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
 				},
 			},
 		},
@@ -372,6 +396,7 @@ func (s *Server) listTools() []toolDefinition {
 					"branch":         map[string]any{"type": "string"},
 					"commit_message": map[string]any{"type": "string"},
 					"create_pr":      map[string]any{"type": "boolean"},
+					"committed_only": map[string]any{"type": "boolean", "description": "Push only already-committed changes without staging/committing dirty files"},
 					"pr_title":       map[string]any{"type": "string"},
 					"pr_body":        map[string]any{"type": "string"},
 					"base_branch":    map[string]any{"type": "string"},
@@ -409,9 +434,13 @@ func (s *Server) listTools() []toolDefinition {
 				"type":     "object",
 				"required": []string{"worker_id"},
 				"properties": map[string]any{
-					"worker_id": map[string]any{"type": "string"},
-					"agent":     map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
-					"wait":      map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
+					"worker_id":                map[string]any{"type": "string"},
+					"agent":                    map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
+					"model":                    map[string]any{"type": "string"},
+					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
+					"auto_push_branch":         map[string]any{"type": "string"},
+					"auto_push_committed_only": map[string]any{"type": "boolean"},
+					"wait":                     map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
 			},
 		},
@@ -735,24 +764,32 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if display == "" {
 			display = "headless"
 		}
+		pricing := "spot"
+		if strArg(args, "preset", "") == "desktop-gpu" || osName == "windows" || display == "virtual-gui" {
+			pricing = "on-demand"
+		}
 		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
-			ProjectID:      strArg(args, "project_id", ""),
-			Name:           strArg(args, "name", ""),
-			Agent:          strArg(args, "agent", "claude-code"),
-			CredentialID:   strArg(args, "credential_id", "auto"),
-			Provider:       strArg(args, "provider", "auto"),
-			Objective:      strArg(args, "objective", ""),
-			Async:          true,
-			OS:             osName,
-			Compute:        compute,
-			Display:        display,
-			Pricing:        "spot",
-			ImageID:        strArg(args, "image_id", ""),
-			VCPU:           intArg(args, "vcpu", 0),
-			MemoryGB:       intArg(args, "memory_gb", 0),
-			ScratchNVMe:    scratchNVMe,
-			TTLIdleMinutes: 20,
-			TTLMaxMinutes:  240,
+			ProjectID:             strArg(args, "project_id", ""),
+			Name:                  strArg(args, "name", ""),
+			Agent:                 strArg(args, "agent", "claude-code"),
+			CredentialID:          strArg(args, "credential_id", "auto"),
+			Provider:              strArg(args, "provider", "auto"),
+			Objective:             strArg(args, "objective", ""),
+			Model:                 strArg(args, "model", ""),
+			Effort:                strArg(args, "effort", ""),
+			AutoPushBranch:        strArg(args, "auto_push_branch", ""),
+			AutoPushCommittedOnly: boolArg(args, "auto_push_committed_only", false),
+			Async:                 true,
+			OS:                    osName,
+			Compute:               compute,
+			Display:               display,
+			Pricing:               pricing,
+			ImageID:               strArg(args, "image_id", ""),
+			VCPU:                  intArg(args, "vcpu", 0),
+			MemoryGB:              intArg(args, "memory_gb", 0),
+			ScratchNVMe:           scratchNVMe,
+			TTLIdleMinutes:        20,
+			TTLMaxMinutes:         240,
 		})
 		if err != nil {
 			return nil, err
@@ -800,7 +837,34 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if workerID == "" || prompt == "" {
 			return nil, errors.New("worker_id and prompt are required")
 		}
-		return client.PromptWorker(ctx, workerID, prompt)
+		return client.PromptWorkerWithOptions(ctx, workerID, api.PromptWorkerRequest{
+			Prompt: prompt,
+			Model:  strArg(args, "model", ""),
+			Effort: strArg(args, "effort", ""),
+		})
+
+	case "exorig_queue_prompts":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		model := strArg(args, "model", "")
+		effort := strArg(args, "effort", "")
+		rawPrompts, _ := args["prompts"].([]any)
+		items := make([]api.QueuePromptInput, 0, len(rawPrompts))
+		for _, rp := range rawPrompts {
+			if s, ok := rp.(string); ok && strings.TrimSpace(s) != "" {
+				items = append(items, api.QueuePromptInput{
+					Prompt: strings.TrimSpace(s),
+					Model:  model,
+					Effort: effort,
+				})
+			}
+		}
+		if len(items) == 0 {
+			return nil, errors.New("prompts must be a non-empty array of strings")
+		}
+		return client.QueueWorkerPrompts(ctx, workerID, api.QueueAddRequest{Prompts: items})
 
 	case "exorig_push_worker":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
@@ -813,6 +877,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Branch:        strArg(args, "branch", ""),
 			CommitMessage: strArg(args, "commit_message", ""),
 			CreatePR:      &createPR,
+			CommittedOnly: boolArg(args, "committed_only", false),
 			PRTitle:       strArg(args, "pr_title", ""),
 			PRBody:        strArg(args, "pr_body", ""),
 			BaseBranch:    strArg(args, "base_branch", ""),
@@ -839,7 +904,13 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if workerID == "" {
 			return nil, errors.New("worker_id is required")
 		}
-		worker, err := client.ResumeWorker(ctx, workerID, strArg(args, "agent", ""))
+		worker, err := client.ResumeWorkerWithOptions(ctx, workerID, api.ResumeWorkerRequest{
+			Agent:                 strArg(args, "agent", ""),
+			Model:                 strArg(args, "model", ""),
+			Effort:                strArg(args, "effort", ""),
+			AutoPushBranch:        strArg(args, "auto_push_branch", ""),
+			AutoPushCommittedOnly: boolArg(args, "auto_push_committed_only", false),
+		})
 		if err != nil {
 			return nil, err
 		}

@@ -132,9 +132,31 @@ func TestBuildAgentCommandWithResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("codex resume failed: %v", err)
 	}
-	wantCodex := []string{"exec", "resume", "thread-codex-99", "--json", "--full-auto", "continue work"}
+	wantCodex := []string{
+		"exec", "resume", "thread-codex-99",
+		"--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+		"continue work",
+	}
 	if codexSpec.Executable != "codex" || !reflect.DeepEqual(codexSpec.Args, wantCodex) {
 		t.Fatalf("unexpected codex resume spec: %+v want args=%v", codexSpec, wantCodex)
+	}
+	for _, a := range codexSpec.Args {
+		if a == "--full-auto" {
+			t.Fatalf("codex resume MUST NOT include removed --full-auto flag: %v", codexSpec.Args)
+		}
+	}
+
+	codexFresh, err := BuildAgentCommand("codex", "initial task", noEnv)
+	if err != nil {
+		t.Fatalf("codex fresh failed: %v", err)
+	}
+	wantCodexFresh := []string{
+		"exec",
+		"--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+		"initial task",
+	}
+	if !reflect.DeepEqual(codexFresh.Args, wantCodexFresh) {
+		t.Fatalf("unexpected codex fresh spec: %+v want args=%v", codexFresh, wantCodexFresh)
 	}
 
 	agSpec, err := BuildAgentCommandWithResume("antigravity", "continue work", "ag-77", noEnv)
@@ -144,6 +166,74 @@ func TestBuildAgentCommandWithResume(t *testing.T) {
 	wantAG := []string{"--resume", "ag-77", "continue work"}
 	if agSpec.Executable != "antigravity" || !reflect.DeepEqual(agSpec.Args, wantAG) {
 		t.Fatalf("unexpected antigravity resume spec: %+v want args=%v", agSpec, wantAG)
+	}
+}
+
+func TestBuildAgentCommandModelAndEffortFlags(t *testing.T) {
+	noEnv := func(string) string { return "" }
+
+	claudeSpec, err := BuildAgentCommandWithOptions("claude-code", "refactor", AgentCommandOptions{
+		NativeSessionID: "c-sess-1",
+		Model:           "claude-opus-4-7",
+		Effort:          "max",
+	}, noEnv)
+	if err != nil {
+		t.Fatalf("claude options failed: %v", err)
+	}
+	wantClaude := []string{
+		"-p", "refactor",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--dangerously-skip-permissions",
+		"--model", "claude-opus-4-7",
+		"--effort", "max",
+		"--resume", "c-sess-1",
+	}
+	if !reflect.DeepEqual(claudeSpec.Args, wantClaude) {
+		t.Fatalf("unexpected claude model/effort args: %v want %v", claudeSpec.Args, wantClaude)
+	}
+
+	codexSpec, err := BuildAgentCommandWithOptions("codex", "refactor", AgentCommandOptions{
+		NativeSessionID: "t-codex-1",
+		Model:           "gpt-5.4",
+		Effort:          "xhigh",
+	}, noEnv)
+	if err != nil {
+		t.Fatalf("codex options failed: %v", err)
+	}
+	wantCodex := []string{
+		"exec", "resume", "t-codex-1",
+		"--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+		"-m", "gpt-5.4",
+		"-c", "model_reasoning_effort=xhigh",
+		"refactor",
+	}
+	if !reflect.DeepEqual(codexSpec.Args, wantCodex) {
+		t.Fatalf("unexpected codex model/effort args: %v want %v", codexSpec.Args, wantCodex)
+	}
+
+	agSpec, err := BuildAgentCommandWithOptions("antigravity", "refactor", AgentCommandOptions{
+		NativeSessionID: "ag-9",
+		Model:           "gemini-2.5-pro",
+		Effort:          "high",
+	}, noEnv)
+	if err != nil {
+		t.Fatalf("antigravity options failed: %v", err)
+	}
+	wantAG := []string{"--model", "gemini-2.5-pro", "--resume", "ag-9", "refactor"}
+	if !reflect.DeepEqual(agSpec.Args, wantAG) {
+		t.Fatalf("unexpected antigravity args: %v want %v", agSpec.Args, wantAG)
+	}
+	wantEnv := []string{"EXORIG_MODEL=gemini-2.5-pro", "EXORIG_EFFORT=high"}
+	if !reflect.DeepEqual(agSpec.ExtraEnv, wantEnv) {
+		t.Fatalf("unexpected antigravity extra env: %v want %v", agSpec.ExtraEnv, wantEnv)
+	}
+
+	if _, err := BuildAgentCommandWithOptions("claude-code", "x", AgentCommandOptions{Effort: "invalid"}, noEnv); err == nil {
+		t.Fatal("expected invalid claude effort to fail")
+	}
+	if _, err := BuildAgentCommandWithOptions("codex", "x", AgentCommandOptions{Effort: "invalid"}, noEnv); err == nil {
+		t.Fatal("expected invalid codex effort to fail")
 	}
 }
 
@@ -491,8 +581,144 @@ echo '{"type":"turn.completed"}'
 	if !strings.Contains(logStr, "CLAUDE_ARGS:-p turn two --output-format stream-json --verbose --dangerously-skip-permissions --resume claude-native-777") {
 		t.Fatalf("expected Claude turn 2 to auto-pass --resume claude-native-777, got:\n%s", logStr)
 	}
-	if !strings.Contains(logStr, "CODEX_ARGS:exec resume codex-thread-888 --json --full-auto codex turn two") {
-		t.Fatalf("expected Codex turn 2 to auto-pass exec resume codex-thread-888, got:\n%s", logStr)
+	if !strings.Contains(logStr, "CODEX_ARGS:exec resume codex-thread-888 --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox codex turn two") {
+		t.Fatalf("expected Codex turn 2 to auto-pass exec resume codex-thread-888 without --full-auto, got:\n%s", logStr)
+	}
+}
+
+func TestSessionModelEffortPersistenceAndAuthErrorDetection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake CLI test runs on unix")
+	}
+
+	stateDir := t.TempDir()
+	workDir := t.TempDir()
+	argsLog := filepath.Join(t.TempDir(), "model-args.log")
+
+	// 1. Model & effort persisted on session/new and overridable per prompt.
+	fakeClaude := filepath.Join(t.TempDir(), "claude-model.sh")
+	claudeScript := fmt.Sprintf(`#!/bin/sh
+echo "ARGS:$*" >> %q
+echo '{"type":"system","subtype":"init","session_id":"claude-m-1"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
+`, argsLog)
+	if err := os.WriteFile(fakeClaude, []byte(claudeScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXORIG_CLAUDE_CMD", fakeClaude)
+
+	bridge, err := New(Config{Profile: "claude-code", WorkDir: workDir, StateDir: stateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"profile":"claude-code","model":"claude-sonnet-4-6","effort":"medium"}}`))
+	_, rawNew, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newResp struct {
+		Result struct {
+			SessionID string `json:"sessionId"`
+			Model     string `json:"model"`
+			Effort    string `json:"effort"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(rawNew, &newResp)
+	if newResp.Result.Model != "claude-sonnet-4-6" || newResp.Result.Effort != "medium" {
+		t.Fatalf("expected model/effort echoed in session/new, got %s", string(rawNew))
+	}
+
+	sendPromptAndWait := func(id int, params map[string]any) map[string]any {
+		t.Helper()
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": params})
+		if err := conn.WriteMessage(websocket.TextMessage, b); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			_, frame, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var msg map[string]any
+			_ = json.Unmarshal(frame, &msg)
+			if msg["method"] == "session/update" {
+				continue
+			}
+			res, _ := msg["result"].(map[string]any)
+			return res
+		}
+	}
+
+	// Turn 1 uses persisted session defaults.
+	r1 := sendPromptAndWait(2, map[string]any{"sessionId": newResp.Result.SessionID, "prompt": "turn 1"})
+	if r1["stopReason"] != "end_turn" {
+		t.Fatalf("expected turn 1 end_turn, got %+v", r1)
+	}
+	// Turn 2 overrides model & effort for this prompt.
+	r2 := sendPromptAndWait(3, map[string]any{
+		"sessionId": newResp.Result.SessionID,
+		"prompt":    "turn 2",
+		"model":     "claude-opus-4-7",
+		"effort":    "max",
+	})
+	if r2["stopReason"] != "end_turn" {
+		t.Fatalf("expected turn 2 end_turn, got %+v", r2)
+	}
+
+	argsBytes, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsBytes), "--model claude-sonnet-4-6 --effort medium") {
+		t.Fatalf("expected turn 1 session default model/effort flags, got:\n%s", string(argsBytes))
+	}
+	if !strings.Contains(string(argsBytes), "--model claude-opus-4-7 --effort max --resume claude-m-1") {
+		t.Fatalf("expected turn 2 override model/effort flags + resume, got:\n%s", string(argsBytes))
+	}
+
+	// 2. Auth failure / is_error=true with exit code 0 MUST force stopReason="error" and exitCode != 0!
+	fakeAuthFail := filepath.Join(t.TempDir(), "claude-auth-fail.sh")
+	authFailScript := "#!/bin/sh\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not logged in · Please run /login\"}'\nexit 0\n"
+	if err := os.WriteFile(fakeAuthFail, []byte(authFailScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXORIG_CLAUDE_CMD", fakeAuthFail)
+
+	r3 := sendPromptAndWait(4, map[string]any{"sessionId": newResp.Result.SessionID, "prompt": "auth fail turn"})
+	if r3["stopReason"] != "error" {
+		t.Fatalf("expected stopReason=error on Not logged in / is_error=true, got %+v", r3)
+	}
+	if exitCode, _ := r3["exitCode"].(float64); exitCode == 0 {
+		t.Fatalf("expected non-zero exitCode when is_error=true, got %+v", r3)
+	}
+	if errMsg, _ := r3["error"].(string); !strings.Contains(errMsg, "Not logged in") {
+		t.Fatalf("expected error detail containing 'Not logged in', got %+v", r3)
+	}
+
+	// 3. Direct unit check on detectAgentOutputError for CLI & auth markers.
+	if msg := detectAgentOutputError("", "error: unexpected argument '--full-auto' found"); !strings.Contains(msg, "unexpected argument") {
+		t.Fatalf("expected unexpected argument error detection, got %q", msg)
+	}
+	if msg := detectAgentOutputError("Invalid API key · Fix external API key", ""); !strings.Contains(msg, "Invalid API key") {
+		t.Fatalf("expected Invalid API key error detection, got %q", msg)
+	}
+	if msg := detectAgentOutputError(`{"type":"result","subtype":"error_during_execution","result":"failed"}`, ""); msg == "" {
+		t.Fatal("expected error_* subtype detection")
+	}
+	if msg := detectAgentOutputError(`{"type":"result","subtype":"success","is_error":false,"result":"All tests passed"}`, ""); msg != "" {
+		t.Fatalf("unexpected error detected for clean result: %q", msg)
 	}
 }
 

@@ -33,6 +33,11 @@ func isHTTPStatus(err error, code int) bool {
 	return errors.As(err, &se) && se.StatusCode == code
 }
 
+// IsNotFound reports whether err represents an HTTP 404 response from the Control Plane API.
+func IsNotFound(err error) bool {
+	return isHTTPStatus(err, http.StatusNotFound)
+}
+
 // Client communicates with the ExoRig Multi-Tenant Control Plane API.
 type Client struct {
 	BaseURL     string
@@ -114,11 +119,52 @@ type Worker struct {
 	SnapshotSeq        int         `json:"snapshot_seq"`
 	LastSnapshotSaved  *bool       `json:"last_snapshot_saved,omitempty"`
 	LastSnapshotError  string      `json:"last_snapshot_error,omitempty"`
-	TotalBilledSeconds int64       `json:"total_billed_seconds,omitempty"`
+	TotalBilledSeconds float64     `json:"total_billed_seconds,omitempty"`
 	EstimatedCostUSD   float64     `json:"estimated_cost_usd,omitempty"`
-	LastPushedBranch   string      `json:"last_pushed_branch,omitempty"`
-	LastPRURL          string      `json:"last_pr_url,omitempty"`
-	GPUPaused          bool        `json:"gpu_paused"`
+	LastPushedBranch      string         `json:"last_pushed_branch,omitempty"`
+	LastPRURL             string         `json:"last_pr_url,omitempty"`
+	Model                 string         `json:"model,omitempty"`
+	Effort                string         `json:"effort,omitempty"`
+	AutoPushBranch        string         `json:"auto_push_branch,omitempty"`
+	AutoPushCommittedOnly bool           `json:"auto_push_committed_only,omitempty"`
+	PromptQueue           []QueuedPrompt `json:"prompt_queue,omitempty"`
+	GPUPaused             bool           `json:"gpu_paused"`
+}
+
+type QueuedPrompt struct {
+	ID       string `json:"id"`
+	Prompt   string `json:"prompt"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	QueuedAt string `json:"queued_at,omitempty"`
+}
+
+type QueuePromptInput struct {
+	Prompt string `json:"prompt"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
+type QueueAddRequest struct {
+	Prompts []QueuePromptInput `json:"prompts"`
+}
+
+type QueueAddResponse struct {
+	WorkerID string         `json:"worker_id"`
+	Queued   int            `json:"queued"`
+	Queue    []QueuedPrompt `json:"queue"`
+}
+
+type QueueStatusResponse struct {
+	WorkerID   string         `json:"worker_id"`
+	ActiveTurn bool           `json:"active_turn"`
+	Queue      []QueuedPrompt `json:"queue"`
+}
+
+type QueueClearResponse struct {
+	WorkerID string         `json:"worker_id"`
+	Cleared  int            `json:"cleared"`
+	Queue    []QueuedPrompt `json:"queue"`
 }
 
 type WorkerArtifact struct {
@@ -192,11 +238,15 @@ type SpawnWorkerRequest struct {
 	WorkerID       string `json:"worker_id,omitempty"`
 	ProjectID      string `json:"project_id,omitempty"`
 	Name           string `json:"name,omitempty"`
-	Agent          string `json:"agent"`
-	CredentialID   string `json:"credential_id,omitempty"`
-	Provider       string `json:"provider,omitempty"`
-	Objective      string `json:"objective,omitempty"`
-	Async          bool   `json:"async,omitempty"`
+	Agent                 string `json:"agent"`
+	CredentialID          string `json:"credential_id,omitempty"`
+	Provider              string `json:"provider,omitempty"`
+	Objective             string `json:"objective,omitempty"`
+	Model                 string `json:"model,omitempty"`
+	Effort                string `json:"effort,omitempty"`
+	AutoPushBranch        string `json:"auto_push_branch,omitempty"`
+	AutoPushCommittedOnly bool   `json:"auto_push_committed_only,omitempty"`
+	Async                 bool   `json:"async,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`
@@ -218,6 +268,7 @@ type PushWorkerRequest struct {
 	PRTitle       string `json:"pr_title,omitempty"`
 	PRBody        string `json:"pr_body,omitempty"`
 	BaseBranch    string `json:"base_branch,omitempty"`
+	CommittedOnly bool   `json:"committed_only,omitempty"`
 }
 
 type PushWorkerResult struct {
@@ -232,18 +283,25 @@ type PushWorkerResult struct {
 
 type PromptWorkerRequest struct {
 	Prompt string `json:"prompt"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 type PromptWorkerResult struct {
 	WorkerID   string         `json:"worker_id,omitempty"`
 	StopReason string         `json:"stop_reason,omitempty"`
+	ExitCode   int            `json:"exit_code,omitempty"`
 	Output     string         `json:"output,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
 	Raw        map[string]any `json:"raw,omitempty"`
 }
 
 type ResumeWorkerRequest struct {
-	Agent string `json:"agent,omitempty"`
+	Agent                 string `json:"agent,omitempty"`
+	Model                 string `json:"model,omitempty"`
+	Effort                string `json:"effort,omitempty"`
+	AutoPushBranch        string `json:"auto_push_branch,omitempty"`
+	AutoPushCommittedOnly bool   `json:"auto_push_committed_only,omitempty"`
 }
 
 type DCVStreamTicket struct {
@@ -252,6 +310,16 @@ type DCVStreamTicket struct {
 	DCVURL         string `json:"dcv_url"`
 	ExpiresAt      string `json:"expires_at"`
 	MaxBitrateKbps int    `json:"max_bitrate_kbps"`
+}
+
+type DesktopSession struct {
+	WorkerID  string `json:"worker_id,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+	URL       string `json:"url"`
+	Username  string `json:"username,omitempty"`
+	Password  string `json:"password,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	Protocol  string `json:"protocol,omitempty"`
 }
 
 type Checkpoint struct {
@@ -543,11 +611,46 @@ func (c *Client) doJSONWithClient(ctx context.Context, httpClient *http.Client, 
 }
 
 func (c *Client) GetStatus(ctx context.Context) (*StatusResponse, error) {
-	var resp StatusResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/status", nil, &resp); err != nil {
+	var raw json.RawMessage
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/status", nil, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		err = c.doJSON(ctx, http.MethodGet, "/v1/status", nil, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &resp, nil
+
+	var envelope struct {
+		TenantID     string            `json:"tenant_id"`
+		TenantIDCam  string            `json:"tenantId"`
+		Budget       BudgetSummary     `json:"budget"`
+		RawWorkers   []json.RawMessage `json:"workers"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, fmt.Errorf("decode status response: %w", err)
+	}
+	tenantID := envelope.TenantID
+	if tenantID == "" {
+		tenantID = envelope.TenantIDCam
+	}
+	if tenantID == "" {
+		tenantID = envelope.Budget.TenantID
+	}
+
+	workers := make([]Worker, 0, len(envelope.RawWorkers))
+	for _, rw := range envelope.RawWorkers {
+		w, err := decodeWorkerObject(rw)
+		if err != nil {
+			return nil, err
+		}
+		workers = append(workers, *w)
+	}
+
+	return &StatusResponse{
+		TenantID: tenantID,
+		Budget:   envelope.Budget,
+		Workers:  workers,
+	}, nil
 }
 
 func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
@@ -582,10 +685,20 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		LatestSnapSnake   int    `json:"latest_snapshot_seq"`
 		LastSnapshotSaved  *bool   `json:"lastSnapshotSaved"`
 		LastSnapshotError  string  `json:"lastSnapshotError"`
-		TotalBilledSeconds int64   `json:"totalBilledSeconds"`
-		EstimatedCostUSD   float64 `json:"estimatedCostUsd"`
-		LastPushedBranch   string  `json:"lastPushedBranch"`
-		LastPRURL          string  `json:"lastPrUrl"`
+		TotalBilledSeconds    float64 `json:"totalBilledSeconds"`
+		EstimatedCostUSD      float64 `json:"estimatedCostUsd"`
+		LastPushedBranch      string  `json:"lastPushedBranch"`
+		LastPRURL             string  `json:"lastPrUrl"`
+		AutoPushBranch        string  `json:"autoPushBranch"`
+		AutoPushCommittedOnly bool    `json:"autoPushCommittedOnly"`
+		PromptQueue           []struct {
+			ID            string `json:"id"`
+			Prompt        string `json:"prompt"`
+			Model         string `json:"model"`
+			Effort        string `json:"effort"`
+			QueuedAt      string `json:"queuedAt"`
+			QueuedAtSnake string `json:"queued_at"`
+		} `json:"promptQueue"`
 		MachineSpec        *struct {
 			OS             string `json:"os"`
 			Compute        string `json:"compute"`
@@ -667,6 +780,28 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.LastPRURL == "" && camel.LastPRURL != "" {
 			w.LastPRURL = camel.LastPRURL
+		}
+		if w.AutoPushBranch == "" && camel.AutoPushBranch != "" {
+			w.AutoPushBranch = camel.AutoPushBranch
+		}
+		if !w.AutoPushCommittedOnly && camel.AutoPushCommittedOnly {
+			w.AutoPushCommittedOnly = true
+		}
+		if len(w.PromptQueue) == 0 && len(camel.PromptQueue) > 0 {
+			w.PromptQueue = make([]QueuedPrompt, 0, len(camel.PromptQueue))
+			for _, item := range camel.PromptQueue {
+				qa := item.QueuedAt
+				if qa == "" {
+					qa = item.QueuedAtSnake
+				}
+				w.PromptQueue = append(w.PromptQueue, QueuedPrompt{
+					ID:       item.ID,
+					Prompt:   item.Prompt,
+					Model:    item.Model,
+					Effort:   item.Effort,
+					QueuedAt: qa,
+				})
+			}
 		}
 		if camel.MachineSpec != nil {
 			ms := camel.MachineSpec
@@ -788,6 +923,20 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	if req.MemoryGB > 0 {
 		payload["memory_gb"] = req.MemoryGB
 	}
+	if m := strings.TrimSpace(req.Model); m != "" {
+		payload["model"] = m
+	}
+	if ef := strings.TrimSpace(req.Effort); ef != "" {
+		payload["effort"] = ef
+	}
+	if apb := strings.TrimSpace(req.AutoPushBranch); apb != "" {
+		payload["auto_push_branch"] = apb
+		payload["autoPushBranch"] = apb
+	}
+	if req.AutoPushCommittedOnly {
+		payload["auto_push_committed_only"] = true
+		payload["autoPushCommittedOnly"] = true
+	}
 
 	var raw json.RawMessage
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/workers", payload, &raw)
@@ -815,7 +964,10 @@ func (c *Client) GetWorker(ctx context.Context, workerID string) (*Worker, error
 }
 
 func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*PromptWorkerResult, error) {
-	req := PromptWorkerRequest{Prompt: prompt}
+	return c.PromptWorkerWithOptions(ctx, workerID, PromptWorkerRequest{Prompt: prompt})
+}
+
+func (c *Client) PromptWorkerWithOptions(ctx context.Context, workerID string, req PromptWorkerRequest) (*PromptWorkerResult, error) {
 	var raw json.RawMessage
 	longClient := c.httpClientWithMinTimeout(5 * time.Minute)
 	apiPath := fmt.Sprintf("/api/v1/workers/%s/prompt", url.PathEscape(workerID))
@@ -840,6 +992,8 @@ func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*Pr
 	var fields struct {
 		StopReason      string `json:"stop_reason"`
 		StopReasonCamel string `json:"stopReason"`
+		ExitCode        int    `json:"exit_code"`
+		ExitCodeCamel   int    `json:"exitCode"`
 		Output          string `json:"output"`
 		Summary         string `json:"summary"`
 		Message         string `json:"message"`
@@ -848,6 +1002,10 @@ func (c *Client) PromptWorker(ctx context.Context, workerID, prompt string) (*Pr
 	res.StopReason = fields.StopReason
 	if res.StopReason == "" {
 		res.StopReason = fields.StopReasonCamel
+	}
+	res.ExitCode = fields.ExitCode
+	if res.ExitCode == 0 {
+		res.ExitCode = fields.ExitCodeCamel
 	}
 	res.Output = fields.Output
 	res.Summary = fields.Summary
@@ -989,24 +1147,119 @@ func (c *Client) GetWorkerLogs(ctx context.Context, workerID string, since, tail
 }
 
 func (c *Client) ResumeWorker(ctx context.Context, workerID, agent string) (*Worker, error) {
+	return c.ResumeWorkerWithOptions(ctx, workerID, ResumeWorkerRequest{Agent: agent})
+}
+
+func (c *Client) ResumeWorkerWithOptions(ctx context.Context, workerID string, req ResumeWorkerRequest) (*Worker, error) {
 	var raw json.RawMessage
 	body := map[string]any{
 		"async": true,
 	}
-	if agent != "" {
-		body["agent"] = agent
-		body["agentProfile"] = agent
+	if req.Agent != "" {
+		body["agent"] = req.Agent
+		body["agentProfile"] = req.Agent
+	}
+	if m := strings.TrimSpace(req.Model); m != "" {
+		body["model"] = m
+	}
+	if ef := strings.TrimSpace(req.Effort); ef != "" {
+		body["effort"] = ef
+	}
+	if apb := strings.TrimSpace(req.AutoPushBranch); apb != "" {
+		body["auto_push_branch"] = apb
+		body["autoPushBranch"] = apb
+	}
+	if req.AutoPushCommittedOnly {
+		body["auto_push_committed_only"] = true
+		body["autoPushCommittedOnly"] = true
 	}
 	apiPath := fmt.Sprintf("/api/v1/workers/%s/resume", url.PathEscape(workerID))
 	err := c.doJSON(ctx, http.MethodPost, apiPath, body, &raw)
 	if isHTTPStatus(err, http.StatusNotFound) {
 		legacyPath := fmt.Sprintf("/v1/workers/%s/resume", url.PathEscape(workerID))
-		err = c.doJSON(ctx, http.MethodPost, legacyPath, ResumeWorkerRequest{Agent: agent}, &raw)
+		err = c.doJSON(ctx, http.MethodPost, legacyPath, req, &raw)
 	}
 	if err != nil {
 		return nil, err
 	}
 	return decodeWorkerObject(raw)
+}
+
+func (c *Client) QueueWorkerPrompts(ctx context.Context, workerID string, req QueueAddRequest) (*QueueAddResponse, error) {
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/queue", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, req, &raw); err != nil {
+		return nil, err
+	}
+	var resp QueueAddResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode queue add response: %w", err)
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	resp.Queue = normalizeQueuedPrompts(raw, resp.Queue)
+	return &resp, nil
+}
+
+func (c *Client) GetWorkerQueue(ctx context.Context, workerID string) (*QueueStatusResponse, error) {
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/queue", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodGet, apiPath, nil, &raw); err != nil {
+		return nil, err
+	}
+	var resp QueueStatusResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode queue status response: %w", err)
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	resp.Queue = normalizeQueuedPrompts(raw, resp.Queue)
+	return &resp, nil
+}
+
+func (c *Client) ClearWorkerQueue(ctx context.Context, workerID string) (*QueueClearResponse, error) {
+	var resp QueueClearResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/queue", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodDelete, apiPath, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	return &resp, nil
+}
+
+func normalizeQueuedPrompts(raw json.RawMessage, existing []QueuedPrompt) []QueuedPrompt {
+	var parsed struct {
+		Queue []struct {
+			ID            string `json:"id"`
+			Prompt        string `json:"prompt"`
+			Model         string `json:"model"`
+			Effort        string `json:"effort"`
+			QueuedAt      string `json:"queuedAt"`
+			QueuedAtSnake string `json:"queued_at"`
+		} `json:"queue"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Queue) == 0 {
+		return existing
+	}
+	out := make([]QueuedPrompt, 0, len(parsed.Queue))
+	for _, it := range parsed.Queue {
+		qa := it.QueuedAtSnake
+		if qa == "" {
+			qa = it.QueuedAt
+		}
+		out = append(out, QueuedPrompt{
+			ID:       it.ID,
+			Prompt:   it.Prompt,
+			Model:    it.Model,
+			Effort:   it.Effort,
+			QueuedAt: qa,
+		})
+	}
+	return out
 }
 
 func (c *Client) DeleteWorker(ctx context.Context, workerID string) error {
@@ -1083,17 +1336,61 @@ func (c *Client) GetDCVTicket(ctx context.Context, workerID string, ttlMinutes i
 	return &ticket, nil
 }
 
+func (c *Client) RequestDesktopSession(ctx context.Context, workerID string) (*DesktopSession, error) {
+	var raw struct {
+		WorkerID  string `json:"worker_id"`
+		MachineID string `json:"machine_id"`
+		Machine   string `json:"machineId"`
+		URL       string `json:"url"`
+		DCVURL    string `json:"dcv_url"`
+		Username  string `json:"username"`
+		Password  string `json:"password"`
+		ExpiresAt string `json:"expires_at"`
+		Expires   string `json:"expiresAt"`
+		Protocol  string `json:"protocol"`
+	}
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/desktop-session", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, map[string]any{}, &raw); err != nil {
+		return nil, err
+	}
+	firstStr := func(vals ...string) string {
+		for _, v := range vals {
+			if strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	sess := &DesktopSession{
+		WorkerID:  firstStr(raw.WorkerID, workerID),
+		MachineID: firstStr(raw.MachineID, raw.Machine),
+		URL:       firstStr(raw.URL, raw.DCVURL),
+		Username:  raw.Username,
+		Password:  raw.Password,
+		ExpiresAt: firstStr(raw.ExpiresAt, raw.Expires),
+		Protocol:  raw.Protocol,
+	}
+	if sess.URL == "" {
+		return nil, errors.New("desktop session response missing url")
+	}
+	return sess, nil
+}
+
 func (c *Client) ListCheckpoints(ctx context.Context) ([]Checkpoint, error) {
 	return c.ListCheckpointsByProject(ctx, "")
 }
 
 func (c *Client) ListCheckpointsByProject(ctx context.Context, projectID string) ([]Checkpoint, error) {
-	path := "/v1/checkpoints"
+	query := ""
 	if projectID != "" {
-		path += "?project_id=" + url.QueryEscape(projectID)
+		query = "?project_id=" + url.QueryEscape(projectID)
 	}
 	var raw json.RawMessage
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/checkpoints"+query, nil, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		err = c.doJSON(ctx, http.MethodGet, "/v1/checkpoints"+query, nil, &raw)
+	}
+	if err != nil {
 		return nil, err
 	}
 	var checkpoints []Checkpoint
@@ -1111,8 +1408,13 @@ func (c *Client) ListCheckpointsByProject(ctx context.Context, projectID string)
 
 func (c *Client) ExportCheckpoint(ctx context.Context, checkpointID string, req ExportCheckpointRequest) (*ExportCheckpointResult, error) {
 	var result ExportCheckpointResult
-	path := fmt.Sprintf("/v1/checkpoints/%s/export", url.PathEscape(checkpointID))
-	if err := c.doJSON(ctx, http.MethodPost, path, req, &result); err != nil {
+	apiPath := fmt.Sprintf("/api/v1/checkpoints/%s/export", url.PathEscape(checkpointID))
+	err := c.doJSON(ctx, http.MethodPost, apiPath, req, &result)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/checkpoints/%s/export", url.PathEscape(checkpointID))
+		err = c.doJSON(ctx, http.MethodPost, legacyPath, req, &result)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &result, nil

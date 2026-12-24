@@ -22,6 +22,7 @@ type PushRequest struct {
 	AuthToken     string `json:"auth_token,omitempty"` // Transient HTTPS token; never written to .git/config or logs
 	Remote        string `json:"remote,omitempty"`
 	AllowEmpty    bool   `json:"allow_empty,omitempty"`
+	CommittedOnly bool   `json:"committed_only,omitempty"`
 	GitUserName   string `json:"git_user_name,omitempty"`
 	GitUserEmail  string `json:"git_user_email,omitempty"`
 }
@@ -91,6 +92,40 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		return nil, fmt.Errorf("resolve git remote %q: %w", remote, err)
 	}
 	safeRemoteURL := redactURLUserinfo(remoteURL)
+
+	// CommittedOnly mode: NEVER stage, commit, or alter dirty/untracked files!
+	// Push HEAD:refs/heads/<branch> only when local HEAD differs from the remote branch
+	// (or has commits ahead of the default remote base when the remote branch does not exist yet).
+	if req.CommittedOnly {
+		headSHA, err := b.runGit(ctx, repoDir, "rev-parse", "HEAD")
+		if err != nil {
+			return nil, fmt.Errorf("resolve HEAD: %w", err)
+		}
+		headSHA = strings.TrimSpace(headSHA)
+
+		hasUnpushed, filesChanged := b.detectCommittedOnlyChanges(ctx, repoDir, remote, remoteURL, req.AuthToken, branch, headSHA)
+		if !hasUnpushed {
+			return &PushResult{
+				Status:       "no_changes",
+				Branch:       branch,
+				CommitSHA:    headSHA,
+				FilesChanged: 0,
+				RemoteURL:    safeRemoteURL,
+			}, nil
+		}
+
+		refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
+		if _, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec); err != nil {
+			return nil, fmt.Errorf("push branch %q: %w", branch, err)
+		}
+		return &PushResult{
+			Status:       "pushed",
+			Branch:       branch,
+			CommitSHA:    headSHA,
+			FilesChanged: filesChanged,
+			RemoteURL:    safeRemoteURL,
+		}, nil
+	}
 
 	// Switch to or create target branch.
 	if _, err := b.runGit(ctx, repoDir, "checkout", "-B", branch); err != nil {
@@ -198,6 +233,46 @@ func (b *Bootstrapper) resolvePushRepoDir(alias, mountPath string) (string, erro
 		return "", fmt.Errorf("%w: no git repository found in workspace %q", ErrInvalidRepo, absRoot)
 	}
 	return "", fmt.Errorf("%w: multiple git repositories found in workspace; specify alias or mount_path", ErrInvalidRepo)
+}
+
+func (b *Bootstrapper) detectCommittedOnlyChanges(ctx context.Context, repoDir, remote, remoteURL, authToken, branch, headSHA string) (bool, int) {
+	// 1. Check live remote branch SHA first via `git ls-remote --heads <remote> refs/heads/<branch>`.
+	if out, err := b.runGitWithAuth(ctx, repoDir, remoteURL, authToken, "ls-remote", "--heads", remote, "refs/heads/"+branch); err == nil {
+		if remoteSHA := parseLsRemoteHeadSHA(out, "refs/heads/"+branch); remoteSHA != "" {
+			if remoteSHA == headSHA {
+				return false, 0
+			}
+			diffOut, diffErr := b.runGit(ctx, repoDir, "diff", "--name-only", remoteSHA+".."+headSHA)
+			if diffErr != nil {
+				return true, 0
+			}
+			return true, countNonEmptyLines(diffOut)
+		}
+		// Remote branch does not exist yet: push if HEAD has commits ahead of remote default branch
+		// (or if remote has no tracked refs at all).
+		hasUnpushed, count := b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
+		if hasUnpushed {
+			return true, count
+		}
+		// Check whether remote has ANY refs at all; if remote is completely empty, push HEAD!
+		if allRefs, allErr := b.runGitWithAuth(ctx, repoDir, remoteURL, authToken, "ls-remote", "--heads", remote); allErr == nil && strings.TrimSpace(allRefs) == "" {
+			return true, 0
+		}
+		return false, 0
+	}
+
+	// Fallback to local remote-tracking refs if ls-remote failed.
+	return b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
+}
+
+func parseLsRemoteHeadSHA(out, targetRef string) string {
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == targetRef {
+			return strings.TrimSpace(fields[0])
+		}
+	}
+	return ""
 }
 
 func (b *Bootstrapper) detectUnpushedCommits(ctx context.Context, repoDir, remote, branch, headSHA string) (bool, int) {

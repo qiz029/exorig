@@ -19,6 +19,8 @@ type PersistedSession struct {
 	Profile         string `json:"profile"`
 	NativeSessionID string `json:"native_session_id,omitempty"`
 	Cwd             string `json:"cwd,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Effort          string `json:"effort,omitempty"`
 	UpdatedAt       string `json:"updated_at"`
 }
 

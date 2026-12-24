@@ -217,9 +217,12 @@ async function main(): Promise<void> {
         workerSgIds.length > 0 ? workerSgIds : undefined,
       defaultIamInstanceProfileArn:
         process.env.EXORIG_WORKER_INSTANCE_PROFILE_ARN,
+      defaultWindowsAmiId: process.env.EXORIG_WINDOWS_AMI_ID,
+      defaultLinuxAmiId: process.env.EXORIG_LINUX_AMI_ID,
       dcvGatewayBaseUrl: process.env.EXORIG_DCV_GATEWAY_URL,
       sidecarPort: resolvedSidecarPort,
       artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
+      waitForSidecarHealth: true,
     });
 
   const buildModalProvider = () =>
@@ -494,6 +497,7 @@ async function main(): Promise<void> {
     artifactService,
     authConfig: publicAuthConfig,
     l2GatewayUrl,
+    publicApiBaseUrl: process.env.EXORIG_PUBLIC_API_URL,
     corsAllowedOrigins:
       corsAllowedOrigins.length > 0 ? corsAllowedOrigins : undefined,
   });
