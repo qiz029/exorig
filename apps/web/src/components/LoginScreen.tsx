@@ -1,6 +1,7 @@
 import React from 'react';
 import { BookOpen, Boxes, KeyRound, PlayCircle, Ticket } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { GitHubRepoLink } from './GitHubRepoLink';
 
 interface LoginScreenProps {
   onOpenDocs?: () => void;
@@ -136,21 +137,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
           </div>
 
           <div className="pt-3 border-t border-white/[0.07] flex flex-col items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenDocs) {
-                  onOpenDocs();
-                } else {
-                  window.history.pushState({}, '', '/docs');
-                  window.dispatchEvent(new PopStateEvent('popstate'));
-                }
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              Install CLI &amp; Docs
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenDocs) {
+                    onOpenDocs();
+                  } else {
+                    window.history.pushState({}, '', '/docs');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-xs font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                Install CLI &amp; Docs
+              </button>
+              <GitHubRepoLink />
+            </div>
             <p className="text-center text-[11px] text-slate-500 leading-relaxed">
               Invite-only workspaces · Isolated cloud compute · Encrypted BYOK credentials
             </p>

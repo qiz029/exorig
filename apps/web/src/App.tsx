@@ -29,6 +29,7 @@ import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
+import { GitHubRepoLink } from './components/GitHubRepoLink';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -1369,6 +1370,8 @@ export const ConsoleShell: React.FC = () => {
               <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
               Docs &amp; CLI
             </button>
+
+            <GitHubRepoLink compactLabelOnMobile />
 
             <button
               type="button"

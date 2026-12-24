@@ -14,6 +14,7 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-react';
+import { GitHubRepoLink } from './GitHubRepoLink';
 
 interface DocsPageProps {
   isAuthenticated: boolean;
@@ -274,6 +275,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
               /skill.md
               <ExternalLink className="w-3 h-3" />
             </a>
+            <GitHubRepoLink />
             <button
               type="button"
               onClick={() => void copyText(FULL_DOCS_MARKDOWN, 'full-docs')}

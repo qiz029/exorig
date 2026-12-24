@@ -86,6 +86,8 @@ describe('Public /docs route & agent-native install entry points', () => {
     expect(html).toContain('Copy Agent Setup Prompt');
     expect(html).toContain('href="/llms.txt"');
     expect(html).toContain('href="/skill.md"');
+    expect(html).toContain('href="https://github.com/qiz029/exorig"');
+    expect(html).toContain('rel="noopener noreferrer"');
     expect(html).toContain('&quot;mcpServers&quot;');
     expect(html).toContain('exorig_sync_credential');
     expect(html).toContain('exorig_push_worker');
@@ -103,6 +105,8 @@ describe('Public /docs route & agent-native install entry points', () => {
       </AuthContext.Provider>,
     );
     expect(loginHtml).toContain('Install CLI &amp; Docs');
+    expect(loginHtml).toContain('href="https://github.com/qiz029/exorig"');
+    expect(loginHtml).toContain('GitHub');
 
     const onboardingSession: AuthSession = {
       mode: 'oidc',
