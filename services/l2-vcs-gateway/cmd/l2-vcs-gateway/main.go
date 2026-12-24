@@ -11,12 +11,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/exorig/l2-vcs-gateway/internal/checkpoint"
 	"github.com/exorig/l2-vcs-gateway/internal/driver"
 	"github.com/exorig/l2-vcs-gateway/internal/gitbridge"
 	"github.com/exorig/l2-vcs-gateway/internal/lease"
+	"github.com/exorig/l2-vcs-gateway/internal/repometa"
 	"github.com/exorig/l2-vcs-gateway/internal/server"
 )
 
@@ -27,6 +30,12 @@ func main() {
 	port := envOrDefault("PORT", "8081")
 	driverMode := strings.ToLower(envOrDefault("L2_DRIVER", "memory"))
 	leaseStoreMode := strings.ToLower(envOrDefault("L2_LEASE_STORE", "memory"))
+	checkpointsTable := firstEnv("EXORIG_CHECKPOINTS_TABLE", "DYNAMODB_CHECKPOINTS_TABLE")
+	checkpointStoreMode := resolveCheckpointStoreMode(os.Getenv("L2_CHECKPOINT_STORE"), leaseStoreMode, checkpointsTable)
+	if checkpointsTable == "" {
+		checkpointsTable = checkpoint.DefaultCheckpointsTable
+	}
+	blobsBucket := firstEnv("EXORIG_LORE_BLOBS_BUCKET", "L2_BLOBS_BUCKET")
 	artifactBaseURL := envOrDefault("ARTIFACT_BASE_URL", "s3://exorig-artifacts")
 	cacheEndpoint := envOrDefault("CACHE_ENDPOINT", "http://cache.l2.exorig.internal:8080")
 
@@ -46,19 +55,58 @@ func main() {
 		log.Fatalf("unsupported L2_DRIVER %q (use memory or lore)", driverMode)
 	}
 
-	var leaseStore lease.Store
-	switch leaseStoreMode {
-	case "dynamodb":
-		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(envOrDefault("AWS_REGION", "us-east-2")))
+	var cachedAWSCfg *aws.Config
+	loadAWS := func() aws.Config {
+		if cachedAWSCfg != nil {
+			return *cachedAWSCfg
+		}
+		cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(envOrDefault("AWS_REGION", "us-east-2")))
 		if err != nil {
 			log.Fatalf("load aws config: %v", err)
 		}
-		ddb := dynamodb.NewFromConfig(awsCfg)
-		leaseStore = lease.NewDynamoDBStore(ddb, envOrDefault("DYNAMODB_LEASES_TABLE", "exorig-leases"))
+		cachedAWSCfg = &cfg
+		return cfg
+	}
+
+	var ddbClient *dynamodb.Client
+	getDDB := func() *dynamodb.Client {
+		if ddbClient == nil {
+			ddbClient = dynamodb.NewFromConfig(loadAWS())
+		}
+		return ddbClient
+	}
+
+	var leaseStore lease.Store
+	switch leaseStoreMode {
+	case "dynamodb":
+		leasesTable := firstEnv("DYNAMODB_LEASES_TABLE", "EXORIG_LEASES_TABLE")
+		if leasesTable == "" {
+			leasesTable = "exorig-leases"
+		}
+		leaseStore = lease.NewDynamoDBStore(getDDB(), leasesTable)
 	case "memory":
 		leaseStore = lease.NewMemoryStore()
 	default:
 		log.Fatalf("unsupported L2_LEASE_STORE %q (use memory or dynamodb)", leaseStoreMode)
+	}
+
+	var cpStore checkpoint.Store
+	switch checkpointStoreMode {
+	case "dynamodb":
+		cpStore = checkpoint.NewDynamoDBStore(getDDB(), checkpointsTable)
+	case "memory":
+		cpStore = checkpoint.NewMemoryStore()
+	default:
+		log.Fatalf("unsupported L2_CHECKPOINT_STORE %q (use memory or dynamodb)", checkpointStoreMode)
+	}
+
+	var repoMetaStore repometa.Store
+	repoMetaStoreMode := "memory"
+	if blobsBucket != "" {
+		repoMetaStore = repometa.NewS3Store(s3.NewFromConfig(loadAWS()), blobsBucket)
+		repoMetaStoreMode = "s3"
+	} else {
+		repoMetaStore = repometa.NewMemoryStore()
 	}
 
 	var leaseOpts []lease.ManagerOption
@@ -76,7 +124,7 @@ func main() {
 	leaseMgr.StartReaper(ctx, 15*time.Second)
 	defer leaseMgr.StopReaper()
 
-	cpMgr := checkpoint.NewManager(checkpoint.NewMemoryStore())
+	cpMgr := checkpoint.NewManager(cpStore)
 	bridge := gitbridge.NewBridge(vcs, cpMgr, artifactBaseURL)
 
 	authCfg := server.AuthConfig{
@@ -122,14 +170,18 @@ func main() {
 	}
 
 	srv := server.New(server.Config{
-		Driver:          vcs,
-		Leases:          leaseMgr,
-		Checkpoints:     cpMgr,
-		Bridge:          bridge,
-		Auth:            authCfg,
-		DriverName:      driverMode,
-		CacheEndpoint:   cacheEndpoint,
-		ArtifactBaseURL: artifactBaseURL,
+		Driver:              vcs,
+		Leases:              leaseMgr,
+		Checkpoints:         cpMgr,
+		Bridge:              bridge,
+		RepoMeta:            repoMetaStore,
+		Auth:                authCfg,
+		DriverName:          driverMode,
+		LeaseStoreName:      leaseStoreMode,
+		CheckpointStoreName: checkpointStoreMode,
+		RepoMetaStoreName:   repoMetaStoreMode,
+		CacheEndpoint:       cacheEndpoint,
+		ArtifactBaseURL:     artifactBaseURL,
 	})
 
 	httpServer := &http.Server{
@@ -139,7 +191,8 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("l2-vcs-gateway listening on :%s (driver=%s lease_store=%s)", port, driverMode, leaseStoreMode)
+		log.Printf("l2-vcs-gateway listening on :%s (driver=%s lease_store=%s checkpoint_store=%s repo_meta_store=%s)",
+			port, driverMode, leaseStoreMode, checkpointStoreMode, repoMetaStoreMode)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("http server failed: %v", err)
 		}
@@ -149,6 +202,16 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+}
+
+func resolveCheckpointStoreMode(explicit, leaseStoreMode, checkpointsTable string) string {
+	if v := strings.ToLower(strings.TrimSpace(explicit)); v != "" {
+		return v
+	}
+	if strings.EqualFold(strings.TrimSpace(leaseStoreMode), "dynamodb") && strings.TrimSpace(checkpointsTable) != "" {
+		return "dynamodb"
+	}
+	return "memory"
 }
 
 func envOrDefault(key, fallback string) string {

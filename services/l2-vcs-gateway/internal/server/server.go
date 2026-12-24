@@ -14,18 +14,23 @@ import (
 	"github.com/exorig/l2-vcs-gateway/internal/driver"
 	"github.com/exorig/l2-vcs-gateway/internal/gitbridge"
 	"github.com/exorig/l2-vcs-gateway/internal/lease"
+	"github.com/exorig/l2-vcs-gateway/internal/repometa"
 )
 
 // Config holds dependencies and settings for the L2 VCS Gateway HTTP/MCP server.
 type Config struct {
-	Driver          driver.VcsDriver
-	Leases          *lease.Manager
-	Checkpoints     *checkpoint.Manager
-	Bridge          *gitbridge.Bridge
-	Auth            AuthConfig
-	DriverName      string
-	CacheEndpoint   string
-	ArtifactBaseURL string
+	Driver              driver.VcsDriver
+	Leases              *lease.Manager
+	Checkpoints         *checkpoint.Manager
+	Bridge              *gitbridge.Bridge
+	RepoMeta            repometa.Store
+	Auth                AuthConfig
+	DriverName          string
+	LeaseStoreName      string
+	CheckpointStoreName string
+	RepoMetaStoreName   string
+	CacheEndpoint       string
+	ArtifactBaseURL     string
 }
 
 // Server exposes L2 REST and MCP-friendly JSON-RPC 2.0 endpoints.
@@ -48,8 +53,20 @@ func New(cfg Config) *Server {
 	if cfg.Bridge == nil {
 		cfg.Bridge = gitbridge.NewBridge(cfg.Driver, cfg.Checkpoints, cfg.ArtifactBaseURL)
 	}
+	if cfg.RepoMeta == nil {
+		cfg.RepoMeta = repometa.NewMemoryStore()
+	}
 	if cfg.DriverName == "" {
 		cfg.DriverName = "memory"
+	}
+	if cfg.LeaseStoreName == "" {
+		cfg.LeaseStoreName = "memory"
+	}
+	if cfg.CheckpointStoreName == "" {
+		cfg.CheckpointStoreName = "memory"
+	}
+	if cfg.RepoMetaStoreName == "" {
+		cfg.RepoMetaStoreName = "memory"
 	}
 	if cfg.CacheEndpoint == "" {
 		cfg.CacheEndpoint = "http://cache.l2.exorig.internal:8080"
@@ -77,6 +94,8 @@ func (s *Server) registerRoutes() {
 	// Authenticated tenant-scoped API routes.
 	authed := http.NewServeMux()
 	authed.HandleFunc("POST /v1/repos", s.handleInitRepo)
+	authed.HandleFunc("GET /v1/repos", s.handleListRepos)
+	authed.HandleFunc("GET /v1/repos/{repo}", s.handleGetRepo)
 	authed.HandleFunc("POST /v1/repos/{repo}/branches", s.handleCreateBranch)
 	authed.HandleFunc("POST /v1/repos/{repo}/commits", s.handleCommitRevision)
 
@@ -106,10 +125,13 @@ func (s *Server) registerRoutes() {
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":    "ok",
-		"service":   "l2-vcs-gateway",
-		"driver":    s.cfg.DriverName,
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
+		"status":           "ok",
+		"service":          "l2-vcs-gateway",
+		"driver":           s.cfg.DriverName,
+		"lease_store":      s.cfg.LeaseStoreName,
+		"checkpoint_store": s.cfg.CheckpointStoreName,
+		"repo_meta_store":  s.cfg.RepoMetaStoreName,
+		"timestamp":        time.Now().UTC().Format(time.RFC3339),
 	})
 }
 
@@ -130,7 +152,47 @@ func (s *Server) handleInitRepo(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	_ = s.cfg.RepoMeta.PutRepo(r.Context(), repometa.RepoManifest{
+		TenantID:      info.TenantID,
+		RepoID:        info.RepoID,
+		DefaultBranch: info.DefaultBranch,
+		Branches:      map[string]string{info.DefaultBranch: info.HeadRevision},
+	})
 	writeJSON(w, http.StatusCreated, info)
+}
+
+func (s *Server) handleListRepos(w http.ResponseWriter, r *http.Request) {
+	tenantID := TenantFromContext(r.Context())
+	repos, err := s.cfg.RepoMeta.ListRepos(r.Context(), tenantID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	if repos == nil {
+		repos = []repometa.RepoManifest{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repos": repos})
+}
+
+func (s *Server) handleGetRepo(w http.ResponseWriter, r *http.Request) {
+	tenantID := TenantFromContext(r.Context())
+	repoID := r.PathValue("repo")
+	manifest, err := s.cfg.RepoMeta.GetRepo(r.Context(), tenantID, repoID)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	exports, err := s.cfg.RepoMeta.ListExports(r.Context(), tenantID, repoID)
+	if err != nil {
+		exports = []repometa.ExportRecord{}
+	}
+	if exports == nil {
+		exports = []repometa.ExportRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"repo":    manifest,
+		"exports": exports,
+	})
 }
 
 func (s *Server) handleCreateBranch(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +213,11 @@ func (s *Server) handleCreateBranch(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	_ = s.cfg.RepoMeta.PutRepo(r.Context(), repometa.RepoManifest{
+		TenantID: tenantID,
+		RepoID:   req.RepoID,
+		Branches: map[string]string{info.Branch: info.HeadRevision},
+	})
 	writeJSON(w, http.StatusCreated, info)
 }
 
@@ -220,6 +287,11 @@ func (s *Server) handleCommitRevision(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	_ = s.cfg.RepoMeta.PutRepo(r.Context(), repometa.RepoManifest{
+		TenantID: tenantID,
+		RepoID:   repoID,
+		Branches: map[string]string{res.Branch: res.Revision},
+	})
 	writeJSON(w, http.StatusCreated, res)
 }
 
@@ -390,6 +462,13 @@ func (s *Server) handleBridgeImport(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	_ = s.cfg.RepoMeta.PutRepo(r.Context(), repometa.RepoManifest{
+		TenantID:      tenantID,
+		RepoID:        res.RepoID,
+		DefaultBranch: res.Branch,
+		Branches:      map[string]string{res.Branch: res.Revision},
+		Metadata:      map[string]string{"source_git_url": repometa.ScrubGitURL(req.GitURL)},
+	})
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -412,6 +491,18 @@ func (s *Server) handleBridgeExport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	if cp, cpErr := s.cfg.Checkpoints.Get(r.Context(), tenantID, req.CheckpointID); cpErr == nil && cp != nil {
+		_ = s.cfg.RepoMeta.PutExport(r.Context(), repometa.ExportRecord{
+			TenantID:     tenantID,
+			RepoID:       cp.RepoID,
+			CheckpointID: req.CheckpointID,
+			TargetGitURL: req.TargetGitURL,
+			PushBranch:   res.PushBranch,
+			BaseBranch:   req.BaseBranch,
+			CommitSHA:    res.CommitSHA,
+			Policy:       string(res.LargeFilePolicy),
+		})
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -439,6 +530,12 @@ func (s *Server) handleProjectBridgeImport(w http.ResponseWriter, r *http.Reques
 		writeDomainError(w, err)
 		return
 	}
+	_ = s.cfg.RepoMeta.PutRepo(r.Context(), repometa.RepoManifest{
+		TenantID:      tenantID,
+		RepoID:        res.ProjectID,
+		DefaultBranch: res.Branch,
+		Branches:      map[string]string{res.Branch: res.Revision},
+	})
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -464,6 +561,24 @@ func (s *Server) handleProjectBridgeExport(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeDomainError(w, err)
 		return
+	}
+	for _, exp := range res.Exports {
+		if exp.Skipped {
+			continue
+		}
+		repoID := exp.RepoID
+		if repoID == "" {
+			repoID = req.ProjectID
+		}
+		_ = s.cfg.RepoMeta.PutExport(r.Context(), repometa.ExportRecord{
+			TenantID:     tenantID,
+			RepoID:       repoID,
+			CheckpointID: req.CheckpointID,
+			TargetGitURL: exp.GitURL,
+			PushBranch:   exp.Branch,
+			CommitSHA:    exp.CommitSHA,
+			Policy:       string(exp.LargeFilePolicy),
+		})
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -741,6 +856,7 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrLeaseRequired):
 		writeError(w, http.StatusLocked, "lease_required", err.Error())
 	case errors.Is(err, lease.ErrLeaseNotFound), errors.Is(err, checkpoint.ErrCheckpointNotFound),
+		errors.Is(err, repometa.ErrNotFound),
 		errors.Is(err, driver.ErrRepoNotFound), errors.Is(err, driver.ErrBranchNotFound), errors.Is(err, driver.ErrRevisionNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, lease.ErrLeaseExpired):
@@ -748,6 +864,7 @@ func writeDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, driver.ErrRepoExists), errors.Is(err, driver.ErrBranchExists):
 		writeError(w, http.StatusConflict, "already_exists", err.Error())
 	case errors.Is(err, lease.ErrInvalidArgument), errors.Is(err, checkpoint.ErrInvalidArgument),
+		errors.Is(err, repometa.ErrInvalidArgument),
 		errors.Is(err, driver.ErrInvalidArgument), errors.Is(err, gitbridge.ErrInvalidArgument),
 		errors.Is(err, gitbridge.ErrInvalidPolicy), errors.Is(err, gitbridge.ErrForbiddenBranch),
 		errors.Is(err, gitbridge.ErrInvalidMountPath), errors.Is(err, gitbridge.ErrOverlappingMounts):

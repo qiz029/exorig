@@ -57,6 +57,7 @@ export interface CredentialProfileMetadata {
   is_default: boolean;
   last4?: string;
   status: CredentialStatus;
+  rate_limited_until?: string;
   active_workers?: number;
   created_at: string;
   updated_at: string;

@@ -609,6 +609,9 @@ export class DynamoDbTenantStore implements TenantStore {
           is_default: credential.is_default,
           last4: credential.last4,
           status: credential.status,
+          ...(credential.rate_limited_until
+            ? { rate_limited_until: credential.rate_limited_until }
+            : {}),
           created_at: credential.created_at,
           updated_at: credential.updated_at,
         },
@@ -752,6 +755,10 @@ export class DynamoDbTenantStore implements TenantStore {
       is_default: Boolean(item.is_default),
       last4: typeof item.last4 === 'string' ? item.last4 : undefined,
       status: String(item.status ?? 'active') as CredentialStatus,
+      ...(typeof item.rate_limited_until === 'string' &&
+      item.rate_limited_until.length > 0
+        ? { rate_limited_until: item.rate_limited_until }
+        : {}),
       created_at: String(item.created_at ?? ''),
       updated_at: String(item.updated_at ?? ''),
     };

@@ -47,6 +47,7 @@ import type {
   AcpStreamEvent,
   ApprovalEvent,
   CoordinatorEngine,
+  CredentialFailoverEvent,
 } from './coordinator.js';
 import type { StateTransitionEvent } from './state-machine.js';
 
@@ -254,6 +255,12 @@ export class ControlPlaneServer {
     this.coordinator.on('approval_resolved', (evt: ApprovalEvent) => {
       this.broadcastToTenant(evt.tenantId, evt);
     });
+    this.coordinator.on(
+      'worker_credential_failover',
+      (evt: CredentialFailoverEvent) => {
+        this.broadcastToTenant(evt.tenantId, evt);
+      },
+    );
     this.coordinator.on('state_changed', (evt: StateTransitionEvent) => {
       this.broadcastToTenant(evt.tenantId, {
         type: 'worker_state_changed',

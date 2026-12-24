@@ -163,7 +163,69 @@ export interface CoordinatorConfig {
   ) => Promise<
     { spent_usd_current_month: number; budget_usd_monthly: number } | undefined
   >;
+  markCredentialRateLimited?: (
+    tenantId: string,
+    credentialId: string,
+    cooldownMs?: number,
+  ) => Promise<string | undefined>;
+  selectFailoverCredential?: (
+    tenantId: string,
+    agentProfile: AgentProfileId,
+    excludeCredentialIds: string[],
+  ) => Promise<
+    | {
+        credential_id: string;
+        label: string;
+        provider: 'anthropic' | 'openai' | 'google';
+        auth_mode: 'api_key' | 'oauth_token' | 'auth_bundle';
+      }
+    | undefined
+  >;
   fetchFn?: typeof fetch;
+}
+
+export interface CredentialFailoverEvent {
+  type: 'worker_credential_failover';
+  tenantId: string;
+  workerId: string;
+  agentProfile: AgentProfileId;
+  previousCredentialId?: string;
+  previousCredentialLabel: string;
+  newCredentialId: string;
+  newCredentialLabel: string;
+  timestamp: string;
+}
+
+const RATE_LIMIT_PATTERN =
+  /\b429\b|rate[_\s-]?limit|too many requests|overloaded_error|usage limit|quota exceeded|hit your limit/i;
+
+export function isRateLimitError(textOrError: unknown): boolean {
+  if (!textOrError) return false;
+  if (typeof textOrError === 'string') {
+    return RATE_LIMIT_PATTERN.test(textOrError);
+  }
+  if (textOrError instanceof Error) {
+    const extra = textOrError as { code?: unknown; data?: unknown };
+    if (extra.code === 429) return true;
+    const combined = [
+      textOrError.name,
+      textOrError.message,
+      extra.data ? JSON.stringify(extra.data) : '',
+    ].join(' ');
+    return RATE_LIMIT_PATTERN.test(combined);
+  }
+  if (typeof textOrError === 'object') {
+    const obj = textOrError as Record<string, unknown>;
+    if (obj.code === 429 || obj.status === 429) return true;
+    const parts: string[] = [];
+    for (const key of ['error', 'message', 'output', 'stderr', 'summary', 'stopReason', 'reason']) {
+      const val = obj[key];
+      if (typeof val === 'string') parts.push(val);
+      else if (val && typeof val === 'object') parts.push(JSON.stringify(val));
+    }
+    return parts.length > 0 && RATE_LIMIT_PATTERN.test(parts.join(' '));
+  }
+  return false;
 }
 
 export interface ApprovalEvent {
@@ -313,6 +375,8 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly resolveWorkerPushTarget?: CoordinatorConfig['resolveWorkerPushTarget'];
   private readonly createPullRequest?: CoordinatorConfig['createPullRequest'];
   private readonly recordUsageUsd?: CoordinatorConfig['recordUsageUsd'];
+  private readonly markCredentialRateLimited?: CoordinatorConfig['markCredentialRateLimited'];
+  private readonly selectFailoverCredential?: CoordinatorConfig['selectFailoverCredential'];
   private readonly fetchFn: typeof fetch;
   private readonly workers = new Map<string, WorkerRuntime>();
   private readonly snapshottingWorkers = new Set<string>();
@@ -344,6 +408,8 @@ export class CoordinatorEngine extends EventEmitter {
     this.resolveWorkerPushTarget = config.resolveWorkerPushTarget;
     this.createPullRequest = config.createPullRequest;
     this.recordUsageUsd = config.recordUsageUsd;
+    this.markCredentialRateLimited = config.markCredentialRateLimited;
+    this.selectFailoverCredential = config.selectFailoverCredential;
     this.fetchFn = config.fetchFn ?? fetch;
   }
 
@@ -761,18 +827,14 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     try {
-      const res = await rt.client.sessionPrompt({
-        sessionId: rt.record.acpSessionId,
-        prompt: [{ type: 'text', text }],
-        profile: rt.record.agentProfile,
-      });
+      const res = await this.executePromptWithRateLimitFailover(rt, text);
 
       rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
       await this.captureSnapshot(rt, 'turn_completed');
       return res;
     } catch (err) {
       const probe = await this.probeSidecarSession(rt);
-      if (probe.reachable) {
+      if (probe.reachable && !isRateLimitError(err)) {
         rt.client = undefined;
         this.emit('worker_reconnecting', {
           workerId: rt.record.workerId,
@@ -1541,16 +1603,18 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.objective.trim().length > 0
     ) {
       try {
-        const res = await rt.client.sessionPrompt({
-          sessionId: rt.record.acpSessionId,
-          profile: rt.record.agentProfile,
-          prompt: [{ type: 'text', text: rt.record.objective }],
-        });
+        const res = await this.executePromptWithRateLimitFailover(
+          rt,
+          rt.record.objective,
+        );
         rt.completedSteps.push(
           `objective:${rt.record.objective.slice(0, 80)} (${res.stopReason})`,
         );
         await this.captureSnapshot(rt, 'turn_completed');
       } catch (err) {
+        if (isRateLimitError(err)) {
+          throw err;
+        }
         const probe = await this.probeSidecarSession(rt);
         if (probe.reachable) {
           // Sidecar / agent subprocess is still alive — keep worker running and reconnect in background!
@@ -1579,6 +1643,148 @@ export class CoordinatorEngine extends EventEmitter {
         throw err;
       }
     }
+  }
+
+  private async executePromptWithRateLimitFailover(
+    rt: WorkerRuntime,
+    text: string,
+  ): Promise<AcpSessionPromptResult> {
+    const MAX_FAILOVERS = 5;
+    const triedCredIds: string[] = [];
+    const initialCredId = rt.record.credential_id ?? rt.record.credentialId;
+    if (initialCredId) {
+      triedCredIds.push(initialCredId);
+    }
+
+    for (let attempt = 0; attempt <= MAX_FAILOVERS; attempt++) {
+      if (!rt.client || !rt.record.acpSessionId) {
+        throw new Error(
+          `Worker "${rt.record.workerId}" does not have an active ACP session`,
+        );
+      }
+
+      let rateLimitErr: unknown;
+      try {
+        const res = await rt.client.sessionPrompt({
+          sessionId: rt.record.acpSessionId,
+          profile: rt.record.agentProfile,
+          prompt: [{ type: 'text', text }],
+        });
+        if (!isRateLimitError(res)) {
+          return res;
+        }
+        rateLimitErr = new Error(
+          `Rate limit detected in agent turn response: ${JSON.stringify(res)}`,
+        );
+      } catch (err) {
+        if (!isRateLimitError(err)) {
+          throw err;
+        }
+        rateLimitErr = err;
+      }
+
+      const currentCredId = rt.record.credential_id ?? rt.record.credentialId;
+      const oldLabel =
+        rt.record.credential_label ?? currentCredId ?? 'current account';
+
+      if (currentCredId && this.markCredentialRateLimited) {
+        await this.markCredentialRateLimited(rt.record.tenantId, currentCredId);
+      }
+
+      if (
+        !this.resolveCredentialPayload ||
+        !rt.sidecarHttpUrl ||
+        !this.selectFailoverCredential
+      ) {
+        throw rateLimitErr;
+      }
+
+      if (attempt >= MAX_FAILOVERS) {
+        const exhaustedMsg = `All configured accounts for ${rt.record.agentProfile} are currently rate-limited (exceeded ${MAX_FAILOVERS} failovers); retry later or add another account.`;
+        this.appendLog(rt, 'hub', 'error', exhaustedMsg);
+        await this.persistWorker(rt);
+        throw new Error(exhaustedMsg);
+      }
+
+      let switched = false;
+      while (attempt < MAX_FAILOVERS) {
+        const nextCred = await this.selectFailoverCredential(
+          rt.record.tenantId,
+          rt.record.agentProfile,
+          triedCredIds,
+        );
+        if (!nextCred) {
+          const exhaustedMsg = `All configured accounts for ${rt.record.agentProfile} are currently rate-limited; retry later or add another account.`;
+          this.appendLog(rt, 'hub', 'error', exhaustedMsg);
+          await this.persistWorker(rt);
+          throw new Error(exhaustedMsg);
+        }
+
+        triedCredIds.push(nextCred.credential_id);
+        const payload = await this.resolveCredentialPayload(
+          rt.record.tenantId,
+          rt.record.agentProfile,
+          nextCred.credential_id,
+        );
+        if (!payload) {
+          continue;
+        }
+
+        const sidecarAuthMode =
+          payload.auth_mode === 'api_key' ? 'api_key' : 'oauth_subscription';
+        await this.postSidecarJsonResponse(
+          rt.sidecarHttpUrl,
+          '/credentials',
+          rt.sidecarAuthToken,
+          {
+            provider: payload.provider,
+            auth_mode: sidecarAuthMode,
+            secret_payload: payload.secret_value,
+          },
+          [payload.secret_value],
+        );
+
+        rt.record.credentialId = nextCred.credential_id;
+        rt.record.credential_id = nextCred.credential_id;
+        rt.record.credential_label = nextCred.label;
+        const nowIso = new Date().toISOString();
+        rt.record.updatedAt = nowIso;
+
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Rate limit hit on "${oldLabel}"; switched to "${nextCred.label}" and retrying turn...`,
+        );
+        await this.persistWorker(rt);
+
+        this.emit('worker_credential_failover', {
+          type: 'worker_credential_failover',
+          tenantId: rt.record.tenantId,
+          workerId: rt.record.workerId,
+          agentProfile: rt.record.agentProfile,
+          previousCredentialId: currentCredId,
+          previousCredentialLabel: oldLabel,
+          newCredentialId: nextCred.credential_id,
+          newCredentialLabel: nextCred.label,
+          timestamp: nowIso,
+        } satisfies CredentialFailoverEvent);
+
+        switched = true;
+        break;
+      }
+
+      if (!switched) {
+        const exhaustedMsg = `All configured accounts for ${rt.record.agentProfile} are currently rate-limited; retry later or add another account.`;
+        this.appendLog(rt, 'hub', 'error', exhaustedMsg);
+        await this.persistWorker(rt);
+        throw new Error(exhaustedMsg);
+      }
+    }
+
+    throw new Error(
+      `All configured accounts for ${rt.record.agentProfile} are currently rate-limited.`,
+    );
   }
 
   private createBoundAcpClient(rt: WorkerRuntime, wsUrl: string): AcpClient {

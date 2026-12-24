@@ -334,7 +334,7 @@ async function main(): Promise<void> {
       ? autoSnapshotMinutesRaw
       : 30;
 
-  const coordinator = new CoordinatorEngine({
+  const coordinator: CoordinatorEngine = new CoordinatorEngine({
     machineProvider,
     snapshotStore,
     workerStore,
@@ -442,6 +442,20 @@ async function main(): Promise<void> {
       githubService.createPullRequestForRepo(tenantId, params),
     recordUsageUsd: (tenantId, deltaUsd) =>
       tenantService.recordUsageUsd(tenantId, deltaUsd),
+    markCredentialRateLimited: (tenantId, credentialId, cooldownMs) =>
+      tenantService.markCredentialRateLimited(
+        tenantId,
+        credentialId,
+        cooldownMs,
+      ),
+    selectFailoverCredential: (tenantId, agentProfile, excludeCredentialIds) =>
+      tenantService.selectCredentialForWorker(
+        tenantId,
+        agentProfile,
+        'auto',
+        coordinator.countActiveWorkersByCredential(tenantId),
+        excludeCredentialIds,
+      ),
   });
 
   const hydratedWorkers = await coordinator.hydrate();

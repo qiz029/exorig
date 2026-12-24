@@ -136,6 +136,8 @@ function validateCredentialSecret(
   return raw;
 }
 
+const DEFAULT_CREDENTIAL_COOLDOWN_MS = 15 * 60_000;
+
 export class TenantService {
   private readonly store: TenantStore;
   private readonly identityAdmin?: IdentityAdmin;
@@ -145,6 +147,7 @@ export class TenantService {
   private readonly defaultBudgetUsdMonthly: number;
   private readonly defaultMaxConcurrentMachines: number;
   private readonly defaultInviteTtlHours: number;
+  private readonly rateLimitedUntil = new Map<string, number>();
 
   constructor(config: TenantServiceConfig) {
     this.store = config.store;
@@ -547,10 +550,20 @@ export class TenantService {
         : undefined;
 
     const list = await this.store.listCredentials(tenantId, provider);
-    const enriched = list.map((c) => ({
-      ...c,
-      active_workers: activeWorkerCounts?.get(c.credential_id) ?? 0,
-    }));
+    const nowMs = Date.now();
+    const enriched = list.map((c) => {
+      const cooldownIso = this.getActiveCooldownIso(c, nowMs);
+      const copy: CredentialProfileMetadata = {
+        ...c,
+        active_workers: activeWorkerCounts?.get(c.credential_id) ?? 0,
+      };
+      if (cooldownIso) {
+        copy.rate_limited_until = cooldownIso;
+      } else {
+        delete copy.rate_limited_until;
+      }
+      return copy;
+    });
 
     enriched.sort((a, b) => {
       if (a.provider !== b.provider) {
@@ -760,16 +773,49 @@ export class TenantService {
   }
 
   /**
-   * Selects a credential profile for launching a worker:
+   * Marks a credential as temporarily rate-limited for `cooldownMs` (default 15m)
+   * so automatic account selection & 429 failover skip it until cooldown expires.
+   */
+  async markCredentialRateLimited(
+    tenantId: string,
+    credentialId: string,
+    cooldownMs = DEFAULT_CREDENTIAL_COOLDOWN_MS,
+  ): Promise<string | undefined> {
+    if (!credentialId || credentialId.trim().length === 0) return undefined;
+    const effectiveCooldownMs =
+      Number.isFinite(cooldownMs) && cooldownMs > 0
+        ? cooldownMs
+        : DEFAULT_CREDENTIAL_COOLDOWN_MS;
+    const untilMs = Date.now() + effectiveCooldownMs;
+    const untilIso = new Date(untilMs).toISOString();
+    this.rateLimitedUntil.set(
+      this.cooldownKey(tenantId, credentialId),
+      untilMs,
+    );
+
+    const existing = await this.store.getCredential(tenantId, credentialId);
+    if (existing) {
+      await this.store.putCredential({
+        ...existing,
+        rate_limited_until: untilIso,
+        updated_at: new Date().toISOString(),
+      });
+    }
+    return untilIso;
+  }
+
+  /**
+   * Selects a credential profile for launching or failing over a worker:
    * - Explicit credentialId: verifies it belongs to tenantId and matches the agent's provider.
-   * - 'auto' (or omitted): picks the active credential for that provider with the FEWEST
-   *   active workers (load-balancing across multiple subscriptions), tie-breaking on is_default.
+   * - 'auto' (or omitted): picks the active, non-cooling-down credential for that provider
+   *   (excluding `excludeCredentialIds`) with the FEWEST active workers, tie-breaking on is_default.
    */
   async selectCredentialForWorker(
     tenantId: string,
     agentProfile: AgentProfileId,
     requestedCredentialId: string | undefined,
     activeWorkerCounts: ReadonlyMap<string, number>,
+    excludeCredentialIds?: readonly string[],
   ): Promise<SelectedWorkerCredential | undefined> {
     const expectedProvider = providerForAgentProfile(agentProfile);
 
@@ -802,9 +848,16 @@ export class TenantService {
       };
     }
 
+    const excludeSet = new Set(excludeCredentialIds ?? []);
+    const nowMs = Date.now();
     const candidates = (
       await this.store.listCredentials(tenantId, expectedProvider)
-    ).filter((c) => c.status === 'active');
+    ).filter(
+      (c) =>
+        c.status === 'active' &&
+        !excludeSet.has(c.credential_id) &&
+        !this.getActiveCooldownIso(c, nowMs),
+    );
 
     if (candidates.length === 0) {
       return undefined;
@@ -829,6 +882,31 @@ export class TenantService {
       provider: chosen.provider,
       auth_mode: chosen.auth_mode,
     };
+  }
+
+  private cooldownKey(tenantId: string, credentialId: string): string {
+    return `${tenantId}::${credentialId}`;
+  }
+
+  private getActiveCooldownIso(
+    cred: CredentialProfileMetadata,
+    nowMs: number,
+  ): string | undefined {
+    const memUntil =
+      this.rateLimitedUntil.get(
+        this.cooldownKey(cred.tenant_id, cred.credential_id),
+      ) ?? 0;
+    const storedUntil = cred.rate_limited_until
+      ? Date.parse(cred.rate_limited_until)
+      : 0;
+    const maxUntil = Math.max(
+      Number.isFinite(memUntil) ? memUntil : 0,
+      Number.isFinite(storedUntil) ? storedUntil : 0,
+    );
+    if (maxUntil > nowMs) {
+      return new Date(maxUntil).toISOString();
+    }
+    return undefined;
   }
 
   /**

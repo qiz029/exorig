@@ -18,6 +18,7 @@ import (
 	"github.com/exorig/l2-vcs-gateway/internal/driver"
 	"github.com/exorig/l2-vcs-gateway/internal/gitbridge"
 	"github.com/exorig/l2-vcs-gateway/internal/lease"
+	"github.com/exorig/l2-vcs-gateway/internal/repometa"
 )
 
 func makeTestJWT(secret []byte, claims map[string]any) string {
@@ -352,5 +353,125 @@ func TestHTTPProjectMultiRepoBridgeEndpoints(t *testing.T) {
 	}
 	if bytes.Contains(impWithTokRec.Body.Bytes(), []byte(secretTok)) {
 		t.Fatalf("SECURITY VIOLATION: response echoed X-Git-Auth-Token")
+	}
+}
+
+func TestHealthzStoreReportingAndDurableRepoMetaAcrossRestart(t *testing.T) {
+	sharedRepoMeta := repometa.NewMemoryStore()
+	sharedCPStore := checkpoint.NewMemoryStore()
+
+	// Server instance #1 (before Hub restart).
+	vcs1 := driver.NewMemoryDriver()
+	cpMgr1 := checkpoint.NewManager(sharedCPStore)
+	srv1 := New(Config{
+		Driver:              vcs1,
+		Checkpoints:         cpMgr1,
+		Bridge:              gitbridge.NewBridge(vcs1, cpMgr1, "s3://exorig-artifacts"),
+		RepoMeta:            sharedRepoMeta,
+		DriverName:          "memory",
+		LeaseStoreName:      "dynamodb",
+		CheckpointStoreName: "dynamodb",
+		RepoMetaStoreName:   "s3",
+		Auth:                AuthConfig{AllowTenantHeader: true},
+	})
+
+	// 1. /healthz reports durable store modes cleanly.
+	hRec := doReq(t, srv1, http.MethodGet, "/healthz", nil, nil)
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /healthz, got %d", hRec.Code)
+	}
+	var health map[string]any
+	if err := json.Unmarshal(hRec.Body.Bytes(), &health); err != nil {
+		t.Fatal(err)
+	}
+	if health["lease_store"] != "dynamodb" || health["checkpoint_store"] != "dynamodb" || health["repo_meta_store"] != "s3" {
+		t.Fatalf("unexpected /healthz store fields: %+v", health)
+	}
+
+	// 2. Register repo, commit, create checkpoint, and export to bare repo.
+	headers := map[string]string{"X-Tenant-Id": "tenant-durable"}
+	rec := doReq(t, srv1, http.MethodPost, "/v1/repos", headers, map[string]any{
+		"repo_id":        "ws-durable",
+		"default_branch": "main",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("InitRepo failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doReq(t, srv1, http.MethodPost, "/v1/repos/ws-durable/commits", headers, map[string]any{
+		"branch":    "main",
+		"worker_id": "w1",
+		"task_id":   "t1",
+		"message":   "commit v1",
+		"files":     map[string]string{"README.md": "hello durable\n"},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("Commit failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var cRes driver.CommitResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &cRes)
+
+	rec = doReq(t, srv1, http.MethodPost, "/v1/checkpoints", headers, map[string]any{
+		"id":          "cp-durable-1",
+		"repo_id":     "ws-durable",
+		"branch":      "main",
+		"revision":    cRes.Revision,
+		"task_id":     "t1",
+		"agent_id":    "w1",
+		"intent":      "Durable checkpoint",
+		"summary":     "Persists across Hub restart",
+		"test_status": "passed",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("CreateCheckpoint failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	bareDir := filepath.Join(t.TempDir(), "durable-out.git")
+	if err := os.MkdirAll(bareDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "--bare", "--initial-branch=main", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v %s", err, string(out))
+	}
+	rec = doReq(t, srv1, http.MethodPost, "/v1/bridge/export", headers, map[string]any{
+		"checkpoint_id":     "cp-durable-1",
+		"target_git_url":    bareDir,
+		"base_branch":       "main",
+		"large_file_policy": "inline",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Bridge export failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Simulate Hub container restart: brand-new Server with fresh empty MemoryDriver,
+	//    backed by the durable CheckpointStore and RepoMetaStore!
+	vcs2 := driver.NewMemoryDriver()
+	cpMgr2 := checkpoint.NewManager(sharedCPStore)
+	srv2 := New(Config{
+		Driver:              vcs2,
+		Checkpoints:         cpMgr2,
+		Bridge:              gitbridge.NewBridge(vcs2, cpMgr2, "s3://exorig-artifacts"),
+		RepoMeta:            sharedRepoMeta,
+		DriverName:          "memory",
+		LeaseStoreName:      "dynamodb",
+		CheckpointStoreName: "dynamodb",
+		RepoMetaStoreName:   "s3",
+		Auth:                AuthConfig{AllowTenantHeader: true},
+	})
+
+	// Checkpoints survive restart.
+	cpListRec := doReq(t, srv2, http.MethodGet, "/v1/checkpoints", headers, nil)
+	if cpListRec.Code != http.StatusOK || !bytes.Contains(cpListRec.Body.Bytes(), []byte("cp-durable-1")) {
+		t.Fatalf("expected checkpoint to survive restart, got %d %s", cpListRec.Code, cpListRec.Body.String())
+	}
+
+	// Repo manifest and export history survive restart.
+	reposRec := doReq(t, srv2, http.MethodGet, "/v1/repos", headers, nil)
+	if reposRec.Code != http.StatusOK || !bytes.Contains(reposRec.Body.Bytes(), []byte("ws-durable")) {
+		t.Fatalf("expected repo manifest to survive restart, got %d %s", reposRec.Code, reposRec.Body.String())
+	}
+	repoRec := doReq(t, srv2, http.MethodGet, "/v1/repos/ws-durable", headers, nil)
+	if repoRec.Code != http.StatusOK || !bytes.Contains(repoRec.Body.Bytes(), []byte("exorig/cp-cp-durable-1")) {
+		t.Fatalf("expected export metadata to survive restart, got %d %s", repoRec.Code, repoRec.Body.String())
 	}
 }
