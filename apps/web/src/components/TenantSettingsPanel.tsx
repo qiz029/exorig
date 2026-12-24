@@ -25,6 +25,11 @@ import type {
   TenantProfile,
 } from '../types/exorig';
 import { GitHubConnectionCard } from './GitHubConnectionCard';
+import {
+  normalizeIntegerDraftOnBlur,
+  sanitizeIntegerDraft,
+  validateIntegerDraft,
+} from '../utils/numericInput';
 
 interface TenantSettingsPanelProps {
   tenant: TenantProfile;
@@ -115,13 +120,13 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   onSaveGitHubPat,
   onDeleteGitHubPat,
 }) => {
-  const [budgetCap, setBudgetCap] = useState<number>(tenant.budget_usd_monthly);
-  const [maxWorkers, setMaxWorkers] = useState<number>(tenant.max_concurrent_machines);
+  const [budgetCapDraft, setBudgetCapDraft] = useState<string>(String(tenant.budget_usd_monthly));
+  const [maxWorkersDraft, setMaxWorkersDraft] = useState<string>(String(tenant.max_concurrent_machines));
   const [savingQuota, setSavingQuota] = useState(false);
 
-  const [inviteBudget, setInviteBudget] = useState<number>(150);
-  const [inviteMaxWorkers, setInviteMaxWorkers] = useState<number>(4);
-  const [inviteExpiresHours, setInviteExpiresHours] = useState<number>(72);
+  const [inviteBudgetDraft, setInviteBudgetDraft] = useState<string>('150');
+  const [inviteMaxWorkersDraft, setInviteMaxWorkersDraft] = useState<string>('4');
+  const [inviteExpiresHoursDraft, setInviteExpiresHoursDraft] = useState<string>('72');
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -141,8 +146,8 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    setBudgetCap(tenant.budget_usd_monthly);
-    setMaxWorkers(tenant.max_concurrent_machines);
+    setBudgetCapDraft(String(tenant.budget_usd_monthly));
+    setMaxWorkersDraft(String(tenant.max_concurrent_machines));
   }, [tenant.budget_usd_monthly, tenant.max_concurrent_machines]);
 
   const openAddDrawer = (provider: CredentialProvider) => {
@@ -271,15 +276,30 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
   const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
+    const budgetCheck = validateIntegerDraft(budgetCapDraft, 'Monthly USD Hard Cap', 25, 5000);
+    if (!budgetCheck.ok) {
+      setErrorMsg(budgetCheck.error);
+      return;
+    }
+    const workersCheck = validateIntegerDraft(maxWorkersDraft, 'Max Concurrent Machines', 1, 32);
+    if (!workersCheck.ok) {
+      setErrorMsg(workersCheck.error);
+      return;
+    }
+
     setSavingQuota(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
       await onUpdateTenant({
-        budget_usd_monthly: budgetCap,
-        max_concurrent_machines: maxWorkers,
+        budget_usd_monthly: budgetCheck.value,
+        max_concurrent_machines: workersCheck.value,
       });
-      setStatusMsg(`Saved workspace limits: $${budgetCap}/mo cap, max ${maxWorkers} concurrent machines.`);
+      setBudgetCapDraft(String(budgetCheck.value));
+      setMaxWorkersDraft(String(workersCheck.value));
+      setStatusMsg(
+        `Saved workspace limits: $${budgetCheck.value}/mo cap, max ${workersCheck.value} concurrent machines.`,
+      );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update workspace limits');
     } finally {
@@ -289,14 +309,30 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
+    const budgetCheck = validateIntegerDraft(inviteBudgetDraft, 'Invite Monthly Budget', 25, 2000);
+    if (!budgetCheck.ok) {
+      setErrorMsg(budgetCheck.error);
+      return;
+    }
+    const workersCheck = validateIntegerDraft(inviteMaxWorkersDraft, 'Invite Max Machines', 1, 16);
+    if (!workersCheck.ok) {
+      setErrorMsg(workersCheck.error);
+      return;
+    }
+    const hoursCheck = validateIntegerDraft(inviteExpiresHoursDraft, 'Invite Expiry (hours)', 1, 720);
+    if (!hoursCheck.ok) {
+      setErrorMsg(hoursCheck.error);
+      return;
+    }
+
     setCreatingInvite(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
       const created = await onCreateInvite({
-        budget_usd_monthly: inviteBudget,
-        max_concurrent_machines: inviteMaxWorkers,
-        expires_in_hours: inviteExpiresHours,
+        budget_usd_monthly: budgetCheck.value,
+        max_concurrent_machines: workersCheck.value,
+        expires_in_hours: hoursCheck.value,
       });
       setStatusMsg(`Generated single-use invite code ${created.code}.`);
     } catch (err: unknown) {
@@ -692,13 +728,14 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
           <label className="space-y-1.5 text-xs">
             <span className="text-slate-300 font-medium">Monthly USD Hard Cap</span>
             <input
-              type="number"
-              min={25}
-              max={5000}
-              step={5}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
               disabled={!isAdmin || savingQuota}
-              value={budgetCap}
-              onChange={(e) => setBudgetCap(Number(e.target.value))}
+              value={budgetCapDraft}
+              onChange={(e) => setBudgetCapDraft(sanitizeIntegerDraft(e.target.value))}
+              onBlur={() => setBudgetCapDraft((prev) => normalizeIntegerDraftOnBlur(prev, 25, 5000))}
+              placeholder="150"
               className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white disabled:opacity-50 focus:outline-none focus:border-cyan-500"
             />
           </label>
@@ -706,12 +743,14 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
           <label className="space-y-1.5 text-xs">
             <span className="text-slate-300 font-medium">Max Concurrent Machines</span>
             <input
-              type="number"
-              min={1}
-              max={32}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
               disabled={!isAdmin || savingQuota}
-              value={maxWorkers}
-              onChange={(e) => setMaxWorkers(Number(e.target.value))}
+              value={maxWorkersDraft}
+              onChange={(e) => setMaxWorkersDraft(sanitizeIntegerDraft(e.target.value))}
+              onBlur={() => setMaxWorkersDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 32))}
+              placeholder="4"
               className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white disabled:opacity-50 focus:outline-none focus:border-cyan-500"
             />
           </label>
@@ -759,11 +798,13 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <label className="space-y-1 text-xs">
                 <span className="text-slate-300">Monthly Budget ($)</span>
                 <input
-                  type="number"
-                  min={25}
-                  max={2000}
-                  value={inviteBudget}
-                  onChange={(e) => setInviteBudget(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={inviteBudgetDraft}
+                  onChange={(e) => setInviteBudgetDraft(sanitizeIntegerDraft(e.target.value))}
+                  onBlur={() => setInviteBudgetDraft((prev) => normalizeIntegerDraftOnBlur(prev, 25, 2000))}
+                  placeholder="150"
                   className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-white"
                 />
               </label>
@@ -771,11 +812,13 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <label className="space-y-1 text-xs">
                 <span className="text-slate-300">Max Machines</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={16}
-                  value={inviteMaxWorkers}
-                  onChange={(e) => setInviteMaxWorkers(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={inviteMaxWorkersDraft}
+                  onChange={(e) => setInviteMaxWorkersDraft(sanitizeIntegerDraft(e.target.value))}
+                  onBlur={() => setInviteMaxWorkersDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 16))}
+                  placeholder="4"
                   className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-white"
                 />
               </label>
@@ -783,11 +826,13 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <label className="space-y-1 text-xs">
                 <span className="text-slate-300">Expires In (hours)</span>
                 <input
-                  type="number"
-                  min={1}
-                  max={720}
-                  value={inviteExpiresHours}
-                  onChange={(e) => setInviteExpiresHours(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={inviteExpiresHoursDraft}
+                  onChange={(e) => setInviteExpiresHoursDraft(sanitizeIntegerDraft(e.target.value))}
+                  onBlur={() => setInviteExpiresHoursDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 720))}
+                  placeholder="72"
                   className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-white"
                 />
               </label>

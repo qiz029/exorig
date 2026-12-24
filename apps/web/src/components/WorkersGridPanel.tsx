@@ -28,6 +28,10 @@ import type {
   WorkerRecord,
   WorkerState,
 } from '../types/exorig';
+import {
+  normalizeIntegerDraftOnBlur,
+  sanitizeIntegerDraft,
+} from '../utils/numericInput';
 
 interface WorkersGridPanelProps {
   workers: WorkerRecord[];
@@ -172,6 +176,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     ttl_idle_minutes: 20,
     ttl_max_minutes: 240,
   });
+  const [ttlIdleDraft, setTtlIdleDraft] = useState<string>('20');
 
   React.useEffect(() => {
     if (externalOpenSpawn) {
@@ -208,10 +213,15 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
   const handleSpawnSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSpawnWorker({ ...spawnForm, project_id: activeProjectId });
+    const parsedTtl = Number.parseInt(ttlIdleDraft, 10);
+    const ttlIdleMinutes =
+      Number.isFinite(parsedTtl) ? Math.min(120, Math.max(5, parsedTtl)) : spawnForm.ttl_idle_minutes;
+    onSpawnWorker({ ...spawnForm, ttl_idle_minutes: ttlIdleMinutes, project_id: activeProjectId });
     setSpawnModalOpen(false);
+    setTtlIdleDraft(String(ttlIdleMinutes));
     setSpawnForm((prev) => ({
       ...prev,
+      ttl_idle_minutes: ttlIdleMinutes,
       name: `agent-${Math.floor(10 + Math.random() * 89)}`,
     }));
   };
@@ -613,11 +623,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     <label className="space-y-1">
                       <span className="text-slate-400">Idle Auto-Stop (m)</span>
                       <input
-                        type="number"
-                        min={5}
-                        max={120}
-                        value={spawnForm.ttl_idle_minutes}
-                        onChange={(e) => setSpawnForm({ ...spawnForm, ttl_idle_minutes: Number(e.target.value) })}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={ttlIdleDraft}
+                        onChange={(e) => setTtlIdleDraft(sanitizeIntegerDraft(e.target.value))}
+                        onBlur={() => setTtlIdleDraft((prev) => normalizeIntegerDraftOnBlur(prev, 5, 120))}
+                        placeholder="20"
                         className="w-full px-2.5 py-1.5 rounded bg-[#090b10] border border-slate-700 font-mono text-slate-100"
                       />
                     </label>

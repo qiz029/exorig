@@ -1,12 +1,21 @@
 import React, { useMemo, useState } from 'react';
-import { FolderPlus, GitBranch, Lock, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  FolderPlus,
+  GitBranch,
+  Lock,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   AddRepoInput,
-  AgentType,
   CreateProjectInput,
   GitHubAccessibleRepo,
   LargeFilePolicy,
-  MachinePreset,
 } from '../types/exorig';
 
 interface NewProjectModalProps {
@@ -16,11 +25,23 @@ interface NewProjectModalProps {
   onCreate: (input: CreateProjectInput) => Promise<void>;
 }
 
-const PRESETS: Array<{ id: MachinePreset; title: string; subtitle: string; price: string }> = [
-  { id: 'code-cpu', title: 'Code CPU', subtitle: 'Linux · 4 vCPU · Headless', price: '~$0.18/h' },
-  { id: 'gpu-render', title: 'GPU Render', subtitle: 'Linux · L4 GPU · Headless', price: '~$0.98/h' },
-  { id: 'desktop-gpu', title: 'Desktop GPU', subtitle: 'Windows · L4 GPU · Remote Desktop', price: '~$1.35/h' },
-];
+interface DraftRepoRow extends AddRepoInput {
+  id: string;
+  custom: boolean;
+  showAdvanced: boolean;
+}
+
+let nextDraftRepoSeq = 1;
+function makeDraftId(): string {
+  nextDraftRepoSeq += 1;
+  return `draft-repo-${nextDraftRepoSeq}`;
+}
+
+function inferAliasFromUrl(gitUrl: string): string {
+  const cleaned = gitUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
+  const seg = cleaned.split(/[/:]/).pop() ?? '';
+  return seg.replace(/[^a-zA-Z0-9._-]/g, '') || 'repo';
+}
 
 export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   open,
@@ -30,12 +51,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [preset, setPreset] = useState<MachinePreset>('code-cpu');
-  const [agent, setAgent] = useState<AgentType>('claude-code');
   const [repoSearch, setRepoSearch] = useState('');
-  const [repos, setRepos] = useState<AddRepoInput[]>([
-    { alias: 'app', git_url: '', default_branch: 'main', mount_path: 'app', large_file_policy: 'inline' },
-  ]);
+  const [repos, setRepos] = useState<DraftRepoRow[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -45,47 +62,57 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     return githubRepos.filter((r) => r.full_name.toLowerCase().includes(q));
   }, [githubRepos, repoSearch]);
 
-  const handlePickGitHubRepo = (ghRepo: GitHubAccessibleRepo) => {
+  const selectedGitUrls = useMemo(
+    () => new Set(repos.map((r) => r.git_url.trim().toLowerCase()).filter(Boolean)),
+    [repos],
+  );
+
+  const handleToggleGitHubRepo = (ghRepo: GitHubAccessibleRepo) => {
+    const targetUrl = ghRepo.clone_url.trim().toLowerCase();
     setRepos((prev) => {
-      const nextEntry: AddRepoInput = {
-        alias: ghRepo.name,
-        git_url: ghRepo.clone_url,
-        default_branch: ghRepo.default_branch || 'main',
-        mount_path: ghRepo.name,
-        large_file_policy: 'inline',
-      };
-      // Replace first empty row if present, else append if not already selected
-      if (prev.some((r) => r.git_url === ghRepo.clone_url)) {
-        return prev;
+      if (prev.some((r) => r.git_url.trim().toLowerCase() === targetUrl)) {
+        return prev.filter((r) => r.git_url.trim().toLowerCase() !== targetUrl);
       }
-      if (prev.length === 1 && !prev[0].git_url.trim()) {
-        return [nextEntry];
-      }
-      return [...prev, nextEntry];
+      return [
+        ...prev,
+        {
+          id: makeDraftId(),
+          alias: ghRepo.name,
+          git_url: ghRepo.clone_url,
+          default_branch: ghRepo.default_branch || 'main',
+          mount_path: ghRepo.name,
+          large_file_policy: 'inline',
+          custom: false,
+          showAdvanced: false,
+        },
+      ];
     });
   };
 
   if (!open) return null;
 
-  const updateRepo = (index: number, patch: Partial<AddRepoInput>) => {
-    setRepos((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  const updateRepo = (id: string, patch: Partial<DraftRepoRow>) => {
+    setRepos((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
-  const addRepoRow = () => {
+  const addCustomRepoRow = () => {
     setRepos((prev) => [
       ...prev,
       {
-        alias: `repo-${prev.length + 1}`,
+        id: makeDraftId(),
+        alias: '',
         git_url: '',
         default_branch: 'main',
-        mount_path: `repo-${prev.length + 1}`,
-        large_file_policy: 'manifest-pointer',
+        mount_path: '',
+        large_file_policy: 'inline',
+        custom: true,
+        showAdvanced: false,
       },
     ]);
   };
 
-  const removeRepoRow = (index: number) => {
-    setRepos((prev) => prev.filter((_, i) => i !== index));
+  const removeRepoRow = (id: string) => {
+    setRepos((prev) => prev.filter((r) => r.id !== id));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -94,27 +121,33 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     setSubmitting(true);
     setError(null);
     try {
-      const cleanedRepos = repos
+      const cleanedRepos: AddRepoInput[] = repos
         .filter((r) => r.git_url.trim() !== '')
-        .map((r) => ({
-          alias: r.alias.trim() || 'repo',
-          git_url: r.git_url.trim(),
-          default_branch: r.default_branch.trim() || 'main',
-          mount_path: r.mount_path.trim().replace(/^\/+/, '') || r.alias.trim() || 'repo',
-          large_file_policy: r.large_file_policy,
-        }));
+        .map((r) => {
+          const fallbackAlias = inferAliasFromUrl(r.git_url);
+          const alias = r.alias.trim() || fallbackAlias;
+          const mountPath = r.mount_path.trim().replace(/^\/+/, '') || alias;
+          return {
+            alias,
+            git_url: r.git_url.trim(),
+            default_branch: r.default_branch.trim() || 'main',
+            mount_path: mountPath,
+            large_file_policy: r.large_file_policy,
+          };
+        });
+      // Pass safe defaults silently for API backward compatibility; machine & agent
+      // choices happen when launching an Agent (+ New Agent), not at Project creation.
       await onCreate({
         name: name.trim(),
         description: description.trim() || undefined,
-        default_machine_preset: preset,
-        default_agent: agent,
+        default_machine_preset: 'code-cpu',
+        default_agent: 'claude-code',
         repos: cleanedRepos,
       });
       setName('');
       setDescription('');
-      setRepos([
-        { alias: 'app', git_url: '', default_branch: 'main', mount_path: 'app', large_file_policy: 'inline' },
-      ]);
+      setRepoSearch('');
+      setRepos([]);
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to create project');
@@ -134,45 +167,35 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             <div>
               <h3 className="text-sm font-semibold text-white">New Project</h3>
               <p className="text-xs text-slate-400">
-                Each project has its own coordinator stream, mounted Git repositories, agents &amp; checkpoints
+                Group mounted repositories, coordinator activity, and checkpoints — no machines are provisioned until you launch an agent
               </p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-5 text-xs">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-5 space-y-4 text-xs">
           {error && (
             <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-rose-200">{error}</div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <label className="space-y-1.5">
-              <span className="text-slate-300 font-medium">Project Name</span>
-              <input
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Studio Pipeline"
-                className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
-              />
-            </label>
-
-            <label className="space-y-1.5">
-              <span className="text-slate-300 font-medium">Default Agent</span>
-              <select
-                value={agent}
-                onChange={(e) => setAgent(e.target.value as AgentType)}
-                className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 font-mono focus:outline-none focus:border-cyan-500"
-              >
-                <option value="claude-code">Claude Code</option>
-                <option value="codex">Codex</option>
-                <option value="antigravity">Antigravity</option>
-              </select>
-            </label>
-          </div>
+          <label className="block space-y-1.5">
+            <span className="text-slate-300 font-medium">Project Name</span>
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Core Platform"
+              className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </label>
 
           <label className="block space-y-1.5">
             <span className="text-slate-300 font-medium">Description (optional)</span>
@@ -184,45 +207,25 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             />
           </label>
 
-          {/* Default Machine Preset */}
-          <div className="space-y-2">
-            <span className="text-slate-300 font-medium block">Default Cloud Machine Preset</span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPreset(p.id)}
-                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                    preset === p.id
-                      ? 'bg-cyan-500/15 border-cyan-400 text-white'
-                      : 'bg-[#090b10] border-slate-800 text-slate-300 hover:border-slate-600'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-xs">{p.title}</span>
-                    <span className="font-mono text-[11px] text-cyan-300">{p.price}</span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-1">{p.subtitle}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Mounted Git Repositories (1..N) */}
+          {/* Mounted Git Repositories */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-slate-300 font-medium">
                 <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
-                Mounted Git Repositories (optional, add 1..N)
+                <span>Mounted Git Repositories</span>
+                {repos.length > 0 && (
+                  <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
+                    {repos.length} selected
+                  </span>
+                )}
               </div>
               <button
                 type="button"
-                onClick={addRepoRow}
+                onClick={addCustomRepoRow}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-medium transition cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
-                Add Repo
+                Add Custom URL
               </button>
             </div>
 
@@ -230,7 +233,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               <div className="rounded-lg border border-cyan-500/25 bg-[#0a0d14] p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-cyan-200">
-                    Pick from your connected GitHub repositories
+                    Click repositories to mount or unmount
                   </span>
                   <div className="relative w-48">
                     <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -242,82 +245,151 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     />
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                  {filteredGitHubRepos.map((gh) => (
-                    <button
-                      key={gh.id}
-                      type="button"
-                      onClick={() => handlePickGitHubRepo(gh)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-700 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 text-[11px] font-mono text-slate-200 transition cursor-pointer"
-                    >
-                      {gh.private && <Lock className="w-2.5 h-2.5 text-amber-300" />}
-                      <span>{gh.full_name}</span>
-                    </button>
-                  ))}
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {filteredGitHubRepos.map((gh) => {
+                    const isSelected = selectedGitUrls.has(gh.clone_url.trim().toLowerCase());
+                    return (
+                      <button
+                        key={gh.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleToggleGitHubRepo(gh)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition cursor-pointer ${
+                          isSelected
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                            : 'border-slate-700 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 text-slate-200'
+                        }`}
+                      >
+                        {isSelected ? (
+                          <Check className="w-2.5 h-2.5 text-cyan-300" />
+                        ) : gh.private ? (
+                          <Lock className="w-2.5 h-2.5 text-amber-300" />
+                        ) : null}
+                        <span>{gh.full_name}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
 
-            <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-              {repos.map((r, idx) => (
-                <div
-                  key={idx}
-                  className="rounded-lg border border-slate-800 bg-[#090b10] p-3 space-y-2.5"
-                >
-                  <div className="grid grid-cols-12 gap-2">
-                    <input
-                      value={r.alias}
-                      onChange={(e) => updateRepo(idx, { alias: e.target.value, mount_path: e.target.value })}
-                      placeholder="alias"
-                      className="col-span-3 px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-100"
-                    />
-                    <input
-                      value={r.git_url}
-                      onChange={(e) => updateRepo(idx, { git_url: e.target.value })}
-                      placeholder="https://github.com/org/repo.git"
-                      className="col-span-8 px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeRepoRow(idx)}
-                      disabled={repos.length <= 1}
-                      className="col-span-1 flex items-center justify-center text-slate-500 hover:text-rose-400 disabled:opacity-30 cursor-pointer"
-                      title="Remove repository"
+            {repos.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-800 bg-[#090b10]/70 px-3.5 py-4 text-center text-[11px] text-slate-500">
+                {githubRepos.length > 0
+                  ? 'No repositories mounted yet. Select one or more repositories above, or click "+ Add Custom URL".'
+                  : 'No repositories mounted yet. Click "+ Add Custom URL" now or attach repositories later.'}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                {repos.map((r) => {
+                  const effectiveAlias = r.alias.trim() || (r.git_url ? inferAliasFromUrl(r.git_url) : 'repo');
+                  const effectiveMount = r.mount_path.trim().replace(/^\/+/, '') || effectiveAlias;
+                  return (
+                    <div
+                      key={r.id}
+                      data-testid="mounted-repo-row"
+                      className="rounded-lg border border-slate-800 bg-[#090b10] p-3 space-y-2"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                      <div className="flex items-center gap-2">
+                        {r.custom ? (
+                          <input
+                            value={r.git_url}
+                            onChange={(e) => {
+                              const nextUrl = e.target.value;
+                              const inferred = inferAliasFromUrl(nextUrl);
+                              updateRepo(r.id, {
+                                git_url: nextUrl,
+                                ...(!r.alias || r.alias === inferAliasFromUrl(r.git_url)
+                                  ? { alias: nextUrl ? inferred : '', mount_path: nextUrl ? inferred : '' }
+                                  : {}),
+                              });
+                            }}
+                            placeholder="https://github.com/org/repo.git"
+                            className="flex-1 px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+                          />
+                        ) : (
+                          <div className="flex-1 min-w-0 flex items-center gap-2">
+                            <span className="font-mono text-slate-100 font-medium truncate">
+                              {r.alias}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 truncate">
+                              {r.default_branch || 'main'} · /workspace/{effectiveMount}
+                            </span>
+                          </div>
+                        )}
 
-                  <div className="grid grid-cols-3 gap-2">
-                    <input
-                      value={r.default_branch}
-                      onChange={(e) => updateRepo(idx, { default_branch: e.target.value })}
-                      placeholder="main"
-                      className="px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-300"
-                    />
-                    <div className="flex items-center px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-400">
-                      <span className="text-slate-500 mr-0.5">/workspace/</span>
-                      <input
-                        value={r.mount_path}
-                        onChange={(e) => updateRepo(idx, { mount_path: e.target.value })}
-                        className="bg-transparent text-slate-100 w-full focus:outline-none"
-                      />
+                        <button
+                          type="button"
+                          onClick={() => updateRepo(r.id, { showAdvanced: !r.showAdvanced })}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-800 bg-[#0e121b] hover:border-slate-600 text-[11px] text-slate-400 hover:text-slate-200 transition cursor-pointer shrink-0"
+                        >
+                          Advanced
+                          {r.showAdvanced ? (
+                            <ChevronUp className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => removeRepoRow(r.id)}
+                          className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                          aria-label={`Remove ${effectiveAlias}`}
+                          title="Remove repository"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {r.showAdvanced && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800/70">
+                          <label className="space-y-1">
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500">Branch</span>
+                            <input
+                              value={r.default_branch}
+                              onChange={(e) => updateRepo(r.id, { default_branch: e.target.value })}
+                              placeholder="main"
+                              className="w-full px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-200"
+                            />
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500">Mount Path</span>
+                            <div className="flex items-center px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-400">
+                              <span className="text-slate-500 mr-0.5">/workspace/</span>
+                              <input
+                                value={r.mount_path}
+                                onChange={(e) =>
+                                  updateRepo(r.id, { mount_path: e.target.value, alias: e.target.value || r.alias })
+                                }
+                                placeholder={effectiveAlias}
+                                className="bg-transparent text-slate-100 w-full focus:outline-none"
+                              />
+                            </div>
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500">Sync Strategy</span>
+                            <select
+                              value={r.large_file_policy}
+                              onChange={(e) =>
+                                updateRepo(r.id, { large_file_policy: e.target.value as LargeFilePolicy })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-200"
+                            >
+                              <option value="inline">inline (standard)</option>
+                              <option value="git-lfs">git-lfs</option>
+                              <option value="manifest-pointer">external (large binaries)</option>
+                            </select>
+                          </label>
+                        </div>
+                      )}
                     </div>
-                    <select
-                      value={r.large_file_policy}
-                      onChange={(e) =>
-                        updateRepo(idx, { large_file_policy: e.target.value as LargeFilePolicy })
-                      }
-                      className="px-2.5 py-1.5 rounded bg-[#0e121b] border border-slate-700 font-mono text-slate-200"
-                    >
-                      <option value="inline">inline (small files)</option>
-                      <option value="git-lfs">git-lfs</option>
-                      <option value="manifest-pointer">manifest-pointer (large binaries)</option>
-                    </select>
-                  </div>
-                </div>
-              ))}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/80">

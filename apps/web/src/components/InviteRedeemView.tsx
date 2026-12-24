@@ -12,6 +12,11 @@ import {
 import { useAuth } from '../auth/AuthContext';
 import { getApiBearerToken } from '../auth/oidc';
 import { ExoRigApiClient } from '../api/client';
+import {
+  normalizeIntegerDraftOnBlur,
+  sanitizeIntegerDraft,
+  validateIntegerDraft,
+} from '../utils/numericInput';
 
 export const InviteRedeemView: React.FC = () => {
   const {
@@ -25,8 +30,8 @@ export const InviteRedeemView: React.FC = () => {
 
   // Bootstrap admin form state
   const [workspaceName, setWorkspaceName] = useState('My ExoRig Workspace');
-  const [monthlyBudget, setMonthlyBudget] = useState(150);
-  const [maxMachines, setMaxMachines] = useState(4);
+  const [monthlyBudgetDraft, setMonthlyBudgetDraft] = useState('150');
+  const [maxMachinesDraft, setMaxMachinesDraft] = useState('4');
 
   // Invite redemption form state
   const [inviteCode, setInviteCode] = useState('');
@@ -44,6 +49,17 @@ export const InviteRedeemView: React.FC = () => {
 
   const handleBootstrapWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
+    const budgetCheck = validateIntegerDraft(monthlyBudgetDraft, 'Monthly Spend Cap (USD)', 25, 5000);
+    if (!budgetCheck.ok) {
+      setError(budgetCheck.error);
+      return;
+    }
+    const machinesCheck = validateIntegerDraft(maxMachinesDraft, 'Max Concurrent Machines', 1, 32);
+    if (!machinesCheck.ok) {
+      setError(machinesCheck.error);
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
@@ -55,8 +71,8 @@ export const InviteRedeemView: React.FC = () => {
         });
         await client.bootstrapWorkspace({
           workspace_name: workspaceName.trim() || 'My Workspace',
-          budget_usd_monthly: monthlyBudget,
-          max_concurrent_machines: maxMachines,
+          budget_usd_monthly: budgetCheck.value,
+          max_concurrent_machines: machinesCheck.value,
         });
         const refreshed = await refreshMe();
         if (refreshed && !refreshed.needs_onboarding) {
@@ -185,13 +201,14 @@ export const InviteRedeemView: React.FC = () => {
                 <label className="space-y-1.5 text-xs">
                   <span className="text-slate-300 font-medium">Monthly Spend Cap (USD)</span>
                   <input
-                    type="number"
-                    min={25}
-                    max={5000}
-                    step={5}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     required
-                    value={monthlyBudget}
-                    onChange={(e) => setMonthlyBudget(Number(e.target.value))}
+                    value={monthlyBudgetDraft}
+                    onChange={(e) => setMonthlyBudgetDraft(sanitizeIntegerDraft(e.target.value))}
+                    onBlur={() => setMonthlyBudgetDraft((prev) => normalizeIntegerDraftOnBlur(prev, 25, 5000))}
+                    placeholder="150"
                     className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white focus:outline-none focus:border-cyan-500"
                   />
                 </label>
@@ -199,12 +216,14 @@ export const InviteRedeemView: React.FC = () => {
                 <label className="space-y-1.5 text-xs">
                   <span className="text-slate-300 font-medium">Max Concurrent Machines</span>
                   <input
-                    type="number"
-                    min={1}
-                    max={32}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     required
-                    value={maxMachines}
-                    onChange={(e) => setMaxMachines(Number(e.target.value))}
+                    value={maxMachinesDraft}
+                    onChange={(e) => setMaxMachinesDraft(sanitizeIntegerDraft(e.target.value))}
+                    onBlur={() => setMaxMachinesDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 32))}
+                    placeholder="4"
                     className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-sm text-white focus:outline-none focus:border-cyan-500"
                   />
                 </label>
