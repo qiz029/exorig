@@ -22,6 +22,8 @@ import {
   BudgetHardStopEventSchema,
   BudgetPolicySchema,
   CONTRACT_SCHEMA_VERSION,
+  CreateCredentialRequestSchema,
+  CredentialProfileMetadataSchema,
   DisplayStreamTicketSchema,
   ExecRequestSchema,
   ExecResultSchema,
@@ -598,5 +600,91 @@ describe("Wave 7 Projects, Multi-Repo Mounts & Bootstrap Workspace contracts", (
         ],
       });
     }, /exorig\/cp-/);
+  });
+});
+
+describe("Wave 8 Multi-Account Credential Pool contracts", () => {
+  it("validates CredentialProfileMetadata, CreateCredentialRequest, and WorkerRecord credential_id", () => {
+    const meta = CredentialProfileMetadataSchema.parse({
+      credential_id: "cred-claude-01",
+      provider: "anthropic",
+      label: "Claude Max #1",
+      auth_mode: "oauth_token",
+      is_default: true,
+      last4: "9f2a",
+      updated_at: "2026-12-23T19:30:00Z",
+      active_workers: 2,
+      status: "active",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/CredentialProfileMetadata",
+      meta
+    );
+
+    assert.throws(() => {
+      CredentialProfileMetadataSchema.parse({
+        ...meta,
+        secret_value: "must-never-appear-in-metadata",
+      });
+    });
+
+    const createOauth = CreateCredentialRequestSchema.parse({
+      provider: "anthropic",
+      label: "Claude Max #2",
+      auth_mode: "oauth_token",
+      secret_value: "opaque-oauth-token-value",
+      is_default: false,
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/CreateCredentialRequest",
+      createOauth
+    );
+
+    const createBundle = CreateCredentialRequestSchema.parse({
+      provider: "openai",
+      label: "Codex Pro #1",
+      auth_mode: "auth_bundle",
+      auth_bundle_json: JSON.stringify({ access_token: "opaque" }),
+      is_default: true,
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/CreateCredentialRequest",
+      createBundle
+    );
+
+    assert.throws(() => {
+      CreateCredentialRequestSchema.parse({
+        provider: "google",
+        label: "Antigravity Main",
+        auth_mode: "auth_bundle",
+        auth_bundle_json: "{not-valid-json",
+      });
+    }, /valid JSON/);
+
+    assert.throws(() => {
+      CreateCredentialRequestSchema.parse({
+        provider: "anthropic",
+        label: "Missing Secret",
+        auth_mode: "api_key",
+      });
+    }, /secret_value/);
+
+    const workerAuto = WorkerRecordSchema.parse({
+      schema_version: CONTRACT_SCHEMA_VERSION,
+      worker_id: "wrk-pool-01",
+      tenant_id: "tenant-alpha",
+      name: "executor-pool",
+      adapter: "codex",
+      state: "running",
+      credential_id: "auto",
+      credential_label: "Codex Pro #1",
+      latest_snapshot_seq: 0,
+      created_at: "2026-12-23T19:30:00Z",
+      updated_at: "2026-12-23T19:30:00Z",
+    });
+    assertMatchesJsonSchema(
+      "https://schemas.exorig.dev/v1/l3-runtime.schema.json#/$defs/WorkerRecord",
+      workerAuto
+    );
   });
 });

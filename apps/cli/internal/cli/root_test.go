@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -48,10 +49,11 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 			var req api.SpawnWorkerRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = json.NewEncoder(w).Encode(api.Worker{
-				WorkerID: "wrk-new-99",
-				Name:     "wrk-new-99",
-				Agent:    req.Agent,
-				State:    "provisioning",
+				WorkerID:     "wrk-new-99",
+				Name:         "wrk-new-99",
+				Agent:        req.Agent,
+				CredentialID: req.CredentialID,
+				State:        "provisioning",
 				Spec: api.MachineSpec{
 					OS:      req.OS,
 					Compute: req.Compute,
@@ -209,6 +211,64 @@ func setupMockControlPlane(t *testing.T) (*httptest.Server, string) {
 					LargeFilePolicy: req.LargeFilePolicy,
 				},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tenant/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credentials": []api.CredentialProfileMetadata{
+					{
+						CredentialID:  "cred-claude-01",
+						Provider:      "anthropic",
+						Label:         "Claude Max #1",
+						AuthMode:      "oauth_token",
+						IsDefault:     true,
+						Last4:         "4a9f",
+						ActiveWorkers: 1,
+					},
+					{
+						CredentialID:  "cred-codex-01",
+						Provider:      "openai",
+						Label:         "Codex Pro #1",
+						AuthMode:      "auth_bundle",
+						IsDefault:     true,
+						Last4:         "9c2e",
+						ActiveWorkers: 0,
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tenant/credentials":
+			var req api.CreateCredentialRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			raw := req.SecretValue
+			if raw == "" {
+				raw = req.AuthBundleJSON
+			}
+			last4 := "0000"
+			if len(raw) >= 4 {
+				last4 = raw[len(raw)-4:]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credential": api.CredentialProfileMetadata{
+					CredentialID: "cred-new-77",
+					Provider:     req.Provider,
+					Label:        req.Label,
+					AuthMode:     req.AuthMode,
+					IsDefault:    req.IsDefault,
+					Last4:        last4,
+				},
+			})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v1/tenant/credentials/"):
+			credID := strings.TrimPrefix(r.URL.Path, "/api/v1/tenant/credentials/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credential": api.CredentialProfileMetadata{
+					CredentialID: credID,
+					Provider:     "anthropic",
+					Label:        "Claude Max #2",
+					AuthMode:     "oauth_token",
+					IsDefault:    true,
+					Last4:        "7788",
+				},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/tenant/credentials/"):
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -456,5 +516,114 @@ func TestCLIProjectAndMultiRepoCommands(t *testing.T) {
 	out, err = run("checkpoint", "list", "--project", "prj-new-42")
 	if err != nil || !strings.Contains(out, "cp-20261223-04") {
 		t.Fatalf("checkpoint list --project failed: err=%v out=%q", err, out)
+	}
+}
+
+func TestCLICredentialsMultiAccountAndSync(t *testing.T) {
+	srv, sessPath := setupMockControlPlane(t)
+	fakeHome := t.TempDir()
+
+	// Seed local ~/.codex/auth.json and ~/.gemini/oauth_creds.json in fakeHome
+	codexDir := filepath.Join(fakeHome, ".codex")
+	geminiDir := filepath.Join(fakeHome, ".gemini")
+	if err := os.MkdirAll(codexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(geminiDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	codexBundle := `{"tokens":{"access_token":"codex-secret-access-token-8899"}}`
+	geminiBundle := `{"access_token":"antigravity-secret-token-3344","refresh_token":"r-tok"}`
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(codexBundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(geminiDir, "oauth_creds.json"), []byte(geminiBundle), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runCreds := func(in string, env map[string]string, args ...string) (string, string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			In:          strings.NewReader(in),
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessPath,
+			HTTPClient:  srv.Client(),
+			HomeDir:     func() (string, error) { return fakeHome, nil },
+			Getenv: func(k string) string {
+				if env != nil {
+					return env[k]
+				}
+				return ""
+			},
+		})
+		return out.String(), errOut.String(), err
+	}
+
+	// credentials list & creds alias
+	out, _, err := runCreds("", nil, "credentials", "list")
+	if err != nil || !strings.Contains(out, "Claude Max #1") || !strings.Contains(out, "Codex Pro #1") {
+		t.Fatalf("credentials list failed: err=%v out=%q", err, out)
+	}
+	out, _, err = runCreds("", nil, "creds", "list", "--provider", "claude")
+	if err != nil || !strings.Contains(out, "cred-claude-01") {
+		t.Fatalf("creds alias list failed: err=%v out=%q", err, out)
+	}
+
+	// credentials add via stdin (must NOT echo plaintext)
+	claudeToken := "oauth-claude-super-secret-7788"
+	out, errOut, err := runCreds(claudeToken+"\n", nil, "credentials", "add", "claude", "--label", "Claude Max #2", "--mode", "oauth_token", "--default")
+	if err != nil {
+		t.Fatalf("credentials add failed: %v", err)
+	}
+	if strings.Contains(out, claudeToken) || strings.Contains(errOut, claudeToken) {
+		t.Fatalf("SECURITY VIOLATION: plaintext oauth token leaked: out=%q err=%q", out, errOut)
+	}
+	if !strings.Contains(out, "••••7788") {
+		t.Fatalf("expected masked tail ••••7788, got %q", out)
+	}
+
+	// credentials sync claude via CLAUDE_CODE_OAUTH_TOKEN env (must NOT echo plaintext)
+	claudeEnvTok := "oauth-claude-env-secret-5566"
+	out, errOut, err = runCreds("", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": claudeEnvTok}, "credentials", "sync", "claude", "--label", "Claude Env Sync")
+	if err != nil {
+		t.Fatalf("credentials sync claude failed: %v", err)
+	}
+	if strings.Contains(out, claudeEnvTok) || strings.Contains(errOut, claudeEnvTok) {
+		t.Fatalf("SECURITY VIOLATION: plaintext claude env token leaked")
+	}
+
+	// credentials sync codex reading ~/.codex/auth.json (must NOT echo plaintext)
+	out, errOut, err = runCreds("", nil, "credentials", "sync", "codex", "--label", "Codex Pro #2")
+	if err != nil {
+		t.Fatalf("credentials sync codex failed: %v", err)
+	}
+	if strings.Contains(out, "codex-secret-access-token") || strings.Contains(errOut, "codex-secret-access-token") {
+		t.Fatalf("SECURITY VIOLATION: plaintext codex auth.json leaked")
+	}
+
+	// credentials sync antigravity reading ~/.gemini/oauth_creds.json (must NOT echo plaintext)
+	out, errOut, err = runCreds("", nil, "credentials", "sync", "antigravity", "--label", "Antigravity Main")
+	if err != nil {
+		t.Fatalf("credentials sync antigravity failed: %v", err)
+	}
+	if strings.Contains(out, "antigravity-secret-token") || strings.Contains(errOut, "antigravity-secret-token") {
+		t.Fatalf("SECURITY VIOLATION: plaintext antigravity oauth_creds.json leaked")
+	}
+
+	// credentials set-default & delete
+	out, _, err = runCreds("", nil, "credentials", "set-default", "cred-new-77")
+	if err != nil || !strings.Contains(out, "cred-new-77") {
+		t.Fatalf("credentials set-default failed: err=%v out=%q", err, out)
+	}
+	out, _, err = runCreds("", nil, "credentials", "delete", "cred-new-77")
+	if err != nil || !strings.Contains(out, "Deleted credential cred-new-77") {
+		t.Fatalf("credentials delete failed: err=%v out=%q", err, out)
+	}
+
+	// worker spawn --credential
+	out, _, err = runCreds("", nil, "worker", "spawn", "--agent", "claude-code", "--credential", "cred-claude-01", "--json")
+	if err != nil || !strings.Contains(out, `"credential_id": "cred-claude-01"`) {
+		t.Fatalf("worker spawn --credential failed: err=%v out=%q", err, out)
 	}
 }

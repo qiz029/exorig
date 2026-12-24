@@ -35,9 +35,11 @@ import type {
   AddRepoInput,
   AgentType,
   ApprovalRequest,
-  ByokProvider,
   ByokProviderStatus,
+  CreateCredentialInput,
   CreateProjectInput,
+  CredentialProfileMetadata,
+  CredentialProvider,
   DisplayStreamTicket,
   FileLock,
   LargeFilePolicy,
@@ -92,6 +94,7 @@ const ConsoleShell: React.FC = () => {
   const [activeProjectId, setActiveProjectId] = useState<string>(initialData.projects[0]?.project_id ?? '');
   const [invites, setInvites] = useState<TenantInvite[]>(initialData.invites);
   const [byokProviders, setByokProviders] = useState<ByokProviderStatus[]>(initialData.byokProviders);
+  const [credentials, setCredentials] = useState<CredentialProfileMetadata[]>(initialData.credentials);
   const [workers, setWorkers] = useState<WorkerRecord[]>(initialData.workers);
   const [events, setEvents] = useState<ActivityEvent[]>(initialData.events);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(initialData.approvals);
@@ -108,6 +111,7 @@ const ConsoleShell: React.FC = () => {
     setActiveProjectId(initialData.projects[0]?.project_id ?? '');
     setInvites(initialData.invites);
     setByokProviders(initialData.byokProviders);
+    setCredentials(initialData.credentials);
     setWorkers(initialData.workers);
     setEvents(initialData.events);
     setApprovals(initialData.approvals);
@@ -132,12 +136,13 @@ const ConsoleShell: React.FC = () => {
       apiClient.getTenant(),
       apiClient.getBudgetUsage(),
       apiClient.listByok(),
+      apiClient.listCredentials(),
       apiClient.listProjects(),
       apiClient.listWorkers(),
       apiClient.listApprovals(),
       apiClient.listCheckpoints(),
       apiClient.listFileLocks(),
-    ]).then(([tRes, bRes, byokRes, pRes, wRes, aRes, cRes, lRes]) => {
+    ]).then(([tRes, bRes, byokRes, credRes, pRes, wRes, aRes, cRes, lRes]) => {
       if (cancelled) return;
       if (bRes.status === 'fulfilled') setBudget(bRes.value);
       if (tRes.status === 'fulfilled') {
@@ -152,6 +157,7 @@ const ConsoleShell: React.FC = () => {
         }));
       }
       if (byokRes.status === 'fulfilled') setByokProviders(byokRes.value);
+      if (credRes.status === 'fulfilled') setCredentials(credRes.value);
       if (pRes.status === 'fulfilled') {
         setProjects(pRes.value);
         setActiveProjectId((curr) =>
@@ -247,10 +253,10 @@ const ConsoleShell: React.FC = () => {
     budget.hard_stop_triggered || budget.spent_usd >= budget.budget_usd_monthly;
 
   // 3-step Getting Started checklist status
-  const hasAnyByok = byokProviders.some((p) => p.configured);
+  const hasAnyCredential = credentials.length > 0 || byokProviders.some((p) => p.configured);
   const hasProjectWithRepo = projects.some((p) => p.repos.length > 0);
   const hasAnyWorker = workers.length > 0;
-  const showGettingStarted = !hasAnyByok || !hasProjectWithRepo || !hasAnyWorker;
+  const showGettingStarted = !hasAnyCredential || !hasProjectWithRepo || !hasAnyWorker;
 
   const cliLoginSnippet =
     config.authProvider === 'workos'
@@ -387,29 +393,63 @@ const ConsoleShell: React.FC = () => {
     return created;
   };
 
-  const handleSetByok = async (provider: ByokProvider, apiKey: string) => {
+  const handleCreateCredential = async (input: CreateCredentialInput) => {
     if (apiClient) {
-      const status = await apiClient.setByok(provider, apiKey);
-      setByokProviders((prev) => [...prev.filter((p) => p.provider !== provider), status]);
+      const created = await apiClient.createCredential(input);
+      setCredentials((prev) => {
+        const updated = created.is_default
+          ? prev.map((c) => (c.provider === created.provider ? { ...c, is_default: false } : c))
+          : prev;
+        return [created, ...updated];
+      });
       return;
     }
-    const updated: ByokProviderStatus = {
-      provider,
-      configured: true,
-      last4: apiKey.slice(-4),
+    const rawTail = (input.secret_value ?? input.auth_bundle_json ?? '').replace(/[^a-zA-Z0-9]/g, '');
+    const created: CredentialProfileMetadata = {
+      credential_id: `cred-${input.provider}-${Math.random().toString(36).slice(2, 6)}`,
+      provider: input.provider,
+      label: input.label,
+      auth_mode: input.auth_mode,
+      is_default: Boolean(input.is_default),
+      last4: rawTail.slice(-4) || '9999',
       updated_at: new Date().toISOString(),
+      active_workers: 0,
+      status: 'active',
     };
-    setByokProviders((prev) => [...prev.filter((p) => p.provider !== provider), updated]);
+    setCredentials((prev) => {
+      const updated = created.is_default
+        ? prev.map((c) => (c.provider === created.provider ? { ...c, is_default: false } : c))
+        : prev;
+      return [created, ...updated];
+    });
   };
 
-  const handleDeleteByok = async (provider: ByokProvider) => {
+  const handleSetDefaultCredential = async (credentialId: string) => {
     if (apiClient) {
-      await apiClient.deleteByok(provider);
+      const updated = await apiClient.updateCredential(credentialId, { is_default: true });
+      setCredentials((prev) =>
+        prev.map((c) =>
+          c.provider === updated.provider
+            ? { ...c, is_default: c.credential_id === updated.credential_id }
+            : c,
+        ),
+      );
+      return;
     }
-    setByokProviders((prev) => [
-      ...prev.filter((p) => p.provider !== provider),
-      { provider, configured: false },
-    ]);
+    const target = credentials.find((c) => c.credential_id === credentialId);
+    if (!target) return;
+    setCredentials((prev) =>
+      prev.map((c) =>
+        c.provider === target.provider ? { ...c, is_default: c.credential_id === credentialId } : c,
+      ),
+    );
+  };
+
+  const handleDeleteCredential = async (credentialId: string) => {
+    if (apiClient) {
+      await apiClient.deleteCredential(credentialId);
+    }
+    setCredentials((prev) => prev.filter((c) => c.credential_id !== credentialId));
   };
 
   const handleSendPrompt = (workerId: string, agent: AgentType, prompt: string) => {
@@ -634,12 +674,29 @@ const ConsoleShell: React.FC = () => {
       'gpu-l4': 'g6.2xlarge',
       'gpu-a10g': 'g5.2xlarge',
     };
+    const providerMap: Record<AgentType, CredentialProvider> = {
+      'claude-code': 'anthropic',
+      codex: 'openai',
+      antigravity: 'google',
+    };
+    const matchingCreds = credentials.filter((c) => c.provider === providerMap[input.agent]);
+    const pickedCred =
+      input.credential_id && input.credential_id !== 'auto'
+        ? matchingCreds.find((c) => c.credential_id === input.credential_id)
+        : [...matchingCreds].sort((a, b) => {
+            const diff = (a.active_workers ?? 0) - (b.active_workers ?? 0);
+            if (diff !== 0) return diff;
+            return Number(b.is_default) - Number(a.is_default);
+          })[0];
+
     const created: WorkerRecord = {
       worker_id: `wrk-${Math.floor(100 + Math.random() * 899)}`,
       project_id: input.project_id ?? activeProject?.project_id,
       name: input.name,
       tenant_id: tenantId || 'tenant-alpha',
       agent: input.agent,
+      credential_id: pickedCred?.credential_id,
+      credential_label: pickedCred?.label,
       state: 'running',
       machine_id: `i-0${Math.random().toString(16).slice(2, 12)}`,
       instance_type: instanceMap[input.compute],
@@ -995,7 +1052,7 @@ const ConsoleShell: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div className="text-xs font-semibold text-white">Getting Started with Your Workspace</div>
                 <span className="text-[11px] font-mono text-cyan-300">
-                  {[hasAnyByok, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3 complete
+                  {[hasAnyCredential, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3 complete
                 </span>
               </div>
 
@@ -1006,14 +1063,14 @@ const ConsoleShell: React.FC = () => {
                   className="flex items-center justify-between gap-2 p-3 rounded-lg border border-slate-800 bg-[#0a0d14]/90 hover:border-cyan-500/40 text-left transition cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
-                    {hasAnyByok ? (
+                    {hasAnyCredential ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
                       <Circle className="w-4 h-4 text-slate-500 shrink-0" />
                     )}
                     <div>
-                      <div className="text-xs font-medium text-white">1. Add an AI API Key</div>
-                      <div className="text-[11px] text-slate-400">Anthropic, OpenAI, or Google</div>
+                      <div className="text-xs font-medium text-white">1. Connect an AI Account</div>
+                      <div className="text-[11px] text-slate-400">Subscription or API Key</div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1081,6 +1138,7 @@ const ConsoleShell: React.FC = () => {
               <div className="2xl:col-span-5">
                 <WorkersGridPanel
                   workers={projectWorkers}
+                  credentials={credentials}
                   activeProjectId={activeProject?.project_id}
                   defaultPreset={activeProject?.default_machine_preset}
                   defaultAgent={activeProject?.default_agent}
@@ -1128,12 +1186,13 @@ const ConsoleShell: React.FC = () => {
                 tenant={tenantProfile}
                 isAdmin={isAdmin}
                 invites={invites}
-                byokProviders={byokProviders}
+                credentials={credentials}
                 cliLoginSnippet={cliLoginSnippet}
                 onUpdateTenant={handleUpdateTenant}
                 onCreateInvite={handleCreateInvite}
-                onSetByok={handleSetByok}
-                onDeleteByok={handleDeleteByok}
+                onCreateCredential={handleCreateCredential}
+                onSetDefaultCredential={handleSetDefaultCredential}
+                onDeleteCredential={handleDeleteCredential}
               />
             </div>
           )}

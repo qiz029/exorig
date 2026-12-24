@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -31,9 +32,10 @@ var (
 	validBYOKProviders = []string{"anthropic", "openai", "google"}
 	validAuthProviders = []string{config.AuthProviderWorkOS, config.AuthProviderCognito}
 	validPresets       = []string{"code-cpu", "gpu-render", "desktop-gpu"}
+	validCredAuthModes = []string{"api_key", "oauth_token", "auth_bundle"}
 )
 
-// Dependencies allows injecting IO, env lookup, HTTP client, session path, and browser launcher in tests.
+// Dependencies allows injecting IO, env lookup, home dir, HTTP client, session path, and browser launcher in tests.
 type Dependencies struct {
 	In          io.Reader
 	Out         io.Writer
@@ -43,6 +45,7 @@ type Dependencies struct {
 	OpenBrowser func(url string) error
 	Now         func() time.Time
 	Getenv      func(string) string
+	HomeDir     func() (string, error)
 }
 
 func (d *Dependencies) normalize() {
@@ -63,6 +66,9 @@ func (d *Dependencies) normalize() {
 	}
 	if d.Getenv == nil {
 		d.Getenv = os.Getenv
+	}
+	if d.HomeDir == nil {
+		d.HomeDir = os.UserHomeDir
 	}
 }
 
@@ -91,6 +97,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		return runTenant(ctx, args[1:], deps)
 	case "project":
 		return runProject(ctx, args[1:], deps)
+	case "credentials", "creds":
+		return runCredentials(ctx, args[1:], deps)
 	case "byok":
 		return runBYOK(ctx, args[1:], deps)
 	case "worker":
@@ -121,7 +129,12 @@ Commands:
   project list                         List projects and mounted repositories in your workspace
   project create <name> [flags]        Create a new project (--preset code-cpu|gpu-render|desktop-gpu)
   project repo add <project-id> [...]  Attach an external Git repository to a project
-  byok list                            List configured BYOK LLM providers (masked last4 only)
+  credentials list [--provider ...]    List multi-account AI subscriptions & API keys (alias: creds)
+  credentials add <claude|codex|antigravity> [flags]  Add a subscription token/bundle or API key
+  credentials sync <claude|codex|antigravity> [flags] Sync local subscription credentials securely
+  credentials set-default <id>         Mark a saved credential profile as default for its provider
+  credentials delete <id>              Remove a saved credential profile
+  byok list                            List legacy default BYOK LLM providers (masked last4 only)
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
   worker spawn [flags]                 Provision a cloud worker machine (L1 + L3)
@@ -567,6 +580,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 
 	projectID := fs.String("project", "", "Optional project ID to associate this worker with")
 	agent := fs.String("agent", "claude-code", "Agent adapter: claude-code|codex|antigravity")
+	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
 	osName := fs.String("os", "linux", "Machine OS: windows|linux")
 	compute := fs.String("compute", "cpu-small", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "headless", "Display mode: headless|virtual-gui")
@@ -607,6 +621,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		ProjectID:      strings.TrimSpace(*projectID),
 		Name:           *name,
 		Agent:          *agent,
+		CredentialID:   strings.TrimSpace(*credentialID),
 		OS:             *osName,
 		Compute:        *compute,
 		Display:        *display,
@@ -935,6 +950,367 @@ func runProjectRepoAdd(ctx context.Context, args []string, deps Dependencies) er
 	fmt.Fprintf(deps.Out, "Attached repo %s (%s) to project %s at /workspace/%s (branch=%s, policy=%s)\n",
 		repo.Alias, repo.GitURL, projectID, repo.MountPath, repo.DefaultBranch, repo.LargeFilePolicy)
 	return nil
+}
+
+func resolveCredentialProvider(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "claude", "claude-code", "anthropic":
+		return "anthropic", nil
+	case "codex", "openai":
+		return "openai", nil
+	case "antigravity", "gemini", "google":
+		return "google", nil
+	default:
+		return "", fmt.Errorf("unknown provider %q (allowed: claude|codex|antigravity or anthropic|openai|google)", raw)
+	}
+}
+
+func runCredentials(ctx context.Context, args []string, deps Dependencies) error {
+	if len(args) == 0 {
+		return errors.New("credentials requires a subcommand: list | add | sync | set-default | delete")
+	}
+	switch args[0] {
+	case "list":
+		return runCredentialsList(ctx, args[1:], deps)
+	case "add":
+		return runCredentialsAdd(ctx, args[1:], deps)
+	case "sync":
+		return runCredentialsSync(ctx, args[1:], deps)
+	case "set-default":
+		return runCredentialsSetDefault(ctx, args[1:], deps)
+	case "delete":
+		return runCredentialsDelete(ctx, args[1:], deps)
+	default:
+		return fmt.Errorf("unknown credentials subcommand %q (expected list, add, sync, set-default, or delete)", args[0])
+	}
+}
+
+func runCredentialsList(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("credentials list", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	providerFlag := fs.String("provider", "", "Optional provider filter: anthropic|openai|google (or claude|codex|antigravity)")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	provider := ""
+	if strings.TrimSpace(*providerFlag) != "" {
+		var err error
+		provider, err = resolveCredentialProvider(*providerFlag)
+		if err != nil {
+			return err
+		}
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	items, err := client.ListCredentials(ctx, provider)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, items)
+	}
+
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tPROVIDER\tLABEL\tMODE\tDEFAULT\tMASKED\tACTIVE_WORKERS")
+	for _, it := range items {
+		def := ""
+		if it.IsDefault {
+			def = "yes"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t••••%s\t%d\n",
+			it.CredentialID, it.Provider, it.Label, it.AuthMode, def, fallbackStr(it.Last4, "****"), it.ActiveWorkers)
+	}
+	return tw.Flush()
+}
+
+func runCredentialsAdd(ctx context.Context, args []string, deps Dependencies) error {
+	target, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("credentials add", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	label := fs.String("label", "", "Account label (required, e.g. 'Claude Max #1')")
+	mode := fs.String("mode", "api_key", "Auth mode: api_key|oauth_token|auth_bundle")
+	fromEnv := fs.String("from-env", "", "Read secret/bundle from the named environment variable")
+	fromFile := fs.String("from-file", "", "Read secret/bundle from the given file path")
+	isDefault := fs.Bool("default", false, "Set this account as default for its provider")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if target == "" && fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	provider, err := resolveCredentialProvider(target)
+	if err != nil {
+		return errors.New("usage: exorig credentials add <claude|codex|antigravity> --label <name> --mode api_key|oauth_token|auth_bundle [--from-env VAR | --from-file PATH] [--default]")
+	}
+	cleanLabel := strings.TrimSpace(*label)
+	if cleanLabel == "" {
+		return errors.New("--label is required")
+	}
+	if err := validateEnum("--mode", *mode, validCredAuthModes); err != nil {
+		return err
+	}
+
+	rawValue, err := readCredentialInput(*mode, *fromEnv, *fromFile, provider, deps)
+	if err != nil {
+		return err
+	}
+
+	req := api.CreateCredentialRequest{
+		Provider:  provider,
+		Label:     cleanLabel,
+		AuthMode:  *mode,
+		IsDefault: *isDefault,
+	}
+	if *mode == "auth_bundle" {
+		if !json.Valid([]byte(rawValue)) {
+			return errors.New("credential bundle is not valid JSON")
+		}
+		req.AuthBundleJSON = rawValue
+	} else {
+		req.SecretValue = rawValue
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	created, err := client.CreateCredential(ctx, req)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, created)
+	}
+	fmt.Fprintf(deps.Out, "Saved credential %s (%s · %s · %s · masked: ••••%s)\n",
+		created.CredentialID, created.Label, created.Provider, created.AuthMode, fallbackStr(created.Last4, "****"))
+	return nil
+}
+
+func runCredentialsSync(ctx context.Context, args []string, deps Dependencies) error {
+	target, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("credentials sync", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	label := fs.String("label", "", "Account label (required, e.g. 'Codex Pro #1')")
+	fromFile := fs.String("from-file", "", "Optional explicit path to local credential file")
+	isDefault := fs.Bool("default", false, "Set this account as default for its provider")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if target == "" && fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	provider, err := resolveCredentialProvider(target)
+	if err != nil {
+		return errors.New("usage: exorig credentials sync <claude|codex|antigravity> --label <name> [--from-file PATH] [--default]")
+	}
+	cleanLabel := strings.TrimSpace(*label)
+	if cleanLabel == "" {
+		return errors.New("--label is required")
+	}
+
+	req := api.CreateCredentialRequest{
+		Provider:  provider,
+		Label:     cleanLabel,
+		IsDefault: *isDefault,
+	}
+
+	home, homeErr := deps.HomeDir()
+	switch provider {
+	case "anthropic":
+		req.AuthMode = "oauth_token"
+		if *fromFile != "" {
+			data, rerr := os.ReadFile(*fromFile)
+			if rerr != nil {
+				return fmt.Errorf("read token file: %w", rerr)
+			}
+			req.SecretValue = strings.TrimSpace(string(data))
+		} else if tok := strings.TrimSpace(deps.Getenv("CLAUDE_CODE_OAUTH_TOKEN")); tok != "" {
+			req.SecretValue = tok
+		} else {
+			fmt.Fprintln(deps.ErrOut, "Tip: run `claude setup-token` first to obtain your Claude subscription OAuth token.")
+			tok, rerr := ReadSecret(deps.In, deps.ErrOut, "Paste Claude OAuth token (hidden): ")
+			if rerr != nil {
+				return rerr
+			}
+			req.SecretValue = tok
+		}
+		if req.SecretValue == "" {
+			return errors.New("Claude OAuth token is empty; run `claude setup-token` or set CLAUDE_CODE_OAUTH_TOKEN")
+		}
+
+	case "openai":
+		req.AuthMode = "auth_bundle"
+		path := *fromFile
+		if path == "" {
+			if homeErr != nil {
+				return fmt.Errorf("resolve home directory for ~/.codex/auth.json: %w", homeErr)
+			}
+			path = filepath.Join(home, ".codex", "auth.json")
+		}
+		data, rerr := os.ReadFile(path)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				return fmt.Errorf("Codex credentials file not found at %s; run `codex login --device-auth` first or pass --from-file", path)
+			}
+			return fmt.Errorf("read Codex credentials file %s: %w", path, rerr)
+		}
+		bundle := strings.TrimSpace(string(data))
+		if !json.Valid([]byte(bundle)) {
+			return fmt.Errorf("Codex credentials file %s is not valid JSON", path)
+		}
+		req.AuthBundleJSON = bundle
+
+	case "google":
+		if *fromFile != "" {
+			data, rerr := os.ReadFile(*fromFile)
+			if rerr != nil {
+				return fmt.Errorf("read Antigravity credentials file: %w", rerr)
+			}
+			content := strings.TrimSpace(string(data))
+			if json.Valid([]byte(content)) {
+				req.AuthMode = "auth_bundle"
+				req.AuthBundleJSON = content
+			} else {
+				req.AuthMode = "oauth_token"
+				req.SecretValue = content
+			}
+		} else if tok := strings.TrimSpace(deps.Getenv("ANTIGRAVITY_OAUTH_TOKEN")); tok != "" {
+			req.AuthMode = "oauth_token"
+			req.SecretValue = tok
+		} else if tok := strings.TrimSpace(deps.Getenv("GEMINI_OAUTH_TOKEN")); tok != "" {
+			req.AuthMode = "oauth_token"
+			req.SecretValue = tok
+		} else {
+			defaultPath := ""
+			if homeErr == nil {
+				defaultPath = filepath.Join(home, ".gemini", "oauth_creds.json")
+			}
+			if defaultPath != "" {
+				if data, rerr := os.ReadFile(defaultPath); rerr == nil {
+					bundle := strings.TrimSpace(string(data))
+					if !json.Valid([]byte(bundle)) {
+						return fmt.Errorf("credentials file %s is not valid JSON", defaultPath)
+					}
+					req.AuthMode = "auth_bundle"
+					req.AuthBundleJSON = bundle
+				}
+			}
+			if req.AuthBundleJSON == "" && req.SecretValue == "" {
+				tok, rerr := ReadSecret(deps.In, deps.ErrOut, "Paste Antigravity OAuth token (or pass --from-file ~/.gemini/oauth_creds.json): ")
+				if rerr != nil {
+					return rerr
+				}
+				req.AuthMode = "oauth_token"
+				req.SecretValue = tok
+			}
+		}
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	created, err := client.CreateCredential(ctx, req)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, created)
+	}
+	fmt.Fprintf(deps.Out, "Synced %s account %q (%s · %s · masked: ••••%s)\n",
+		created.Provider, created.Label, created.CredentialID, created.AuthMode, fallbackStr(created.Last4, "****"))
+	return nil
+}
+
+func runCredentialsSetDefault(ctx context.Context, args []string, deps Dependencies) error {
+	credID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("credentials set-default", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if credID == "" && fs.NArg() > 0 {
+		credID = fs.Arg(0)
+	}
+	credID = strings.TrimSpace(credID)
+	if credID == "" {
+		return errors.New("usage: exorig credentials set-default <credential-id>")
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	tr := true
+	updated, err := client.UpdateCredential(ctx, credID, api.UpdateCredentialRequest{IsDefault: &tr})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, updated)
+	}
+	fmt.Fprintf(deps.Out, "Set default %s credential to %s (%s)\n", updated.Provider, updated.CredentialID, updated.Label)
+	return nil
+}
+
+func runCredentialsDelete(ctx context.Context, args []string, deps Dependencies) error {
+	credID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("credentials delete", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if credID == "" && fs.NArg() > 0 {
+		credID = fs.Arg(0)
+	}
+	credID = strings.TrimSpace(credID)
+	if credID == "" {
+		return errors.New("usage: exorig credentials delete <credential-id>")
+	}
+
+	client, _, err := loadAuthenticatedClient(deps)
+	if err != nil {
+		return err
+	}
+	if err := client.DeleteCredential(ctx, credID); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, map[string]any{"credential_id": credID, "deleted": true})
+	}
+	fmt.Fprintf(deps.Out, "Deleted credential %s\n", credID)
+	return nil
+}
+
+func readCredentialInput(mode, fromEnv, fromFile, provider string, deps Dependencies) (string, error) {
+	if fromFile != "" {
+		data, err := os.ReadFile(fromFile)
+		if err != nil {
+			return "", fmt.Errorf("read credential file: %w", err)
+		}
+		val := strings.TrimSpace(string(data))
+		if val == "" {
+			return "", errors.New("credential file is empty")
+		}
+		return val, nil
+	}
+	if fromEnv != "" {
+		val := strings.TrimSpace(deps.Getenv(fromEnv))
+		if val == "" {
+			return "", fmt.Errorf("environment variable %s is unset or empty", fromEnv)
+		}
+		return val, nil
+	}
+	prompt := fmt.Sprintf("Enter %s %s (hidden): ", provider, mode)
+	return ReadSecret(deps.In, deps.ErrOut, prompt)
 }
 
 func runCheckpointExport(ctx context.Context, args []string, deps Dependencies) error {

@@ -80,6 +80,8 @@ export interface WorkerRecord {
   name: string;
   tenant_id: string;
   agent: AgentType;
+  credential_id?: string;
+  credential_label?: string;
   state: WorkerState;
   machine_id?: string;
   instance_type: string;
@@ -226,6 +228,29 @@ export interface WorkspaceBudgetUsage {
 }
 
 export type ByokProvider = 'anthropic' | 'openai' | 'google';
+export type CredentialProvider = ByokProvider;
+export type CredentialAuthMode = 'api_key' | 'oauth_token' | 'auth_bundle';
+
+export interface CredentialProfileMetadata {
+  credential_id: string;
+  provider: CredentialProvider;
+  label: string;
+  auth_mode: CredentialAuthMode;
+  is_default: boolean;
+  last4?: string;
+  updated_at: string;
+  active_workers?: number;
+  status?: 'active' | 'rate_limited' | 'expired';
+}
+
+export interface CreateCredentialInput {
+  provider: CredentialProvider;
+  label: string;
+  auth_mode: CredentialAuthMode;
+  secret_value?: string;
+  auth_bundle_json?: string;
+  is_default?: boolean;
+}
 
 export interface ByokProviderStatus {
   provider: ByokProvider;
@@ -308,6 +333,7 @@ export interface SpawnWorkerInput {
   project_id?: string;
   name: string;
   agent: AgentType;
+  credential_id?: string;
   preset: MachinePreset;
   os: MachineOS;
   compute: ComputeTier;

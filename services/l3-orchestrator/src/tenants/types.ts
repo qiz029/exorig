@@ -12,6 +12,9 @@ export interface UserMembershipRecord {
 }
 
 export type ByokProvider = 'anthropic' | 'openai' | 'google';
+export type CredentialProvider = ByokProvider;
+export type CredentialAuthMode = 'api_key' | 'oauth_token' | 'auth_bundle';
+export type CredentialStatus = 'active' | 'rate_limited' | 'expired';
 
 export const BYOK_PROVIDERS: readonly ByokProvider[] = [
   'anthropic',
@@ -19,8 +22,61 @@ export const BYOK_PROVIDERS: readonly ByokProvider[] = [
   'google',
 ] as const;
 
+export const CREDENTIAL_AUTH_MODES: readonly CredentialAuthMode[] = [
+  'api_key',
+  'oauth_token',
+  'auth_bundle',
+] as const;
+
+export const CREDENTIAL_STATUSES: readonly CredentialStatus[] = [
+  'active',
+  'rate_limited',
+  'expired',
+] as const;
+
 export function isByokProvider(value: string): value is ByokProvider {
   return (BYOK_PROVIDERS as readonly string[]).includes(value);
+}
+
+export function isCredentialAuthMode(
+  value: string,
+): value is CredentialAuthMode {
+  return (CREDENTIAL_AUTH_MODES as readonly string[]).includes(value);
+}
+
+export function isCredentialStatus(value: string): value is CredentialStatus {
+  return (CREDENTIAL_STATUSES as readonly string[]).includes(value);
+}
+
+export interface CredentialProfileMetadata {
+  credential_id: string;
+  tenant_id: string;
+  provider: CredentialProvider;
+  label: string;
+  auth_mode: CredentialAuthMode;
+  is_default: boolean;
+  last4?: string;
+  status: CredentialStatus;
+  active_workers?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateCredentialInput {
+  provider: CredentialProvider;
+  label: string;
+  auth_mode: CredentialAuthMode;
+  secret_value?: string;
+  auth_bundle_json?: string;
+  is_default?: boolean;
+}
+
+export interface UpdateCredentialInput {
+  label?: string;
+  is_default?: boolean;
+  status?: CredentialStatus;
+  secret_value?: string;
+  auth_bundle_json?: string;
 }
 
 export interface TenantRecord {

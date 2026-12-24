@@ -7,7 +7,10 @@ import type {
   ByokProvider,
   ByokProviderStatus,
   CheckpointExportEntry,
+  CreateCredentialInput,
   CreateProjectInput,
+  CredentialProfileMetadata,
+  CredentialProvider,
   DisplayStreamTicket,
   FileLock,
   LargeFilePolicy,
@@ -187,6 +190,45 @@ export class ExoRigApiClient {
     );
   }
 
+  // --- Multi-Account AI Credentials Pool ---
+  async listCredentials(provider?: CredentialProvider): Promise<CredentialProfileMetadata[]> {
+    const query = provider ? `?provider=${encodeURIComponent(provider)}` : '';
+    const raw = await this.request<
+      CredentialProfileMetadata[] | { credentials?: CredentialProfileMetadata[]; items?: CredentialProfileMetadata[] }
+    >(`/api/v1/tenant/credentials${query}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.credentials ?? raw.items ?? [];
+  }
+
+  async createCredential(input: CreateCredentialInput): Promise<CredentialProfileMetadata> {
+    const raw = await this.request<
+      CredentialProfileMetadata | { credential?: CredentialProfileMetadata }
+    >('/api/v1/tenant/credentials', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return 'credential' in raw && raw.credential ? raw.credential : (raw as CredentialProfileMetadata);
+  }
+
+  async updateCredential(
+    credentialId: string,
+    patch: { label?: string; is_default?: boolean; secret_value?: string; auth_bundle_json?: string },
+  ): Promise<CredentialProfileMetadata> {
+    const raw = await this.request<
+      CredentialProfileMetadata | { credential?: CredentialProfileMetadata }
+    >(`/api/v1/tenant/credentials/${encodeURIComponent(credentialId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return 'credential' in raw && raw.credential ? raw.credential : (raw as CredentialProfileMetadata);
+  }
+
+  async deleteCredential(credentialId: string): Promise<void> {
+    await this.request(`/api/v1/tenant/credentials/${encodeURIComponent(credentialId)}`, {
+      method: 'DELETE',
+    });
+  }
+
   // --- Projects & Multi-Repo Mounts ---
   async listProjects(): Promise<Project[]> {
     const raw = await this.request<Project[] | { projects?: Project[] }>('/api/v1/projects');
@@ -298,6 +340,16 @@ export class ExoRigApiClient {
       name: String(raw.name ?? raw.workerId ?? raw.worker_id ?? 'agent'),
       tenant_id: String(raw.tenantId ?? raw.tenant_id ?? this.tenantId),
       agent: String(raw.agentProfile ?? raw.agent ?? 'claude-code') as AgentType,
+      credential_id: raw.credential_id
+        ? String(raw.credential_id)
+        : raw.credentialId
+          ? String(raw.credentialId)
+          : undefined,
+      credential_label: raw.credential_label
+        ? String(raw.credential_label)
+        : raw.credentialLabel
+          ? String(raw.credentialLabel)
+          : undefined,
       state,
       machine_id: raw.machineId ? String(raw.machineId) : raw.machine_id ? String(raw.machine_id) : undefined,
       instance_type: String(raw.instance_type ?? (compute.startsWith('gpu') ? 'g6.2xlarge' : 'c7i.xlarge')),
@@ -343,6 +395,7 @@ export class ExoRigApiClient {
         name: input.name,
         agentProfile: input.agent,
         agent: input.agent,
+        ...(input.credential_id ? { credential_id: input.credential_id } : {}),
         objective: 'Workspace agent ready',
         machineSpec: {
           os: input.os,

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/exorig/l3-worker-sidecar/internal/creds"
 	"github.com/gorilla/websocket"
 )
 
@@ -27,6 +28,9 @@ type Config struct {
 	Args []string
 	// Env specifies additional environment variables ("KEY=VALUE") for the subprocess.
 	Env []string
+	// Credential optionally materializes a decrypted tenant credential into env /
+	// 0600 auth bundle files for the subprocess lifetime, scrubbing & deleting on exit.
+	Credential *creds.Payload
 	// WorkDir sets the working directory of the spawned adapter subprocess.
 	WorkDir string
 	// AuthToken, when non-empty, requires callers to present Bearer <AuthToken>
@@ -114,8 +118,29 @@ func (b *Bridge) proxyConnection(parentCtx context.Context, ws *websocket.Conn) 
 	if b.cfg.WorkDir != "" {
 		cmd.Dir = b.cfg.WorkDir
 	}
-	if len(b.cfg.Env) > 0 {
-		cmd.Env = append(cmd.Environ(), b.cfg.Env...)
+
+	var injected *creds.InjectedCredentials
+	if b.cfg.Credential != nil {
+		var injErr error
+		injected, injErr = creds.Inject(*b.cfg.Credential)
+		if injErr != nil {
+			_ = ws.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "credential injection failed"),
+				time.Now().Add(time.Second),
+			)
+			return fmt.Errorf("acpbridge: inject credentials: %w", injErr)
+		}
+		defer func() { _ = injected.Cleanup() }()
+	}
+
+	if len(b.cfg.Env) > 0 || (injected != nil && len(injected.Env) > 0) {
+		env := append([]string(nil), cmd.Environ()...)
+		env = append(env, b.cfg.Env...)
+		if injected != nil {
+			env = append(env, injected.Env...)
+		}
+		cmd.Env = env
 	}
 
 	stdin, err := cmd.StdinPipe()

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { AuthError, type AuthClaims } from '../coordinator/auth.js';
+import type { AgentProfileId } from '../types.js';
 import type { ByokVault } from './byok-store.js';
 import { NoopIdentityAdmin, type IdentityAdmin } from './identity-admin.js';
 import {
@@ -8,13 +9,21 @@ import {
   type TenantUpdatePatch,
 } from './tenant-store.js';
 import {
+  BYOK_PROVIDERS,
   isByokProvider,
+  isCredentialAuthMode,
+  isCredentialStatus,
   type ByokKeyMetadata,
   type ByokProvider,
+  type CreateCredentialInput,
+  type CredentialAuthMode,
+  type CredentialProfileMetadata,
+  type CredentialProvider,
   type InviteRecord,
   type TenantMode,
   type TenantRecord,
   type TenantRole,
+  type UpdateCredentialInput,
   type UserProfileResponse,
 } from './types.js';
 
@@ -60,6 +69,25 @@ export interface RedeemInviteResult {
   token_refresh_required: boolean;
 }
 
+export interface SelectedWorkerCredential {
+  credential_id: string;
+  label: string;
+  provider: CredentialProvider;
+  auth_mode: CredentialAuthMode;
+}
+
+const AGENT_TO_PROVIDER: Record<AgentProfileId, CredentialProvider> = {
+  'claude-code': 'anthropic',
+  codex: 'openai',
+  antigravity: 'google',
+};
+
+export function providerForAgentProfile(
+  agent: AgentProfileId,
+): CredentialProvider {
+  return AGENT_TO_PROVIDER[agent];
+}
+
 function generateInviteCode(): string {
   const raw = crypto.randomBytes(8).toString('hex').toUpperCase();
   return `EXOR-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
@@ -67,6 +95,45 @@ function generateInviteCode(): string {
 
 function generateTenantId(): string {
   return `tnt-${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function generateCredentialId(): string {
+  return `cred-${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function validateCredentialSecret(
+  authMode: CredentialAuthMode,
+  secretValue?: string,
+  authBundleJson?: string,
+): string {
+  if (authMode === 'auth_bundle') {
+    const raw = (authBundleJson ?? secretValue ?? '').trim();
+    if (raw.length === 0) {
+      throw new InviteError(
+        'auth_bundle_json is required when auth_mode is "auth_bundle"',
+        400,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new InviteError('auth_bundle_json must be valid JSON', 400);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new InviteError('auth_bundle_json must be a JSON object', 400);
+    }
+    return raw;
+  }
+
+  const raw = (secretValue ?? '').trim();
+  if (raw.length < 8) {
+    throw new InviteError(
+      `secret_value must be at least 8 characters for auth_mode "${authMode}"`,
+      400,
+    );
+  }
+  return raw;
 }
 
 export class TenantService {
@@ -103,14 +170,6 @@ export class TenantService {
     return claims.role === 'admin' || this.isBootstrapAdmin(claims);
   }
 
-  /**
-   * Resolves effective tenantId & role for any verified JWT claims across both
-   * Cognito and WorkOS AuthKit:
-   * - In `workos-org` mode: maps WorkOS `org_id` directly to `tenantId`,
-   *   auto-creating a default tenant budget record on first access.
-   * - In `invite` mode: uses JWT `custom:tenant_id`/`tenant_id` if present,
-   *   or falls back to `TenantStore.getUserMembership(sub)` (`USER#<sub>`).
-   */
   async resolveClaims(claims: AuthClaims): Promise<AuthClaims> {
     if (this.tenantMode === 'workos-org') {
       const mappedTenantId = claims.tenantId ?? claims.orgId;
@@ -191,7 +250,6 @@ export class TenantService {
       throw new InviteError('ttl_hours must be between 1 and 720', 400);
     }
 
-    // Non-bootstrap admins can only target their own tenant if specifying target_tenant_id
     if (
       input.target_tenant_id &&
       !this.isBootstrapAdmin(claims) &&
@@ -343,7 +401,6 @@ export class TenantService {
 
     const targetTenantId = preview.target_tenant_id ?? generateTenantId();
 
-    // Atomically mark invite as redeemed first so concurrent redemptions cannot double-spend it.
     const consumed = await this.store.consumeInvite(
       code,
       claims.sub,
@@ -381,7 +438,6 @@ export class TenantService {
       await this.store.putTenant(tenant);
     }
 
-    // Persist provider-agnostic USER#<sub> -> { tenant_id, role, email } binding in TenantStore.
     await this.store.putUserMembership({
       sub: claims.sub,
       tenant_id: tenant.tenant_id,
@@ -391,7 +447,6 @@ export class TenantService {
       updated_at: nowIso,
     });
 
-    // Stamp Cognito custom attributes when an active IdentityAdmin is configured.
     const usesIdpAttributeSync =
       Boolean(this.identityAdmin) &&
       !(this.identityAdmin instanceof NoopIdentityAdmin);
@@ -458,10 +513,329 @@ export class TenantService {
     return this.store.updateTenant(tenantId, patch, new Date().toISOString());
   }
 
+  // --- Multi-Account Credential Pool ---
+
+  async listCredentials(
+    rawClaims: AuthClaims,
+    providerRaw?: string,
+    activeWorkerCounts?: ReadonlyMap<string, number>,
+  ): Promise<CredentialProfileMetadata[]> {
+    const claims = await this.resolveClaims(rawClaims);
+    const tenantId = this.requireTenantId(claims);
+    const provider =
+      providerRaw && providerRaw.trim().length > 0
+        ? this.validateProvider(providerRaw)
+        : undefined;
+
+    const list = await this.store.listCredentials(tenantId, provider);
+    const enriched = list.map((c) => ({
+      ...c,
+      active_workers: activeWorkerCounts?.get(c.credential_id) ?? 0,
+    }));
+
+    enriched.sort((a, b) => {
+      if (a.provider !== b.provider) {
+        return a.provider.localeCompare(b.provider);
+      }
+      if (a.is_default !== b.is_default) {
+        return a.is_default ? -1 : 1;
+      }
+      return a.created_at.localeCompare(b.created_at);
+    });
+    return enriched;
+  }
+
+  async createCredential(
+    rawClaims: AuthClaims,
+    input: CreateCredentialInput,
+  ): Promise<CredentialProfileMetadata> {
+    const claims = await this.resolveClaims(rawClaims);
+    const tenantId = this.requireTenantId(claims);
+    const provider = this.validateProvider(input.provider);
+
+    const label = (input.label ?? '').trim();
+    if (label.length < 1 || label.length > 64) {
+      throw new InviteError(
+        'Credential label must be between 1 and 64 characters',
+        400,
+      );
+    }
+
+    if (!isCredentialAuthMode(input.auth_mode)) {
+      throw new InviteError(
+        `Unsupported auth_mode "${String(input.auth_mode)}" (expected api_key, oauth_token, or auth_bundle)`,
+        400,
+      );
+    }
+
+    const validatedSecret = validateCredentialSecret(
+      input.auth_mode,
+      input.secret_value,
+      input.auth_bundle_json,
+    );
+
+    const existingForProvider = await this.store.listCredentials(
+      tenantId,
+      provider,
+    );
+    const shouldBeDefault =
+      input.is_default === true || existingForProvider.length === 0;
+
+    const credentialId = generateCredentialId();
+    const stored = await this.byokVault.putCredentialSecret(
+      tenantId,
+      provider,
+      credentialId,
+      {
+        auth_mode: input.auth_mode,
+        secret_value: validatedSecret,
+      },
+    );
+
+    if (shouldBeDefault) {
+      for (const sibling of existingForProvider) {
+        if (sibling.is_default) {
+          await this.store.putCredential({
+            ...sibling,
+            is_default: false,
+            updated_at: stored.updated_at,
+          });
+        }
+      }
+    }
+
+    const meta: CredentialProfileMetadata = {
+      credential_id: credentialId,
+      tenant_id: tenantId,
+      provider,
+      label,
+      auth_mode: input.auth_mode,
+      is_default: shouldBeDefault,
+      last4: stored.last4,
+      status: 'active',
+      created_at: stored.updated_at,
+      updated_at: stored.updated_at,
+    };
+
+    await this.store.putCredential(meta);
+    return { ...meta, active_workers: 0 };
+  }
+
+  async updateCredential(
+    rawClaims: AuthClaims,
+    credentialId: string,
+    patch: UpdateCredentialInput,
+  ): Promise<CredentialProfileMetadata> {
+    const claims = await this.resolveClaims(rawClaims);
+    const tenantId = this.requireTenantId(claims);
+
+    const existing = await this.store.getCredential(tenantId, credentialId);
+    if (!existing) {
+      throw new InviteError(`Credential "${credentialId}" not found`, 404);
+    }
+
+    const updated: CredentialProfileMetadata = { ...existing };
+    const now = new Date().toISOString();
+
+    if (patch.label !== undefined) {
+      const label = patch.label.trim();
+      if (label.length < 1 || label.length > 64) {
+        throw new InviteError(
+          'Credential label must be between 1 and 64 characters',
+          400,
+        );
+      }
+      updated.label = label;
+    }
+
+    if (patch.status !== undefined) {
+      if (!isCredentialStatus(patch.status)) {
+        throw new InviteError(
+          `Unsupported credential status "${String(patch.status)}"`,
+          400,
+        );
+      }
+      updated.status = patch.status;
+    }
+
+    if (
+      patch.secret_value !== undefined ||
+      patch.auth_bundle_json !== undefined
+    ) {
+      const validatedSecret = validateCredentialSecret(
+        updated.auth_mode,
+        patch.secret_value,
+        patch.auth_bundle_json,
+      );
+      const rotated = await this.byokVault.putCredentialSecret(
+        tenantId,
+        updated.provider,
+        credentialId,
+        {
+          auth_mode: updated.auth_mode,
+          secret_value: validatedSecret,
+        },
+      );
+      updated.last4 = rotated.last4;
+      updated.updated_at = rotated.updated_at;
+    } else {
+      updated.updated_at = now;
+    }
+
+    if (patch.is_default === true) {
+      const siblings = await this.store.listCredentials(
+        tenantId,
+        updated.provider,
+      );
+      for (const s of siblings) {
+        if (s.credential_id !== credentialId && s.is_default) {
+          await this.store.putCredential({
+            ...s,
+            is_default: false,
+            updated_at: updated.updated_at,
+          });
+        }
+      }
+      updated.is_default = true;
+    } else if (patch.is_default === false) {
+      updated.is_default = false;
+    }
+
+    await this.store.putCredential(updated);
+    return updated;
+  }
+
+  async deleteCredential(
+    rawClaims: AuthClaims,
+    credentialId: string,
+  ): Promise<void> {
+    const claims = await this.resolveClaims(rawClaims);
+    const tenantId = this.requireTenantId(claims);
+
+    const existing = await this.store.getCredential(tenantId, credentialId);
+    if (!existing) {
+      throw new InviteError(`Credential "${credentialId}" not found`, 404);
+    }
+
+    await this.byokVault.deleteCredentialSecret(
+      tenantId,
+      existing.provider,
+      credentialId,
+    );
+    await this.store.deleteCredential(tenantId, credentialId);
+
+    // Promote next remaining credential for this provider to default if we deleted the default
+    if (existing.is_default) {
+      const remaining = await this.store.listCredentials(
+        tenantId,
+        existing.provider,
+      );
+      if (remaining.length > 0 && !remaining.some((c) => c.is_default)) {
+        await this.store.putCredential({
+          ...remaining[0],
+          is_default: true,
+          updated_at: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  /**
+   * Selects a credential profile for launching a worker:
+   * - Explicit credentialId: verifies it belongs to tenantId and matches the agent's provider.
+   * - 'auto' (or omitted): picks the active credential for that provider with the FEWEST
+   *   active workers (load-balancing across multiple subscriptions), tie-breaking on is_default.
+   */
+  async selectCredentialForWorker(
+    tenantId: string,
+    agentProfile: AgentProfileId,
+    requestedCredentialId: string | undefined,
+    activeWorkerCounts: ReadonlyMap<string, number>,
+  ): Promise<SelectedWorkerCredential | undefined> {
+    const expectedProvider = providerForAgentProfile(agentProfile);
+
+    if (
+      requestedCredentialId &&
+      requestedCredentialId.trim().length > 0 &&
+      requestedCredentialId.trim().toLowerCase() !== 'auto'
+    ) {
+      const cred = await this.store.getCredential(
+        tenantId,
+        requestedCredentialId.trim(),
+      );
+      if (!cred) {
+        throw new InviteError(
+          `Credential "${requestedCredentialId}" not found for this workspace`,
+          404,
+        );
+      }
+      if (cred.provider !== expectedProvider) {
+        throw new InviteError(
+          `Credential "${cred.credential_id}" belongs to provider "${cred.provider}", but agent "${agentProfile}" requires "${expectedProvider}"`,
+          400,
+        );
+      }
+      return {
+        credential_id: cred.credential_id,
+        label: cred.label,
+        provider: cred.provider,
+        auth_mode: cred.auth_mode,
+      };
+    }
+
+    const candidates = (
+      await this.store.listCredentials(tenantId, expectedProvider)
+    ).filter((c) => c.status === 'active');
+
+    if (candidates.length === 0) {
+      return undefined;
+    }
+
+    candidates.sort((a, b) => {
+      const countA = activeWorkerCounts.get(a.credential_id) ?? 0;
+      const countB = activeWorkerCounts.get(b.credential_id) ?? 0;
+      if (countA !== countB) {
+        return countA - countB;
+      }
+      if (a.is_default !== b.is_default) {
+        return a.is_default ? -1 : 1;
+      }
+      return a.created_at.localeCompare(b.created_at);
+    });
+
+    const chosen = candidates[0];
+    return {
+      credential_id: chosen.credential_id,
+      label: chosen.label,
+      provider: chosen.provider,
+      auth_mode: chosen.auth_mode,
+    };
+  }
+
+  // --- Backwards-Compatible Single-Slot BYOK Endpoints (mapped to default credential) ---
+
   async listByok(rawClaims: AuthClaims): Promise<ByokKeyMetadata[]> {
     const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
-    return this.byokVault.list(tenantId);
+    const poolCreds = await this.store.listCredentials(tenantId);
+    const legacy = await this.byokVault.list(tenantId);
+    const legacyByProvider = new Map(legacy.map((l) => [l.provider, l]));
+
+    return BYOK_PROVIDERS.map((provider) => {
+      const matching = poolCreds.filter((c) => c.provider === provider);
+      const preferred =
+        matching.find((c) => c.is_default) ?? matching[0] ?? undefined;
+      if (preferred) {
+        return {
+          provider,
+          configured: true,
+          last4: preferred.last4,
+          updated_at: preferred.updated_at,
+        };
+      }
+      const leg = legacyByProvider.get(provider);
+      return leg ?? { provider, configured: false };
+    });
   }
 
   async setByok(
@@ -472,13 +846,52 @@ export class TenantService {
     const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     const provider = this.validateProvider(providerRaw);
-    return this.byokVault.set(tenantId, provider, apiKey);
+
+    // Map cleanly onto that provider's default api_key credential profile in the pool
+    const existing = await this.store.listCredentials(tenantId, provider);
+    const existingDefaultApiKey = existing.find(
+      (c) => c.is_default && c.auth_mode === 'api_key',
+    );
+
+    if (existingDefaultApiKey) {
+      const rotated = await this.updateCredential(
+        claims,
+        existingDefaultApiKey.credential_id,
+        { secret_value: apiKey },
+      );
+      return {
+        provider,
+        configured: true,
+        last4: rotated.last4,
+        updated_at: rotated.updated_at,
+      };
+    }
+
+    const created = await this.createCredential(claims, {
+      provider,
+      label: `${provider} Default API Key`,
+      auth_mode: 'api_key',
+      secret_value: apiKey,
+      is_default: true,
+    });
+    return {
+      provider,
+      configured: true,
+      last4: created.last4,
+      updated_at: created.updated_at,
+    };
   }
 
   async deleteByok(rawClaims: AuthClaims, providerRaw: string): Promise<void> {
     const claims = await this.resolveClaims(rawClaims);
     const tenantId = this.requireTenantId(claims);
     const provider = this.validateProvider(providerRaw);
+
+    const existing = await this.store.listCredentials(tenantId, provider);
+    const target = existing.find((c) => c.is_default) ?? existing[0];
+    if (target) {
+      await this.deleteCredential(claims, target.credential_id);
+    }
     await this.byokVault.delete(tenantId, provider);
   }
 

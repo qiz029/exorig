@@ -531,3 +531,79 @@ func TestWave7ProjectMultiRepoAndBootstrapContracts(t *testing.T) {
 		t.Fatalf("expected error when multi-repo export targets main directly")
 	}
 }
+
+func TestWave8CredentialPoolContracts(t *testing.T) {
+	now := time.Date(2026, 12, 23, 19, 30, 0, 0, time.UTC)
+
+	meta := CredentialProfileMetadata{
+		CredentialID:  "cred-claude-01",
+		Provider:      CredentialProviderAnthropic,
+		Label:         "Claude Max #1",
+		AuthMode:      CredentialAuthModeOAuthToken,
+		IsDefault:     true,
+		Last4:         "9f2a",
+		UpdatedAt:     now,
+		ActiveWorkers: 2,
+		Status:        CredentialStatusActive,
+	}
+	if err := roundTrip(t, meta).Validate(); err != nil {
+		t.Fatalf("valid CredentialProfileMetadata failed: %v", err)
+	}
+
+	reqOAuth := CreateCredentialRequest{
+		Provider:    CredentialProviderAnthropic,
+		Label:       "Claude Max #2",
+		AuthMode:    CredentialAuthModeOAuthToken,
+		SecretValue: "opaque-oauth-token",
+	}
+	if err := roundTrip(t, reqOAuth).Validate(); err != nil {
+		t.Fatalf("valid oauth CreateCredentialRequest failed: %v", err)
+	}
+
+	reqBundle := CreateCredentialRequest{
+		Provider:       CredentialProviderOpenAI,
+		Label:          "Codex Pro #1",
+		AuthMode:       CredentialAuthModeAuthBundle,
+		AuthBundleJSON: `{"access_token":"opaque"}`,
+		IsDefault:      true,
+	}
+	if err := roundTrip(t, reqBundle).Validate(); err != nil {
+		t.Fatalf("valid bundle CreateCredentialRequest failed: %v", err)
+	}
+
+	badBundle := CreateCredentialRequest{
+		Provider:       CredentialProviderGoogle,
+		Label:          "Antigravity Main",
+		AuthMode:       CredentialAuthModeAuthBundle,
+		AuthBundleJSON: "{invalid-json",
+	}
+	if err := badBundle.Validate(); err == nil {
+		t.Fatalf("expected error for invalid auth_bundle_json")
+	}
+
+	missingSecret := CreateCredentialRequest{
+		Provider: CredentialProviderAnthropic,
+		Label:    "Missing Secret",
+		AuthMode: CredentialAuthModeAPIKey,
+	}
+	if err := missingSecret.Validate(); err == nil {
+		t.Fatalf("expected error for missing secret_value")
+	}
+
+	worker := WorkerRecord{
+		SchemaVersion:     SchemaVersion,
+		WorkerID:          "wrk-pool-01",
+		TenantID:          "tenant-alpha",
+		Name:              "executor-pool",
+		Adapter:           AgentAdapterCodex,
+		State:             WorkerStateRunning,
+		CredentialID:      "auto",
+		CredentialLabel:   "Codex Pro #1",
+		LatestSnapshotSeq: 0,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := roundTrip(t, worker).Validate(); err != nil {
+		t.Fatalf("valid WorkerRecord with credential_id failed: %v", err)
+	}
+}

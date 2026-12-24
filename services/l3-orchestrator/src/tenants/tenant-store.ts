@@ -1,11 +1,17 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
+  ScanCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type {
+  CredentialAuthMode,
+  CredentialProfileMetadata,
+  CredentialProvider,
+  CredentialStatus,
   InviteRecord,
   TenantRecord,
   TenantRole,
@@ -40,6 +46,16 @@ export interface TenantStore {
   ): Promise<InviteRecord>;
   getUserMembership(sub: string): Promise<UserMembershipRecord | undefined>;
   putUserMembership(membership: UserMembershipRecord): Promise<void>;
+  listCredentials(
+    tenantId: string,
+    provider?: CredentialProvider,
+  ): Promise<CredentialProfileMetadata[]>;
+  getCredential(
+    tenantId: string,
+    credentialId: string,
+  ): Promise<CredentialProfileMetadata | undefined>;
+  putCredential(credential: CredentialProfileMetadata): Promise<void>;
+  deleteCredential(tenantId: string, credentialId: string): Promise<boolean>;
 }
 
 export class InviteError extends Error {
@@ -56,6 +72,11 @@ export class InMemoryTenantStore implements TenantStore {
   private readonly tenants = new Map<string, TenantRecord>();
   private readonly invites = new Map<string, InviteRecord>();
   private readonly memberships = new Map<string, UserMembershipRecord>();
+  private readonly credentials = new Map<string, CredentialProfileMetadata>();
+
+  private credKey(tenantId: string, credentialId: string): string {
+    return `${tenantId}::${credentialId}`;
+  }
 
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
     const t = this.tenants.get(tenantId);
@@ -138,6 +159,42 @@ export class InMemoryTenantStore implements TenantStore {
   async putUserMembership(membership: UserMembershipRecord): Promise<void> {
     this.memberships.set(membership.sub, structuredClone(membership));
   }
+
+  async listCredentials(
+    tenantId: string,
+    provider?: CredentialProvider,
+  ): Promise<CredentialProfileMetadata[]> {
+    const items: CredentialProfileMetadata[] = [];
+    for (const c of this.credentials.values()) {
+      if (c.tenant_id !== tenantId) continue;
+      if (provider && c.provider !== provider) continue;
+      items.push(structuredClone(c));
+    }
+    items.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return items;
+  }
+
+  async getCredential(
+    tenantId: string,
+    credentialId: string,
+  ): Promise<CredentialProfileMetadata | undefined> {
+    const found = this.credentials.get(this.credKey(tenantId, credentialId));
+    return found ? structuredClone(found) : undefined;
+  }
+
+  async putCredential(credential: CredentialProfileMetadata): Promise<void> {
+    this.credentials.set(
+      this.credKey(credential.tenant_id, credential.credential_id),
+      structuredClone(credential),
+    );
+  }
+
+  async deleteCredential(
+    tenantId: string,
+    credentialId: string,
+  ): Promise<boolean> {
+    return this.credentials.delete(this.credKey(tenantId, credentialId));
+  }
 }
 
 export interface DynamoDbTenantStoreConfig {
@@ -152,6 +209,13 @@ function invitePartitionKey(code: string): string {
 
 function userMembershipPartitionKey(sub: string): string {
   return `USER#${sub}`;
+}
+
+export function credentialPartitionKey(
+  tenantId: string,
+  credentialId: string,
+): string {
+  return `CRED#${tenantId}#${credentialId}`;
 }
 
 export class DynamoDbTenantStore implements TenantStore {
@@ -344,6 +408,121 @@ export class DynamoDbTenantStore implements TenantStore {
         },
       }),
     );
+  }
+
+  async listCredentials(
+    tenantId: string,
+    provider?: CredentialProvider,
+  ): Promise<CredentialProfileMetadata[]> {
+    const items: CredentialProfileMetadata[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+
+    do {
+      const exprValues: Record<string, unknown> = {
+        ':type': 'credential',
+        ':tid': tenantId,
+      };
+      let filterExpr = 'item_type = :type AND owner_tenant_id = :tid';
+      if (provider) {
+        filterExpr += ' AND provider = :prov';
+        exprValues[':prov'] = provider;
+      }
+
+      const res = await this.doc.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          FilterExpression: filterExpr,
+          ExpressionAttributeValues: exprValues,
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const raw of res.Items ?? []) {
+        items.push(this.toCredentialRecord(raw));
+      }
+      exclusiveStartKey = res.LastEvaluatedKey as
+        | Record<string, unknown>
+        | undefined;
+    } while (exclusiveStartKey);
+
+    items.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return items;
+  }
+
+  async getCredential(
+    tenantId: string,
+    credentialId: string,
+  ): Promise<CredentialProfileMetadata | undefined> {
+    const res = await this.doc.send(
+      new GetCommand({
+        TableName: this.tableName,
+        Key: { tenant_id: credentialPartitionKey(tenantId, credentialId) },
+      }),
+    );
+    if (
+      !res.Item ||
+      res.Item.item_type !== 'credential' ||
+      res.Item.owner_tenant_id !== tenantId
+    ) {
+      return undefined;
+    }
+    return this.toCredentialRecord(res.Item);
+  }
+
+  async putCredential(credential: CredentialProfileMetadata): Promise<void> {
+    await this.doc.send(
+      new PutCommand({
+        TableName: this.tableName,
+        Item: {
+          tenant_id: credentialPartitionKey(
+            credential.tenant_id,
+            credential.credential_id,
+          ),
+          item_type: 'credential',
+          owner_tenant_id: credential.tenant_id,
+          credential_id: credential.credential_id,
+          provider: credential.provider,
+          label: credential.label,
+          auth_mode: credential.auth_mode,
+          is_default: credential.is_default,
+          last4: credential.last4,
+          status: credential.status,
+          created_at: credential.created_at,
+          updated_at: credential.updated_at,
+        },
+      }),
+    );
+  }
+
+  async deleteCredential(
+    tenantId: string,
+    credentialId: string,
+  ): Promise<boolean> {
+    const existing = await this.getCredential(tenantId, credentialId);
+    if (!existing) return false;
+    await this.doc.send(
+      new DeleteCommand({
+        TableName: this.tableName,
+        Key: { tenant_id: credentialPartitionKey(tenantId, credentialId) },
+      }),
+    );
+    return true;
+  }
+
+  private toCredentialRecord(
+    item: Record<string, unknown>,
+  ): CredentialProfileMetadata {
+    return {
+      credential_id: String(item.credential_id ?? ''),
+      tenant_id: String(item.owner_tenant_id ?? ''),
+      provider: String(item.provider ?? 'anthropic') as CredentialProvider,
+      label: String(item.label ?? ''),
+      auth_mode: String(item.auth_mode ?? 'api_key') as CredentialAuthMode,
+      is_default: Boolean(item.is_default),
+      last4: typeof item.last4 === 'string' ? item.last4 : undefined,
+      status: String(item.status ?? 'active') as CredentialStatus,
+      created_at: String(item.created_at ?? ''),
+      updated_at: String(item.updated_at ?? ''),
+    };
   }
 
   private toUserMembershipRecord(

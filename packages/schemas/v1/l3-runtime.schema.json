@@ -81,6 +81,15 @@
         "project_id": {
           "$ref": "common.schema.json#/$defs/Identifier"
         },
+        "credential_id": {
+          "$ref": "common.schema.json#/$defs/Identifier",
+          "description": "Bound credential profile ID or 'auto' for least-loaded pool selection."
+        },
+        "credential_label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "branch": {
           "type": "string",
           "minLength": 1
@@ -655,6 +664,94 @@
         },
         "updated_at": {
           "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        }
+      }
+    },
+    "CredentialProvider": {
+      "type": "string",
+      "enum": ["anthropic", "openai", "google"]
+    },
+    "CredentialAuthMode": {
+      "type": "string",
+      "enum": ["api_key", "oauth_token", "auth_bundle"]
+    },
+    "CredentialStatus": {
+      "type": "string",
+      "enum": ["active", "rate_limited", "expired"]
+    },
+    "CredentialProfileMetadata": {
+      "type": "object",
+      "required": [
+        "credential_id",
+        "provider",
+        "label",
+        "auth_mode",
+        "is_default",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "description": "Masked non-secret credential profile metadata. Never contains plaintext secret values.",
+      "properties": {
+        "credential_id": {
+          "$ref": "common.schema.json#/$defs/Identifier"
+        },
+        "provider": {
+          "$ref": "#/$defs/CredentialProvider"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "auth_mode": {
+          "$ref": "#/$defs/CredentialAuthMode"
+        },
+        "is_default": {
+          "type": "boolean"
+        },
+        "last4": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/IsoTimestamp"
+        },
+        "active_workers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "$ref": "#/$defs/CredentialStatus"
+        }
+      }
+    },
+    "CreateCredentialRequest": {
+      "type": "object",
+      "required": ["provider", "label", "auth_mode"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/CredentialProvider"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "auth_mode": {
+          "$ref": "#/$defs/CredentialAuthMode"
+        },
+        "secret_value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "auth_bundle_json": {
+          "type": "string",
+          "minLength": 2
+        },
+        "is_default": {
+          "type": "boolean"
         }
       }
     }

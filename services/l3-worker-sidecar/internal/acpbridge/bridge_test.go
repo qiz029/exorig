@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/exorig/l3-worker-sidecar/internal/creds"
 	"github.com/gorilla/websocket"
 )
 
@@ -52,7 +55,9 @@ func TestHelperAcpAdapter(t *testing.T) {
 				"jsonrpc": "2.0",
 				"id":      json.RawMessage(req.ID),
 				"result": map[string]any{
-					"sessionId": "sess-helper-001",
+					"sessionId":      "sess-helper-001",
+					"hasOAuthEnv":    os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != "",
+					"hasAuthFileEnv": os.Getenv("ANTIGRAVITY_AUTH_FILE") != "",
 				},
 			}
 		default:
@@ -153,4 +158,60 @@ func TestBridgeStdioToWebSocket(t *testing.T) {
 	if !strings.Contains(string(raw2), "sess-helper-001") {
 		t.Fatalf("expected sessionId in response, got %s", string(raw2))
 	}
+}
+
+func TestBridgeInjectsAndCleansUpCredentials(t *testing.T) {
+	home := t.TempDir()
+	bridge, err := New(Config{
+		Command: os.Args[0],
+		Args:    []string{"-test.run=TestHelperAcpAdapter"},
+		Env:     []string{"EXORIG_TEST_ACP_HELPER=1"},
+		Credential: &creds.Payload{
+			Provider:       creds.ProviderGoogle,
+			AuthMode:       creds.AuthModeAuthBundle,
+			AuthBundleJSON: `{"access_token":"bridge-secret-token"}`,
+			HomeDir:        home,
+		},
+	})
+	if err != nil {
+		t.Fatalf("New bridge failed: %v", err)
+	}
+
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+
+	newReq := `{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/workspace"}}`
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(newReq)); err != nil {
+		t.Fatalf("write session/new: %v", err)
+	}
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read session/new response: %v", err)
+	}
+	if !strings.Contains(string(raw), `"hasAuthFileEnv":true`) {
+		t.Fatalf("expected ANTIGRAVITY_AUTH_FILE env to be injected, got %s", string(raw))
+	}
+
+	credsPath := filepath.Join(home, ".gemini", "oauth_creds.json")
+	if _, err := os.Stat(credsPath); err != nil {
+		t.Fatalf("expected credential file to exist while session active: %v", err)
+	}
+
+	_ = conn.Close()
+
+	// Wait briefly for bridge proxyConnection defer Cleanup() to remove 0600 file.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(credsPath); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected credential file %s to be scrubbed and removed on bridge shutdown", credsPath)
 }

@@ -33,10 +33,18 @@ exorig tenant status
 exorig tenant invite create --budget 150 --max-workers 4
 exorig tenant redeem EXOR-INV-XXXX-XXXX
 
-# BYOK LLM secret vault (stored in AWS Secrets Manager; plaintext is never echoed)
+# Multi-account AI credentials vault (subscriptions + API keys; plaintext never echoed)
+exorig credentials list
+exorig credentials sync claude --label "Claude Max #1"
+exorig credentials sync codex --label "Codex Pro #1"
+exorig credentials sync antigravity --label "Antigravity Main"
+exorig credentials add claude --label "Claude API Backup" --mode api_key --from-env ANTHROPIC_API_KEY
+exorig credentials set-default cred-123
+exorig credentials delete cred-123
+
+# Legacy default BYOK commands (still supported)
 exorig byok list
 exorig byok set anthropic --from-env ANTHROPIC_API_KEY
-exorig byok set openai           # prompts securely via non-echo stdin
 exorig byok delete google
 
 # Projects & multi-repository mounts
@@ -45,8 +53,8 @@ exorig project create "Renderer Pipeline" --preset desktop-gpu
 exorig project repo add prj-123 --alias app --url https://github.com/org/app.git --mount app --branch main --policy inline
 exorig project repo add prj-123 --alias assets --url https://github.com/org/assets.git --mount assets --policy manifest-pointer
 
-# Manage cloud workers (optionally scoped to a project)
-exorig worker spawn --project prj-123 --agent claude-code --os windows --compute gpu-l4 --display virtual-gui
+# Manage cloud workers (optionally scoped to a project and account credential)
+exorig worker spawn --project prj-123 --agent claude-code --credential auto --os windows --compute gpu-l4 --display virtual-gui
 exorig worker list --project prj-123
 exorig worker stop wrk-win-01
 exorig worker resume wrk-win-01 --agent codex

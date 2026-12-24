@@ -34,6 +34,8 @@ export interface CreateWorkerInput {
   workerId?: string;
   tenantId: string;
   projectId?: string;
+  credentialId?: string;
+  credentialLabel?: string;
   agentProfile: AgentProfileId;
   machineSpec: MachineSpec;
   objective: string;
@@ -166,6 +168,18 @@ export class CoordinatorEngine extends EventEmitter {
     return result;
   }
 
+  countActiveWorkersByCredential(tenantId: string): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== tenantId) continue;
+      if (rt.record.state === 'stopped') continue;
+      const cid = rt.record.credential_id ?? rt.record.credentialId;
+      if (!cid) continue;
+      counts.set(cid, (counts.get(cid) ?? 0) + 1);
+    }
+    return counts;
+  }
+
   getWorker(tenantId: string, workerId: string): WorkerRecord | undefined {
     const rt = this.workers.get(workerId);
     if (!rt || rt.record.tenantId !== tenantId) return undefined;
@@ -196,6 +210,13 @@ export class CoordinatorEngine extends EventEmitter {
       tenantId: input.tenantId,
       ...(input.projectId
         ? { projectId: input.projectId, project_id: input.projectId }
+        : {}),
+      ...(input.credentialId
+        ? {
+            credentialId: input.credentialId,
+            credential_id: input.credentialId,
+            credential_label: input.credentialLabel,
+          }
         : {}),
       agentProfile: input.agentProfile,
       machineSpec: { ...input.machineSpec },

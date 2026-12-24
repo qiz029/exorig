@@ -14,10 +14,12 @@ import {
 import {
   InviteError,
   type BootstrapWorkspaceInput,
+  type CreateCredentialInput,
   type CreateInviteInput,
   type RedeemInviteInput,
   type TenantService,
   type TenantUpdatePatch,
+  type UpdateCredentialInput,
 } from '../tenants/index.js';
 import type {
   AgentProfileId,
@@ -339,6 +341,54 @@ export class ControlPlaneServer {
         return;
       }
 
+      if (method === 'GET' && path === '/api/v1/tenant/credentials') {
+        const svc = this.requireTenantService();
+        const provider = url.searchParams.get('provider') ?? undefined;
+        const activeCounts =
+          this.coordinator.countActiveWorkersByCredential(tenantId);
+        const credentials = await svc.listCredentials(
+          claims,
+          provider,
+          activeCounts,
+        );
+        sendJson(res, 200, { tenant_id: tenantId, credentials }, cors);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/v1/tenant/credentials') {
+        const svc = this.requireTenantService();
+        const body = await readJsonBody<CreateCredentialInput>(req);
+        const credential = await svc.createCredential(claims, body);
+        sendJson(res, 201, { credential }, cors);
+        return;
+      }
+
+      const credMatch = path.match(/^\/api\/v1\/tenant\/credentials\/([^/]+)$/);
+      if (credMatch) {
+        const svc = this.requireTenantService();
+        const credentialId = decodeURIComponent(credMatch[1]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody<UpdateCredentialInput>(req);
+          const credential = await svc.updateCredential(
+            claims,
+            credentialId,
+            body,
+          );
+          sendJson(res, 200, { credential }, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          await svc.deleteCredential(claims, credentialId);
+          sendJson(
+            res,
+            200,
+            { deleted: true, credential_id: credentialId },
+            cors,
+          );
+          return;
+        }
+      }
+
       if (method === 'GET' && path === '/api/v1/tenant/byok') {
         const svc = this.requireTenantService();
         const providers = await svc.listByok(claims);
@@ -511,15 +561,37 @@ export class ControlPlaneServer {
           workerId?: string;
           projectId?: string;
           project_id?: string;
+          credentialId?: string;
+          credential_id?: string;
           agentProfile: AgentProfileId;
           machineSpec: MachineSpec;
           objective: string;
           cwd?: string;
         }>(req);
+
+        let selectedCredId = body.credential_id ?? body.credentialId;
+        let selectedCredLabel: string | undefined;
+        if (this.tenantService) {
+          const activeCounts =
+            this.coordinator.countActiveWorkersByCredential(tenantId);
+          const selected = await this.tenantService.selectCredentialForWorker(
+            tenantId,
+            body.agentProfile,
+            selectedCredId,
+            activeCounts,
+          );
+          selectedCredId = selected?.credential_id;
+          selectedCredLabel = selected?.label;
+        } else if (selectedCredId === 'auto') {
+          selectedCredId = undefined;
+        }
+
         const worker = await this.coordinator.createWorker({
           workerId: body.workerId,
           tenantId,
           projectId: body.project_id ?? body.projectId,
+          credentialId: selectedCredId,
+          credentialLabel: selectedCredLabel,
           agentProfile: body.agentProfile,
           machineSpec: body.machineSpec,
           objective: body.objective ?? '',

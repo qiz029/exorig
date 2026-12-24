@@ -61,6 +61,8 @@ type WorkerRecord struct {
 	LatestSnapshotURI string           `json:"latest_snapshot_uri,omitempty"`
 	RepoID            string           `json:"repo_id,omitempty"`
 	ProjectID         string           `json:"project_id,omitempty"`
+	CredentialID      string           `json:"credential_id,omitempty"`
+	CredentialLabel   string           `json:"credential_label,omitempty"`
 	Branch            string           `json:"branch,omitempty"`
 	CreatedAt         time.Time        `json:"created_at"`
 	UpdatedAt         time.Time        `json:"updated_at"`
@@ -94,6 +96,11 @@ func (w WorkerRecord) Validate() error {
 	}
 	if w.LatestSnapshotURI != "" {
 		if err := validateS3URI("latest_snapshot_uri", w.LatestSnapshotURI); err != nil {
+			return err
+		}
+	}
+	if w.CredentialID != "" {
+		if err := validateIdentifier("credential_id", w.CredentialID); err != nil {
 			return err
 		}
 	}
@@ -477,4 +484,127 @@ func (p Project) Validate() error {
 		return err
 	}
 	return validateTimestamp("updated_at", p.UpdatedAt)
+}
+
+type CredentialProvider string
+
+const (
+	CredentialProviderAnthropic CredentialProvider = "anthropic"
+	CredentialProviderOpenAI    CredentialProvider = "openai"
+	CredentialProviderGoogle    CredentialProvider = "google"
+)
+
+type CredentialAuthMode string
+
+const (
+	CredentialAuthModeAPIKey     CredentialAuthMode = "api_key"
+	CredentialAuthModeOAuthToken CredentialAuthMode = "oauth_token"
+	CredentialAuthModeAuthBundle CredentialAuthMode = "auth_bundle"
+)
+
+type CredentialStatus string
+
+const (
+	CredentialStatusActive      CredentialStatus = "active"
+	CredentialStatusRateLimited CredentialStatus = "rate_limited"
+	CredentialStatusExpired     CredentialStatus = "expired"
+)
+
+func validateCredentialProvider(p CredentialProvider) error {
+	switch p {
+	case CredentialProviderAnthropic, CredentialProviderOpenAI, CredentialProviderGoogle:
+		return nil
+	default:
+		return fmt.Errorf("invalid credential provider %q", p)
+	}
+}
+
+func validateCredentialAuthMode(m CredentialAuthMode) error {
+	switch m {
+	case CredentialAuthModeAPIKey, CredentialAuthModeOAuthToken, CredentialAuthModeAuthBundle:
+		return nil
+	default:
+		return fmt.Errorf("invalid credential auth_mode %q", m)
+	}
+}
+
+type CredentialProfileMetadata struct {
+	CredentialID  string             `json:"credential_id"`
+	Provider      CredentialProvider `json:"provider"`
+	Label         string             `json:"label"`
+	AuthMode      CredentialAuthMode `json:"auth_mode"`
+	IsDefault     bool               `json:"is_default"`
+	Last4         string             `json:"last4,omitempty"`
+	UpdatedAt     time.Time          `json:"updated_at"`
+	ActiveWorkers int                `json:"active_workers,omitempty"`
+	Status        CredentialStatus   `json:"status,omitempty"`
+}
+
+func (c CredentialProfileMetadata) Validate() error {
+	if err := validateIdentifier("credential_id", c.CredentialID); err != nil {
+		return err
+	}
+	if err := validateCredentialProvider(c.Provider); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("label", c.Label); err != nil {
+		return err
+	}
+	if len(c.Label) > 128 {
+		return fmt.Errorf("label exceeds max length 128")
+	}
+	if err := validateCredentialAuthMode(c.AuthMode); err != nil {
+		return err
+	}
+	if len(c.Last4) > 8 {
+		return fmt.Errorf("last4 exceeds max length 8")
+	}
+	if c.ActiveWorkers < 0 {
+		return fmt.Errorf("active_workers must be >= 0")
+	}
+	if c.Status != "" {
+		switch c.Status {
+		case CredentialStatusActive, CredentialStatusRateLimited, CredentialStatusExpired:
+		default:
+			return fmt.Errorf("invalid credential status %q", c.Status)
+		}
+	}
+	return validateTimestamp("updated_at", c.UpdatedAt)
+}
+
+type CreateCredentialRequest struct {
+	Provider       CredentialProvider `json:"provider"`
+	Label          string             `json:"label"`
+	AuthMode       CredentialAuthMode `json:"auth_mode"`
+	SecretValue    string             `json:"secret_value,omitempty"`
+	AuthBundleJSON string             `json:"auth_bundle_json,omitempty"`
+	IsDefault      bool               `json:"is_default,omitempty"`
+}
+
+func (r CreateCredentialRequest) Validate() error {
+	if err := validateCredentialProvider(r.Provider); err != nil {
+		return err
+	}
+	if err := validateNonEmpty("label", r.Label); err != nil {
+		return err
+	}
+	if len(r.Label) > 128 {
+		return fmt.Errorf("label exceeds max length 128")
+	}
+	if err := validateCredentialAuthMode(r.AuthMode); err != nil {
+		return err
+	}
+	if r.AuthMode == CredentialAuthModeAuthBundle {
+		if err := validateNonEmpty("auth_bundle_json", r.AuthBundleJSON); err != nil {
+			return err
+		}
+		if !json.Valid([]byte(r.AuthBundleJSON)) {
+			return fmt.Errorf("auth_bundle_json must be valid JSON")
+		}
+	} else {
+		if err := validateNonEmpty("secret_value", r.SecretValue); err != nil {
+			return err
+		}
+	}
+	return nil
 }

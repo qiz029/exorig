@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   CreateSecretCommand,
   DeleteSecretCommand,
@@ -10,9 +11,12 @@ import {
   isByokProvider,
   type ByokKeyMetadata,
   type ByokProvider,
+  type CredentialAuthMode,
+  type CredentialProvider,
 } from './types.js';
 
 const TENANT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}$/;
+const CREDENTIAL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}$/;
 
 export function buildByokSecretName(
   tenantId: string,
@@ -27,8 +31,38 @@ export function buildByokSecretName(
   return `exorig/tenants/${tenantId}/llm/${provider}`;
 }
 
-function maskLast4(apiKey: string): string {
-  const trimmed = apiKey.trim();
+export function buildCredentialSecretName(
+  tenantId: string,
+  provider: CredentialProvider,
+  credentialId: string,
+): string {
+  if (!TENANT_ID_PATTERN.test(tenantId)) {
+    throw new Error(`Invalid tenantId for credential secret path: "${tenantId}"`);
+  }
+  if (!isByokProvider(provider)) {
+    throw new Error(`Unsupported credential provider: "${String(provider)}"`);
+  }
+  if (!CREDENTIAL_ID_PATTERN.test(credentialId)) {
+    throw new Error(
+      `Invalid credentialId for credential secret path: "${credentialId}"`,
+    );
+  }
+  return `exorig/tenants/${tenantId}/llm/${provider}/${credentialId}`;
+}
+
+export function computeMaskedLast4(
+  authMode: CredentialAuthMode,
+  secretValue: string,
+): string {
+  const trimmed = secretValue.trim();
+  if (authMode === 'auth_bundle') {
+    // Use a 4-char SHA-256 fingerprint for JSON auth bundles so zero raw JSON/token bytes are exposed.
+    return crypto
+      .createHash('sha256')
+      .update(trimmed, 'utf8')
+      .digest('hex')
+      .slice(-4);
+  }
   if (trimmed.length <= 4) {
     return trimmed;
   }
@@ -36,12 +70,30 @@ function maskLast4(apiKey: string): string {
 }
 
 interface StoredSecretPayload {
-  apiKey: string;
+  auth_mode: CredentialAuthMode;
+  apiKey?: string;
+  secret_value: string;
   last4: string;
   updated_at: string;
 }
 
+export interface PutCredentialSecretInput {
+  auth_mode: CredentialAuthMode;
+  secret_value: string;
+}
+
+export interface PutCredentialSecretResult {
+  last4: string;
+  updated_at: string;
+}
+
+export interface ResolvedCredentialSecret {
+  auth_mode: CredentialAuthMode;
+  secret_value: string;
+}
+
 export interface ByokVault {
+  // Legacy single-slot per-provider methods (kept for backwards compatibility)
   list(tenantId: string): Promise<ByokKeyMetadata[]>;
   set(
     tenantId: string,
@@ -57,6 +109,24 @@ export interface ByokVault {
     tenantId: string,
     provider: ByokProvider,
   ): Promise<string | undefined>;
+
+  // Multi-account credential pool methods (strictly under exorig/tenants/{tenant_id}/llm/{provider}/{credential_id})
+  putCredentialSecret(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+    input: PutCredentialSecretInput,
+  ): Promise<PutCredentialSecretResult>;
+  deleteCredentialSecret(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+  ): Promise<void>;
+  resolveCredentialForWorkerLaunch(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+  ): Promise<ResolvedCredentialSecret | undefined>;
 }
 
 export class InMemoryByokVault implements ByokVault {
@@ -89,8 +159,14 @@ export class InMemoryByokVault implements ByokVault {
     }
     const name = buildByokSecretName(tenantId, provider);
     const now = new Date().toISOString();
-    const last4 = maskLast4(trimmed);
-    this.secrets.set(name, { apiKey: trimmed, last4, updated_at: now });
+    const last4 = computeMaskedLast4('api_key', trimmed);
+    this.secrets.set(name, {
+      auth_mode: 'api_key',
+      apiKey: trimmed,
+      secret_value: trimmed,
+      last4,
+      updated_at: now,
+    });
     return {
       provider,
       configured: true,
@@ -109,7 +185,50 @@ export class InMemoryByokVault implements ByokVault {
     provider: ByokProvider,
   ): Promise<string | undefined> {
     const name = buildByokSecretName(tenantId, provider);
-    return this.secrets.get(name)?.apiKey;
+    const stored = this.secrets.get(name);
+    return stored?.secret_value ?? stored?.apiKey;
+  }
+
+  async putCredentialSecret(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+    input: PutCredentialSecretInput,
+  ): Promise<PutCredentialSecretResult> {
+    const trimmed = input.secret_value.trim();
+    const name = buildCredentialSecretName(tenantId, provider, credentialId);
+    const now = new Date().toISOString();
+    const last4 = computeMaskedLast4(input.auth_mode, trimmed);
+    this.secrets.set(name, {
+      auth_mode: input.auth_mode,
+      secret_value: trimmed,
+      last4,
+      updated_at: now,
+    });
+    return { last4, updated_at: now };
+  }
+
+  async deleteCredentialSecret(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+  ): Promise<void> {
+    const name = buildCredentialSecretName(tenantId, provider, credentialId);
+    this.secrets.delete(name);
+  }
+
+  async resolveCredentialForWorkerLaunch(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+  ): Promise<ResolvedCredentialSecret | undefined> {
+    const name = buildCredentialSecretName(tenantId, provider, credentialId);
+    const stored = this.secrets.get(name);
+    if (!stored) return undefined;
+    return {
+      auth_mode: stored.auth_mode,
+      secret_value: stored.secret_value,
+    };
   }
 }
 
@@ -134,7 +253,6 @@ export class SecretsManagerByokVault implements ByokVault {
       if (!payload) {
         results.push({ provider, configured: false });
       } else {
-        // Strictly omit plaintext apiKey from metadata response
         results.push({
           provider,
           configured: true,
@@ -157,14 +275,106 @@ export class SecretsManagerByokVault implements ByokVault {
     }
     const secretName = buildByokSecretName(tenantId, provider);
     const now = new Date().toISOString();
-    const last4 = maskLast4(trimmed);
+    const last4 = computeMaskedLast4('api_key', trimmed);
     const payload: StoredSecretPayload = {
+      auth_mode: 'api_key',
       apiKey: trimmed,
+      secret_value: trimmed,
       last4,
       updated_at: now,
     };
-    const secretString = JSON.stringify(payload);
+    await this.upsertSecret(secretName, JSON.stringify(payload), [
+      { Key: 'Project', Value: 'exorig' },
+      { Key: 'TenantId', Value: tenantId },
+      { Key: 'ByokProvider', Value: provider },
+    ]);
+    return {
+      provider,
+      configured: true,
+      last4,
+      updated_at: now,
+    };
+  }
 
+  async delete(tenantId: string, provider: ByokProvider): Promise<void> {
+    const secretName = buildByokSecretName(tenantId, provider);
+    await this.deleteSecretIfExists(secretName);
+  }
+
+  async resolveForWorkerLaunch(
+    tenantId: string,
+    provider: ByokProvider,
+  ): Promise<string | undefined> {
+    const secretName = buildByokSecretName(tenantId, provider);
+    const payload = await this.readPayload(secretName);
+    return payload?.secret_value ?? payload?.apiKey;
+  }
+
+  async putCredentialSecret(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+    input: PutCredentialSecretInput,
+  ): Promise<PutCredentialSecretResult> {
+    const trimmed = input.secret_value.trim();
+    const secretName = buildCredentialSecretName(
+      tenantId,
+      provider,
+      credentialId,
+    );
+    const now = new Date().toISOString();
+    const last4 = computeMaskedLast4(input.auth_mode, trimmed);
+    const payload: StoredSecretPayload = {
+      auth_mode: input.auth_mode,
+      secret_value: trimmed,
+      last4,
+      updated_at: now,
+    };
+    await this.upsertSecret(secretName, JSON.stringify(payload), [
+      { Key: 'Project', Value: 'exorig' },
+      { Key: 'TenantId', Value: tenantId },
+      { Key: 'ByokProvider', Value: provider },
+      { Key: 'CredentialId', Value: credentialId },
+    ]);
+    return { last4, updated_at: now };
+  }
+
+  async deleteCredentialSecret(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+  ): Promise<void> {
+    const secretName = buildCredentialSecretName(
+      tenantId,
+      provider,
+      credentialId,
+    );
+    await this.deleteSecretIfExists(secretName);
+  }
+
+  async resolveCredentialForWorkerLaunch(
+    tenantId: string,
+    provider: CredentialProvider,
+    credentialId: string,
+  ): Promise<ResolvedCredentialSecret | undefined> {
+    const secretName = buildCredentialSecretName(
+      tenantId,
+      provider,
+      credentialId,
+    );
+    const payload = await this.readPayload(secretName);
+    if (!payload) return undefined;
+    return {
+      auth_mode: payload.auth_mode,
+      secret_value: payload.secret_value,
+    };
+  }
+
+  private async upsertSecret(
+    secretName: string,
+    secretString: string,
+    tags: Array<{ Key: string; Value: string }>,
+  ): Promise<void> {
     try {
       await this.client.send(
         new PutSecretValueCommand({
@@ -178,28 +388,16 @@ export class SecretsManagerByokVault implements ByokVault {
           new CreateSecretCommand({
             Name: secretName,
             SecretString: secretString,
-            Tags: [
-              { Key: 'Project', Value: 'exorig' },
-              { Key: 'TenantId', Value: tenantId },
-              { Key: 'ByokProvider', Value: provider },
-            ],
+            Tags: tags,
           }),
         );
       } else {
         throw err;
       }
     }
-
-    return {
-      provider,
-      configured: true,
-      last4,
-      updated_at: now,
-    };
   }
 
-  async delete(tenantId: string, provider: ByokProvider): Promise<void> {
-    const secretName = buildByokSecretName(tenantId, provider);
+  private async deleteSecretIfExists(secretName: string): Promise<void> {
     try {
       await this.client.send(
         new DeleteSecretCommand({
@@ -215,15 +413,6 @@ export class SecretsManagerByokVault implements ByokVault {
     }
   }
 
-  async resolveForWorkerLaunch(
-    tenantId: string,
-    provider: ByokProvider,
-  ): Promise<string | undefined> {
-    const secretName = buildByokSecretName(tenantId, provider);
-    const payload = await this.readPayload(secretName);
-    return payload?.apiKey;
-  }
-
   private async readPayload(
     secretName: string,
   ): Promise<StoredSecretPayload | undefined> {
@@ -233,10 +422,14 @@ export class SecretsManagerByokVault implements ByokVault {
       );
       if (!out.SecretString) return undefined;
       const parsed = JSON.parse(out.SecretString) as Partial<StoredSecretPayload>;
-      if (!parsed.apiKey) return undefined;
+      const secretVal = parsed.secret_value ?? parsed.apiKey;
+      if (!secretVal) return undefined;
+      const authMode = parsed.auth_mode ?? 'api_key';
       return {
+        auth_mode: authMode,
         apiKey: parsed.apiKey,
-        last4: parsed.last4 ?? maskLast4(parsed.apiKey),
+        secret_value: secretVal,
+        last4: parsed.last4 ?? computeMaskedLast4(authMode, secretVal),
         updated_at: parsed.updated_at ?? new Date().toISOString(),
       };
     } catch (err: unknown) {

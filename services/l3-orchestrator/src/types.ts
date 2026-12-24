@@ -134,6 +134,9 @@ export interface WorkerRecord {
   tenantId: string;
   projectId?: string;
   project_id?: string;
+  credentialId?: string;
+  credential_id?: string;
+  credential_label?: string;
   agentProfile: AgentProfileId;
   machineSpec: MachineSpec;
   machineId?: string;

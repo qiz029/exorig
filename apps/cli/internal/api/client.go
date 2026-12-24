@@ -52,11 +52,13 @@ type MachineSpec struct {
 }
 
 type Worker struct {
-	WorkerID     string      `json:"worker_id"`
-	Name         string      `json:"name"`
-	TenantID     string      `json:"tenant_id"`
-	Agent        string      `json:"agent"`
-	State        string      `json:"state"`
+	WorkerID        string      `json:"worker_id"`
+	Name            string      `json:"name"`
+	TenantID        string      `json:"tenant_id"`
+	Agent           string      `json:"agent"`
+	CredentialID    string      `json:"credential_id,omitempty"`
+	CredentialLabel string      `json:"credential_label,omitempty"`
+	State           string      `json:"state"`
 	MachineID    string      `json:"machine_id,omitempty"`
 	InstanceType string      `json:"instance_type,omitempty"`
 	Spec         MachineSpec `json:"spec"`
@@ -74,6 +76,7 @@ type SpawnWorkerRequest struct {
 	ProjectID      string `json:"project_id,omitempty"`
 	Name           string `json:"name,omitempty"`
 	Agent          string `json:"agent"`
+	CredentialID   string `json:"credential_id,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`
@@ -186,6 +189,34 @@ type BYOKProviderStatus struct {
 
 type SetBYOKRequest struct {
 	APIKey string `json:"api_key"`
+}
+
+type CredentialProfileMetadata struct {
+	CredentialID  string `json:"credential_id"`
+	Provider      string `json:"provider"`
+	Label         string `json:"label"`
+	AuthMode      string `json:"auth_mode"`
+	IsDefault     bool   `json:"is_default"`
+	Last4         string `json:"last4,omitempty"`
+	UpdatedAt     string `json:"updated_at,omitempty"`
+	ActiveWorkers int    `json:"active_workers,omitempty"`
+	Status        string `json:"status,omitempty"`
+}
+
+type CreateCredentialRequest struct {
+	Provider       string `json:"provider"`
+	Label          string `json:"label"`
+	AuthMode       string `json:"auth_mode"`
+	SecretValue    string `json:"secret_value,omitempty"`
+	AuthBundleJSON string `json:"auth_bundle_json,omitempty"`
+	IsDefault      bool   `json:"is_default,omitempty"`
+}
+
+type UpdateCredentialRequest struct {
+	Label          string `json:"label,omitempty"`
+	IsDefault      *bool  `json:"is_default,omitempty"`
+	SecretValue    string `json:"secret_value,omitempty"`
+	AuthBundleJSON string `json:"auth_bundle_json,omitempty"`
 }
 
 type ProjectRepoMount struct {
@@ -494,6 +525,74 @@ func (c *Client) SetBYOK(ctx context.Context, provider, apiKey string) (*BYOKPro
 
 func (c *Client) DeleteBYOK(ctx context.Context, provider string) error {
 	path := fmt.Sprintf("/api/v1/tenant/byok/%s", url.PathEscape(provider))
+	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
+}
+
+func (c *Client) ListCredentials(ctx context.Context, provider string) ([]CredentialProfileMetadata, error) {
+	path := "/api/v1/tenant/credentials"
+	if provider != "" {
+		path += "?provider=" + url.QueryEscape(provider)
+	}
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw); err != nil {
+		return nil, err
+	}
+	var list []CredentialProfileMetadata
+	if err := json.Unmarshal(raw, &list); err == nil {
+		return list, nil
+	}
+	var wrapper struct {
+		Credentials []CredentialProfileMetadata `json:"credentials"`
+		Items       []CredentialProfileMetadata `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return nil, fmt.Errorf("decode credentials list: %w", err)
+	}
+	if len(wrapper.Credentials) > 0 {
+		return wrapper.Credentials, nil
+	}
+	return wrapper.Items, nil
+}
+
+func (c *Client) CreateCredential(ctx context.Context, req CreateCredentialRequest) (*CredentialProfileMetadata, error) {
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/tenant/credentials", req, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Credential *CredentialProfileMetadata `json:"credential"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Credential != nil {
+		return wrapper.Credential, nil
+	}
+	var meta CredentialProfileMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, fmt.Errorf("decode created credential: %w", err)
+	}
+	return &meta, nil
+}
+
+func (c *Client) UpdateCredential(ctx context.Context, credentialID string, req UpdateCredentialRequest) (*CredentialProfileMetadata, error) {
+	var raw json.RawMessage
+	path := fmt.Sprintf("/api/v1/tenant/credentials/%s", url.PathEscape(credentialID))
+	if err := c.doJSON(ctx, http.MethodPatch, path, req, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Credential *CredentialProfileMetadata `json:"credential"`
+	}
+	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Credential != nil {
+		return wrapper.Credential, nil
+	}
+	var meta CredentialProfileMetadata
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, fmt.Errorf("decode updated credential: %w", err)
+	}
+	return &meta, nil
+}
+
+func (c *Client) DeleteCredential(ctx context.Context, credentialID string) error {
+	path := fmt.Sprintf("/api/v1/tenant/credentials/%s", url.PathEscape(credentialID))
 	return c.doJSON(ctx, http.MethodDelete, path, nil, nil)
 }
 

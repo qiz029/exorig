@@ -8,17 +8,27 @@ import {
   Save,
   ShieldCheck,
   Sliders,
+  Star,
   Terminal,
   Trash2,
+  Upload,
   UserPlus,
+  X,
 } from 'lucide-react';
-import type { ByokProvider, ByokProviderStatus, TenantInvite, TenantProfile } from '../types/exorig';
+import type {
+  CreateCredentialInput,
+  CredentialAuthMode,
+  CredentialProfileMetadata,
+  CredentialProvider,
+  TenantInvite,
+  TenantProfile,
+} from '../types/exorig';
 
 interface TenantSettingsPanelProps {
   tenant: TenantProfile;
   isAdmin: boolean;
   invites: TenantInvite[];
-  byokProviders: ByokProviderStatus[];
+  credentials: CredentialProfileMetadata[];
   cliLoginSnippet: string;
   onUpdateTenant: (patch: { budget_usd_monthly: number; max_concurrent_machines: number }) => Promise<void>;
   onCreateInvite: (input: {
@@ -26,37 +36,60 @@ interface TenantSettingsPanelProps {
     max_concurrent_machines: number;
     expires_in_hours: number;
   }) => Promise<TenantInvite>;
-  onSetByok: (provider: ByokProvider, apiKey: string) => Promise<void>;
-  onDeleteByok: (provider: ByokProvider) => Promise<void>;
+  onCreateCredential: (input: CreateCredentialInput) => Promise<void>;
+  onSetDefaultCredential: (credentialId: string) => Promise<void>;
+  onDeleteCredential: (credentialId: string) => Promise<void>;
 }
 
-const PROVIDER_META: Array<{
-  id: ByokProvider;
-  label: string;
-  agentLabel: string;
-  placeholder: string;
-  envHint: string;
+const PROVIDER_SECTIONS: Array<{
+  provider: CredentialProvider;
+  agentName: string;
+  cliAlias: 'claude' | 'codex' | 'antigravity';
+  subtitle: string;
+  defaultLabelPlaceholder: string;
+  apiKeyPlaceholder: string;
+  oauthPlaceholder: string;
+  setupCommand?: string;
+  bundleFileHint?: string;
+  supportsBundle: boolean;
+  supportsOAuthToken: boolean;
 }> = [
   {
-    id: 'anthropic',
-    label: 'Anthropic',
-    agentLabel: 'Claude Code',
-    placeholder: 'sk-ant-api03-...',
-    envHint: 'ANTHROPIC_API_KEY',
+    provider: 'anthropic',
+    agentName: 'Claude Code',
+    cliAlias: 'claude',
+    subtitle: 'Anthropic subscriptions & API keys',
+    defaultLabelPlaceholder: 'Claude Max #1',
+    apiKeyPlaceholder: 'sk-ant-api03-...',
+    oauthPlaceholder: 'Paste token from `claude setup-token`',
+    setupCommand: 'claude setup-token',
+    supportsBundle: false,
+    supportsOAuthToken: true,
   },
   {
-    id: 'openai',
-    label: 'OpenAI',
-    agentLabel: 'Codex',
-    placeholder: 'sk-proj-...',
-    envHint: 'OPENAI_API_KEY',
+    provider: 'openai',
+    agentName: 'Codex',
+    cliAlias: 'codex',
+    subtitle: 'OpenAI subscriptions (auth.json) & API keys',
+    defaultLabelPlaceholder: 'Codex Pro #1',
+    apiKeyPlaceholder: 'sk-proj-...',
+    oauthPlaceholder: 'Paste auth.json contents or upload file below',
+    setupCommand: 'codex login --device-auth',
+    bundleFileHint: '~/.codex/auth.json',
+    supportsBundle: true,
+    supportsOAuthToken: false,
   },
   {
-    id: 'google',
-    label: 'Google AI',
-    agentLabel: 'Antigravity',
-    placeholder: 'AIza...',
-    envHint: 'GEMINI_API_KEY',
+    provider: 'google',
+    agentName: 'Antigravity',
+    cliAlias: 'antigravity',
+    subtitle: 'Google subscriptions (OAuth token / JSON) & API keys',
+    defaultLabelPlaceholder: 'Antigravity Main',
+    apiKeyPlaceholder: 'AIza...',
+    oauthPlaceholder: 'Paste OAuth token or upload oauth_creds.json',
+    bundleFileHint: '~/.gemini/oauth_creds.json',
+    supportsBundle: true,
+    supportsOAuthToken: true,
   },
 ];
 
@@ -64,12 +97,13 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   tenant,
   isAdmin,
   invites,
-  byokProviders,
+  credentials,
   cliLoginSnippet,
   onUpdateTenant,
   onCreateInvite,
-  onSetByok,
-  onDeleteByok,
+  onCreateCredential,
+  onSetDefaultCredential,
+  onDeleteCredential,
 }) => {
   const [budgetCap, setBudgetCap] = useState<number>(tenant.budget_usd_monthly);
   const [maxWorkers, setMaxWorkers] = useState<number>(tenant.max_concurrent_machines);
@@ -81,12 +115,18 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const [keyDrafts, setKeyDrafts] = useState<Record<ByokProvider, string>>({
-    anthropic: '',
-    openai: '',
-    google: '',
-  });
-  const [busyProvider, setBusyProvider] = useState<ByokProvider | null>(null);
+  // Add Account drawer state (ephemeral — secret fields cleared immediately on submit)
+  const [addingProvider, setAddingProvider] = useState<CredentialProvider | null>(null);
+  const [accountLabel, setAccountLabel] = useState('');
+  const [authTab, setAuthTab] = useState<'subscription' | 'api_key'>('subscription');
+  const [googleSubMode, setGoogleSubMode] = useState<'oauth_token' | 'auth_bundle'>('oauth_token');
+  const [secretDraft, setSecretDraft] = useState('');
+  const [bundleDraft, setBundleDraft] = useState('');
+  const [bundleFileName, setBundleFileName] = useState('');
+  const [markDefault, setMarkDefault] = useState(true);
+  const [savingCred, setSavingCred] = useState(false);
+  const [busyCredId, setBusyCredId] = useState<string | null>(null);
+
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -94,6 +134,130 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
     setBudgetCap(tenant.budget_usd_monthly);
     setMaxWorkers(tenant.max_concurrent_machines);
   }, [tenant.budget_usd_monthly, tenant.max_concurrent_machines]);
+
+  const openAddDrawer = (provider: CredentialProvider) => {
+    const existingCount = credentials.filter((c) => c.provider === provider).length;
+    const section = PROVIDER_SECTIONS.find((s) => s.provider === provider);
+    setAddingProvider(provider);
+    setAccountLabel(
+      existingCount === 0
+        ? section?.defaultLabelPlaceholder ?? 'Primary Account'
+        : `${section?.agentName ?? provider} #${existingCount + 1}`,
+    );
+    setAuthTab('subscription');
+    setGoogleSubMode('oauth_token');
+    setSecretDraft('');
+    setBundleDraft('');
+    setBundleFileName('');
+    setMarkDefault(existingCount === 0);
+    setErrorMsg(null);
+  };
+
+  const closeAddDrawer = () => {
+    setAddingProvider(null);
+    setSecretDraft('');
+    setBundleDraft('');
+    setBundleFileName('');
+  };
+
+  const handleFileUpload = (file: File | undefined) => {
+    if (!file) return;
+    setBundleFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setBundleDraft(typeof reader.result === 'string' ? reader.result : '');
+    };
+    reader.readAsText(file);
+  };
+
+  const resolveAuthMode = (provider: CredentialProvider): CredentialAuthMode => {
+    if (authTab === 'api_key') return 'api_key';
+    if (provider === 'anthropic') return 'oauth_token';
+    if (provider === 'openai') return 'auth_bundle';
+    return googleSubMode;
+  };
+
+  const handleSubmitCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addingProvider) return;
+
+    const label = accountLabel.trim();
+    if (!label) {
+      setErrorMsg('Please enter an account label.');
+      return;
+    }
+
+    const mode = resolveAuthMode(addingProvider);
+    const rawSecret = secretDraft.trim();
+    const rawBundle = bundleDraft.trim();
+
+    if (mode === 'auth_bundle') {
+      if (!rawBundle) {
+        setErrorMsg('Please upload or paste the credentials JSON file.');
+        return;
+      }
+      try {
+        JSON.parse(rawBundle);
+      } catch {
+        setErrorMsg('Uploaded credentials bundle is not valid JSON.');
+        return;
+      }
+    } else if (!rawSecret) {
+      setErrorMsg(mode === 'api_key' ? 'Please enter an API key.' : 'Please paste your OAuth token.');
+      return;
+    }
+
+    setSavingCred(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+
+    // Clear all plaintext drafts immediately before network request
+    setSecretDraft('');
+    setBundleDraft('');
+    setBundleFileName('');
+
+    try {
+      await onCreateCredential({
+        provider: addingProvider,
+        label,
+        auth_mode: mode,
+        ...(mode === 'auth_bundle' ? { auth_bundle_json: rawBundle } : { secret_value: rawSecret }),
+        is_default: markDefault,
+      });
+      setAddingProvider(null);
+      setStatusMsg(`Saved "${label}" in encrypted workspace vault. Plaintext is never stored in browser or echoed back.`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save account credential');
+    } finally {
+      setSavingCred(false);
+    }
+  };
+
+  const handleSetDefault = async (credentialId: string) => {
+    setBusyCredId(credentialId);
+    setErrorMsg(null);
+    try {
+      await onSetDefaultCredential(credentialId);
+      setStatusMsg('Updated default account.');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to set default account');
+    } finally {
+      setBusyCredId(null);
+    }
+  };
+
+  const handleDeleteCred = async (credentialId: string, label: string) => {
+    setBusyCredId(credentialId);
+    setErrorMsg(null);
+    try {
+      await onDeleteCredential(credentialId);
+      setStatusMsg(`Removed "${label}" from workspace vault.`);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove account');
+    } finally {
+      setBusyCredId(null);
+    }
+  };
 
   const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -144,42 +308,6 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
     }
   };
 
-  const handleSaveByok = async (provider: ByokProvider) => {
-    const raw = keyDrafts[provider].trim();
-    if (!raw) return;
-    setBusyProvider(provider);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    // Clear plaintext draft immediately before awaiting network response
-    setKeyDrafts((prev) => ({ ...prev, [provider]: '' }));
-    try {
-      await onSetByok(provider, raw);
-      setStatusMsg(`Stored ${provider} API key in encrypted workspace vault (masked status updated).`);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : `Failed to store ${provider} key`);
-    } finally {
-      setBusyProvider(null);
-    }
-  };
-
-  const handleDeleteByok = async (provider: ByokProvider) => {
-    setBusyProvider(provider);
-    setErrorMsg(null);
-    setStatusMsg(null);
-    try {
-      await onDeleteByok(provider);
-      setStatusMsg(`Removed ${provider} API key from workspace vault.`);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : `Failed to delete ${provider} key`);
-    } finally {
-      setBusyProvider(null);
-    }
-  };
-
-  const findProviderStatus = (provider: ByokProvider): ByokProviderStatus => {
-    return byokProviders.find((p) => p.provider === provider) ?? { provider, configured: false };
-  };
-
   return (
     <div className="space-y-5">
       {statusMsg && (
@@ -193,7 +321,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
         </div>
       )}
 
-      {/* 1. AI API Keys (BYOK Vault) */}
+      {/* 1. Multi-Account AI Credentials Vault */}
       <section className="rounded-xl border border-slate-800/90 bg-[#0e121b] overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3 bg-[#111622]">
           <div className="flex items-center gap-2.5">
@@ -201,87 +329,321 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <KeyRound className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white tracking-tight">AI API Keys (BYOK Vault)</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">AI Accounts &amp; Credentials Vault</h2>
               <p className="text-xs text-slate-400">
-                Encrypted per workspace · Keys are injected directly into your agents and never echoed back
+                Connect multiple subscriptions or API keys per agent · ExoRig load-balances across accounts automatically
               </p>
             </div>
           </div>
           <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
             <ShieldCheck className="w-3.5 h-3.5" />
-            Zero-Echo Vault
+            Zero-Echo Encrypted Vault
           </span>
         </div>
 
-        <div className="p-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {PROVIDER_META.map((meta) => {
-            const st = findProviderStatus(meta.id);
-            const busy = busyProvider === meta.id;
+        <div className="p-4 space-y-4">
+          {PROVIDER_SECTIONS.map((sec) => {
+            const list = credentials.filter((c) => c.provider === sec.provider);
+            const isAdding = addingProvider === sec.provider;
+            const syncCmd = `exorig credentials sync ${sec.cliAlias} --label "${accountLabel.trim() || sec.defaultLabelPlaceholder}"`;
+
             return (
               <div
-                key={meta.id}
-                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] p-4 flex flex-col justify-between gap-3.5"
+                key={sec.provider}
+                className="rounded-xl border border-slate-800/90 bg-[#0a0d14] overflow-hidden"
               >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="text-sm font-semibold text-white">{meta.label}</div>
-                      <div className="text-[11px] font-mono text-slate-400">
-                        {meta.agentLabel} · {meta.envHint}
-                      </div>
+                <div className="px-4 py-3 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-[#0d111a]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-white">{sec.agentName}</span>
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                        {list.length} {list.length === 1 ? 'account' : 'accounts'}
+                      </span>
                     </div>
-                    {st.configured ? (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                        <Lock className="w-3 h-3" />
-                        ••••{st.last4 ?? '****'}
-                      </span>
-                    ) : (
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
-                        not set
-                      </span>
-                    )}
+                    <p className="text-[11px] text-slate-400">{sec.subtitle}</p>
                   </div>
 
-                  {st.configured && st.updated_at && (
-                    <div className="text-[10px] font-mono text-slate-500">Updated: {st.updated_at}</div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => (isAdding ? closeAddDrawer() : openAddDrawer(sec.provider))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-xs font-semibold transition cursor-pointer"
+                  >
+                    {isAdding ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                    {isAdding ? 'Close' : 'Add Account'}
+                  </button>
                 </div>
 
-                <div className="space-y-2">
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-label={`${meta.label} API key`}
-                    value={keyDrafts[meta.id]}
-                    onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [meta.id]: e.target.value }))}
-                    placeholder={st.configured ? `Rotate key (${meta.placeholder})` : meta.placeholder}
-                    className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
-                  />
+                {/* Add Account Drawer */}
+                {isAdding && (
+                  <form
+                    onSubmit={(e) => void handleSubmitCredential(e)}
+                    className="p-4 border-b border-slate-800/80 bg-[#0e1420] space-y-4 text-xs"
+                  >
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <label className="space-y-1.5">
+                        <span className="text-slate-300 font-medium">Account Label</span>
+                        <input
+                          required
+                          value={accountLabel}
+                          onChange={(e) => setAccountLabel(e.target.value)}
+                          placeholder={sec.defaultLabelPlaceholder}
+                          className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+                        />
+                      </label>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busy || !keyDrafts[meta.id].trim()}
-                      onClick={() => void handleSaveByok(meta.id)}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold text-xs transition cursor-pointer"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      {st.configured ? 'Rotate Key' : 'Save Key'}
-                    </button>
+                      <div className="space-y-1.5">
+                        <span className="text-slate-300 font-medium block">Authentication Type</span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setAuthTab('subscription')}
+                            className={`px-3 py-2 rounded-lg border font-medium transition cursor-pointer ${
+                              authTab === 'subscription'
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                            }`}
+                          >
+                            Subscription (OAuth)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAuthTab('api_key')}
+                            className={`px-3 py-2 rounded-lg border font-medium transition cursor-pointer ${
+                              authTab === 'api_key'
+                                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                                : 'bg-[#090b10] border-slate-800 text-slate-400 hover:border-slate-600'
+                            }`}
+                          >
+                            API Key
+                          </button>
+                        </div>
+                      </div>
+                    </div>
 
-                    {st.configured && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleDeleteByok(meta.id)}
-                        title={`Delete ${meta.label} key`}
-                        className="inline-flex items-center justify-center p-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 disabled:opacity-40 transition cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    {authTab === 'subscription' ? (
+                      <div className="space-y-3">
+                        {/* One-click CLI helper */}
+                        <div className="rounded-lg border border-slate-800 bg-[#090b10] p-3 space-y-2">
+                          <div className="text-[11px] font-medium text-slate-300">
+                            Quick connect from your laptop terminal:
+                          </div>
+                          {sec.setupCommand && (
+                            <div className="flex items-center justify-between gap-2 rounded bg-[#0e121b] border border-slate-800 px-2.5 py-1.5 font-mono text-[11px] text-cyan-200">
+                              <span className="truncate">{sec.setupCommand}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(sec.setupCommand!, `setup-${sec.provider}`)}
+                                className="inline-flex items-center gap-1 text-slate-400 hover:text-cyan-200 shrink-0 cursor-pointer"
+                              >
+                                {copiedKey === `setup-${sec.provider}` ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                Copy
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2 rounded bg-[#0e121b] border border-slate-800 px-2.5 py-1.5 font-mono text-[11px] text-emerald-200">
+                            <span className="truncate">{syncCmd}</span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopy(syncCmd, `sync-${sec.provider}`)}
+                              className="inline-flex items-center gap-1 text-slate-400 hover:text-emerald-200 shrink-0 cursor-pointer"
+                            >
+                              {copiedKey === `sync-${sec.provider}` ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              Copy
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Antigravity supports both OAuth Token and Credentials JSON */}
+                        {sec.provider === 'google' && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setGoogleSubMode('oauth_token')}
+                              className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
+                                googleSubMode === 'oauth_token'
+                                  ? 'bg-slate-800 border-cyan-500/40 text-cyan-200'
+                                  : 'border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              OAuth Token
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setGoogleSubMode('auth_bundle')}
+                              className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
+                                googleSubMode === 'auth_bundle'
+                                  ? 'bg-slate-800 border-cyan-500/40 text-cyan-200'
+                                  : 'border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              Credentials JSON File
+                            </button>
+                          </div>
+                        )}
+
+                        {resolveAuthMode(sec.provider) === 'auth_bundle' ? (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 cursor-pointer">
+                                <Upload className="w-3.5 h-3.5 text-cyan-400" />
+                                <span>Upload {sec.bundleFileHint ?? 'credentials JSON'}</span>
+                                <input
+                                  type="file"
+                                  accept=".json,application/json"
+                                  className="hidden"
+                                  onChange={(e) => handleFileUpload(e.target.files?.[0])}
+                                />
+                              </label>
+                              {bundleFileName && (
+                                <span className="text-[11px] font-mono text-emerald-300">
+                                  Loaded: {bundleFileName}
+                                </span>
+                              )}
+                            </div>
+                            <textarea
+                              rows={3}
+                              value={bundleDraft}
+                              onChange={(e) => setBundleDraft(e.target.value)}
+                              placeholder={`Or paste JSON contents from ${sec.bundleFileHint ?? 'credentials file'}`}
+                              autoComplete="off"
+                              spellCheck={false}
+                              className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                            />
+                          </div>
+                        ) : (
+                          <input
+                            type="password"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={secretDraft}
+                            onChange={(e) => setSecretDraft(e.target.value)}
+                            placeholder={sec.oauthPlaceholder}
+                            className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={secretDraft}
+                        onChange={(e) => setSecretDraft(e.target.value)}
+                        placeholder={sec.apiKeyPlaceholder}
+                        className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+                      />
                     )}
-                  </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={markDefault}
+                          onChange={(e) => setMarkDefault(e.target.checked)}
+                        />
+                        Set as default account for {sec.agentName}
+                      </label>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={closeAddDrawer}
+                          className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingCred}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-40 text-slate-950 font-semibold cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          {savingCred ? 'Saving...' : 'Save Account'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+
+                {/* Saved Accounts List */}
+                <div className="p-3 space-y-2">
+                  {list.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-xs text-slate-500">
+                      No {sec.agentName} accounts connected yet. Click <span className="text-slate-300">Add Account</span>{' '}
+                      above to connect a subscription or API key.
+                    </div>
+                  ) : (
+                    list.map((cred) => {
+                      const isSub = cred.auth_mode !== 'api_key';
+                      const busy = busyCredId === cred.credential_id;
+                      return (
+                        <div
+                          key={cred.credential_id}
+                          className="rounded-lg border border-slate-800/90 bg-[#0e121b] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-white">{cred.label}</span>
+                              <span
+                                className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                                  isSub
+                                    ? 'bg-violet-500/15 text-violet-200 border-violet-500/35'
+                                    : 'bg-cyan-500/10 text-cyan-200 border-cyan-500/30'
+                                }`}
+                              >
+                                {isSub ? 'Subscription' : 'API Key'}
+                              </span>
+                              {cred.is_default && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                  <Star className="w-2.5 h-2.5 fill-current" />
+                                  Default
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-300">
+                                <Lock className="w-3 h-3 text-slate-500" />
+                                ••••{cred.last4 ?? '****'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 flex items-center gap-2">
+                              <span>{cred.active_workers ?? 0} active agents</span>
+                              <span>·</span>
+                              <span>updated {cred.updated_at}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {!cred.is_default && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleSetDefault(cred.credential_id)}
+                                className="px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[11px] text-slate-200 disabled:opacity-40 cursor-pointer"
+                              >
+                                Set Default
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDeleteCred(cred.credential_id, cred.label)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] text-rose-200 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             );
@@ -442,25 +804,23 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleCopy(inv.code, `code:${inv.code}`)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-mono text-slate-200 transition cursor-pointer"
-                    >
-                      {copiedKey === `code:${inv.code}` ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          Copy Code
-                        </>
-                      )}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(inv.code, `code:${inv.code}`)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-mono text-slate-200 transition cursor-pointer"
+                  >
+                    {copiedKey === `code:${inv.code}` ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy Code
+                      </>
+                    )}
+                  </button>
                 </div>
               ))}
             </div>
@@ -477,7 +837,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold text-white tracking-tight">Local CLI Setup</h2>
-              <p className="text-xs text-slate-400">Authenticate your terminal with the same ExoRig account</p>
+              <p className="text-xs text-slate-400">Authenticate your terminal &amp; sync local subscriptions</p>
             </div>
           </div>
 

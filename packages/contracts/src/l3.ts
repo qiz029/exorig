@@ -43,6 +43,8 @@ export const WorkerRecordSchema = z
     latest_snapshot_uri: S3UriSchema.optional(),
     repo_id: IdentifierSchema.optional(),
     project_id: IdentifierSchema.optional(),
+    credential_id: IdentifierSchema.optional(),
+    credential_label: z.string().min(1).max(128).optional(),
     branch: z.string().min(1).optional(),
     created_at: IsoTimestampSchema,
     updated_at: IsoTimestampSchema,
@@ -428,3 +430,82 @@ export const ProjectSchema = z
   })
   .strict();
 export type Project = z.infer<typeof ProjectSchema>;
+
+export const CredentialProviderSchema = z.enum([
+  "anthropic",
+  "openai",
+  "google",
+]);
+export type CredentialProvider = z.infer<typeof CredentialProviderSchema>;
+
+export const CredentialAuthModeSchema = z.enum([
+  "api_key",
+  "oauth_token",
+  "auth_bundle",
+]);
+export type CredentialAuthMode = z.infer<typeof CredentialAuthModeSchema>;
+
+export const CredentialStatusSchema = z.enum([
+  "active",
+  "rate_limited",
+  "expired",
+]);
+export type CredentialStatus = z.infer<typeof CredentialStatusSchema>;
+
+export const CredentialProfileMetadataSchema = z
+  .object({
+    credential_id: IdentifierSchema,
+    provider: CredentialProviderSchema,
+    label: z.string().min(1).max(128),
+    auth_mode: CredentialAuthModeSchema,
+    is_default: z.boolean(),
+    last4: z.string().min(1).max(8).optional(),
+    updated_at: IsoTimestampSchema,
+    active_workers: z.number().int().min(0).optional(),
+    status: CredentialStatusSchema.optional(),
+  })
+  .strict();
+export type CredentialProfileMetadata = z.infer<
+  typeof CredentialProfileMetadataSchema
+>;
+
+export const CreateCredentialRequestSchema = z
+  .object({
+    provider: CredentialProviderSchema,
+    label: z.string().min(1).max(128),
+    auth_mode: CredentialAuthModeSchema,
+    secret_value: z.string().min(1).optional(),
+    auth_bundle_json: z.string().min(2).optional(),
+    is_default: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((req, ctx) => {
+    if (req.auth_mode === "auth_bundle") {
+      if (!req.auth_bundle_json) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["auth_bundle_json"],
+          message: "auth_bundle_json is required when auth_mode is auth_bundle",
+        });
+        return;
+      }
+      try {
+        JSON.parse(req.auth_bundle_json);
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["auth_bundle_json"],
+          message: "auth_bundle_json must be valid JSON",
+        });
+      }
+    } else if (!req.secret_value) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["secret_value"],
+        message: "secret_value is required for api_key and oauth_token modes",
+      });
+    }
+  });
+export type CreateCredentialRequest = z.infer<
+  typeof CreateCredentialRequestSchema
+>;

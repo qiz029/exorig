@@ -16,6 +16,8 @@ import {
 import type {
   AgentType,
   ComputeTier,
+  CredentialProfileMetadata,
+  CredentialProvider,
   DisplayMode,
   MachineOS,
   MachinePreset,
@@ -27,6 +29,7 @@ import type {
 
 interface WorkersGridPanelProps {
   workers: WorkerRecord[];
+  credentials: CredentialProfileMetadata[];
   activeProjectId?: string;
   defaultPreset?: MachinePreset;
   defaultAgent?: AgentType;
@@ -98,8 +101,20 @@ function presetLabelForWorker(worker: WorkerRecord): string {
   return 'Code CPU';
 }
 
+function providerForAgent(agent: AgentType): CredentialProvider {
+  switch (agent) {
+    case 'claude-code':
+      return 'anthropic';
+    case 'codex':
+      return 'openai';
+    case 'antigravity':
+      return 'google';
+  }
+}
+
 export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   workers,
+  credentials,
   activeProjectId,
   defaultPreset = 'code-cpu',
   defaultAgent = 'claude-code',
@@ -122,6 +137,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     project_id: activeProjectId,
     name: 'agent-01',
     agent: defaultAgent,
+    credential_id: 'auto',
     preset: initialPreset.id,
     os: initialPreset.os,
     compute: initialPreset.compute,
@@ -240,8 +256,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {presetLabelForWorker(worker)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 mt-1 text-[11px] font-mono text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono text-slate-400">
                       <span className="text-slate-200">{worker.agent}</span>
+                      {worker.credential_label && (
+                        <>
+                          <span>·</span>
+                          <span className="text-violet-300">{worker.credential_label}</span>
+                        </>
+                      )}
                       <span>·</span>
                       <span className="inline-flex items-center gap-1">
                         {worker.spec.os === 'windows' ? (
@@ -429,7 +451,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <button
                         key={ag.id}
                         type="button"
-                        onClick={() => setSpawnForm({ ...spawnForm, agent: ag.id })}
+                        onClick={() => setSpawnForm({ ...spawnForm, agent: ag.id, credential_id: 'auto' })}
                         className={`px-2 py-2 rounded-lg border font-medium transition cursor-pointer ${
                           spawnForm.agent === ag.id
                             ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
@@ -442,6 +464,27 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Account Pool Selector */}
+              <label className="block space-y-1.5">
+                <span className="text-slate-300 font-medium">Account Pool</span>
+                <select
+                  aria-label="Select AI account for agent"
+                  value={spawnForm.credential_id ?? 'auto'}
+                  onChange={(e) => setSpawnForm({ ...spawnForm, credential_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-lg bg-[#090b10] border border-slate-700 font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="auto">Auto (balance across accounts)</option>
+                  {credentials
+                    .filter((c) => c.provider === providerForAgent(spawnForm.agent))
+                    .map((c) => (
+                      <option key={c.credential_id} value={c.credential_id}>
+                        {c.label} · {c.auth_mode === 'api_key' ? 'API Key' : 'Subscription'} (••••{c.last4 ?? '****'},{' '}
+                        {c.active_workers ?? 0} active)
+                      </option>
+                    ))}
+                </select>
+              </label>
 
               {/* 3 Preset Machine Cards */}
               <div className="space-y-2">
