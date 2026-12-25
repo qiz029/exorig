@@ -233,6 +233,7 @@ describe('Wave 26 AWS Linux EC2 Cost Estimate, Auto-Push Interval, Sync Main & U
     expect(onSpawnWorker).toHaveBeenCalledTimes(1);
     expect(onSpawnWorker.mock.calls[0][0]).toMatchObject({
       vcpu: 8,
+      pricing: 'on-demand',
       auto_push_branch: 'exorig/nightly',
       auto_push_interval_minutes: 20,
     });

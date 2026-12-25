@@ -291,8 +291,12 @@ export class HybridMachineRouter implements MachineProvider {
     spec: MachineSpec,
     hooks?: SpawnHooks,
   ): Promise<MachineHandle> {
-    const decision = this.decideRoute(spec);
-    const requested = spec.provider ?? 'auto';
+    const normalizedSpec: MachineSpec = {
+      ...spec,
+      pricing: spec.pricing === 'spot' ? 'spot' : 'on-demand',
+    };
+    const decision = this.decideRoute(normalizedSpec);
+    const requested = normalizedSpec.provider ?? 'auto';
     let target: 'aws-ec2' | 'modal' = decision.target;
     let reason = decision.reason;
 
@@ -306,10 +310,10 @@ export class HybridMachineRouter implements MachineProvider {
           this.tracked.set(partial.machineId, {
             machineId: partial.machineId,
             provider: activeTarget,
-            spec: { ...spec },
+            spec: { ...normalizedSpec },
             active: true,
-            gpuVcpus: gpuVcpusForSpec(spec),
-            isGpu: isGpuSpec(spec),
+            gpuVcpus: gpuVcpusForSpec(normalizedSpec),
+            isGpu: isGpuSpec(normalizedSpec),
           });
           await hooks.onAllocated!({
             ...partial,
@@ -324,7 +328,7 @@ export class HybridMachineRouter implements MachineProvider {
     try {
       handle = await this.getDriver(target).spawn(
         tenantId,
-        spec,
+        normalizedSpec,
         wrapHooks(target, reason),
       );
     } catch (err) {
@@ -332,10 +336,10 @@ export class HybridMachineRouter implements MachineProvider {
       const canSpillover =
         requested === 'auto' &&
         target === 'aws-ec2' &&
-        spec.os === 'linux' &&
+        normalizedSpec.os === 'linux' &&
         Boolean(this.modalProvider) &&
         isAwsCapacityOrQuotaError(err) &&
-        (!isGpuSpec(spec) ||
+        (!isGpuSpec(normalizedSpec) ||
           this.getActiveModalGpus() < this.modalMaxConcurrentGpus);
 
       if (!canSpillover) {
@@ -346,27 +350,31 @@ export class HybridMachineRouter implements MachineProvider {
       reason = 'aws_capacity_error_spillover_modal';
       handle = await this.modalProvider!.spawn(
         tenantId,
-        spec,
+        normalizedSpec,
         wrapHooks(target, reason),
       );
     }
 
     const actualProvider: ActualMachineProvider = target;
+    const finalReason =
+      handle.routingReason === 'aws_ec2_spot_fallback_on_demand'
+        ? handle.routingReason
+        : reason;
     const stamped: MachineHandle = {
       ...handle,
       actualProvider,
       actual_provider: actualProvider,
-      routingReason: reason,
-      routing_reason: reason,
+      routingReason: finalReason,
+      routing_reason: finalReason,
     };
 
     this.tracked.set(stamped.machineId, {
       machineId: stamped.machineId,
       provider: target,
-      spec: { ...spec },
+      spec: { ...handle.spec },
       active: true,
-      gpuVcpus: gpuVcpusForSpec(spec),
-      isGpu: isGpuSpec(spec),
+      gpuVcpus: gpuVcpusForSpec(normalizedSpec),
+      isGpu: isGpuSpec(normalizedSpec),
     });
 
     return stamped;

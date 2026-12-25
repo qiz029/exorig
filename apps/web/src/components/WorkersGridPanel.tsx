@@ -409,7 +409,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     os: initialPreset.os,
     compute: initialPreset.compute,
     display: initialPreset.display,
-    pricing: initialPreset.id === 'desktop-gpu' ? 'on-demand' : 'spot',
+    pricing: 'on-demand',
     image_id: '',
     vcpu: 4,
     memory_gb: 8,
@@ -542,7 +542,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       os: p.os,
       compute: p.compute,
       display: p.display,
-      pricing: p.id === 'desktop-gpu' ? 'on-demand' : 'spot',
+      pricing: 'on-demand',
       root_disk_gb: p.id === 'desktop-gpu' ? prev.root_disk_gb || 150 : undefined,
       data_disk_gb: p.id === 'desktop-gpu' ? prev.data_disk_gb ?? 0 : 0,
       data_disk_type: p.id === 'desktop-gpu' ? prev.data_disk_type ?? 'st1' : 'st1',
@@ -2172,8 +2172,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         onChange={(e) => setSpawnForm({ ...spawnForm, pricing: e.target.value as PricingMode })}
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       >
-                        <option value="spot">Spot (cheaper)</option>
                         <option value="on-demand">On-Demand</option>
+                        <option value="spot">Spot (cheaper)</option>
                       </select>
                     </label>
 

@@ -456,7 +456,7 @@ export class ExoRigApiClient {
         compute,
         display,
         scratch_nvme: Boolean(specRaw.scratch_nvme ?? specRaw.scratchNvme ?? false),
-        pricing: String(specRaw.pricing ?? 'spot') as WorkerRecord['spec']['pricing'],
+        pricing: String(specRaw.pricing ?? 'on-demand') as WorkerRecord['spec']['pricing'],
         image_id: String(specRaw.image_id ?? specRaw.imageId ?? ''),
         vcpu: specRaw.vcpu !== undefined ? Number(specRaw.vcpu) : undefined,
         memory_gb:

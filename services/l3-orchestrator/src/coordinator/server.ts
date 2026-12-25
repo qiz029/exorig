@@ -199,7 +199,7 @@ function normalizeMachineSpec(
     compute: input.compute ?? 'cpu-small',
     display,
     scratchNvme: Boolean(input.scratchNvme ?? input.scratch_nvme ?? false),
-    pricing: input.pricing ?? 'on-demand',
+    pricing: input.pricing === 'spot' ? 'spot' : 'on-demand',
     ...(provider ? { provider } : {}),
     imageId: rawImageId,
     ...(vcpu !== undefined ? { vcpu } : {}),

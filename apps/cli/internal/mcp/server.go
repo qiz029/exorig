@@ -338,6 +338,7 @@ func (s *Server) listTools() []toolDefinition {
 					"os":            map[string]any{"type": "string", "enum": []string{"linux", "windows"}},
 					"compute":       map[string]any{"type": "string", "enum": []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}},
 					"display":       map[string]any{"type": "string", "enum": []string{"headless", "virtual-gui"}},
+					"pricing":       map[string]any{"type": "string", "enum": []string{"on-demand", "spot"}, "description": "Pricing mode (default on-demand)"},
 					"provider":      map[string]any{"type": "string", "enum": []string{"auto", "aws-ec2", "modal"}},
 					"credential_id": map[string]any{"type": "string"},
 					"image_id":      map[string]any{"type": "string", "description": "Optional custom environment container/AMI image reference"},
@@ -802,10 +803,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if display == "" {
 			display = "headless"
 		}
-		pricing := "spot"
-		if strArg(args, "preset", "") == "desktop-gpu" || osName == "windows" || display == "virtual-gui" {
-			pricing = "on-demand"
-		}
+		pricing := strArg(args, "pricing", "on-demand")
 		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
 			ProjectID:             strArg(args, "project_id", ""),
 			Name:                  strArg(args, "name", ""),

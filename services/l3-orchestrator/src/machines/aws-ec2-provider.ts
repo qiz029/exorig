@@ -76,15 +76,19 @@ const COMPUTE_TO_INSTANCE_TYPE: Record<ComputeClass, _InstanceType> = {
 };
 
 const SPOT_FALLBACK_ERROR_PATTERNS = [
-  'InsufficientInstanceCapacity',
-  'MaxSpotInstanceCountExceeded',
-  'SpotMaxPriceTooLow',
+  'insufficientinstancecapacity',
+  'maxspotinstancecountexceeded',
+  'spotmaxpricetoolow',
+  'unauthorizedoperation',
+  'accessdenied',
+  'explicit deny',
+  'service control policy',
 ];
 
 function isSpotCapacityError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { name?: string; Code?: string; message?: string };
-  const text = `${e.name ?? ''} ${e.Code ?? ''} ${e.message ?? ''}`;
+  const text = `${e.name ?? ''} ${e.Code ?? ''} ${e.message ?? ''}`.toLowerCase();
   return SPOT_FALLBACK_ERROR_PATTERNS.some((p) => text.includes(p));
 }
 
@@ -552,13 +556,15 @@ export class AwsEc2MachineProvider implements MachineProvider {
     };
 
     let actualPricing = effectivePricing;
+    let spotFallbackUsed = false;
     let output;
     try {
       output = await this.ec2.send(new RunInstancesCommand(input));
     } catch (err) {
       if (effectivePricing === 'spot' && isSpotCapacityError(err)) {
-        // Automatic Spot -> On-Demand fallback when Spot capacity is unavailable
+        // Automatic Spot -> On-Demand fallback when Spot capacity is unavailable or denied by SCP/IAM
         actualPricing = 'on-demand';
+        spotFallbackUsed = true;
         const onDemandInput: RunInstancesCommandInput = {
           ...input,
           InstanceMarketOptions: undefined,
@@ -581,12 +587,17 @@ export class AwsEc2MachineProvider implements MachineProvider {
       ? `ws://${privateIp}:${sidecarPort}/acp`
       : undefined;
 
+    const resolvedRoutingReason = spotFallbackUsed
+      ? 'aws_ec2_spot_fallback_on_demand'
+      : 'explicit_aws_ec2';
+
     // Persist machineId, sidecar token, and desktop credentials IMMEDIATELY after RunInstances
     // (before multi-minute IP/healthz polling) so a Hub restart never orphans this EC2 instance.
     if (hooks?.onAllocated) {
       await hooks.onAllocated({
         machineId: instance.InstanceId,
         actualProvider: 'aws-ec2',
+        ...(spotFallbackUsed ? { routingReason: resolvedRoutingReason } : {}),
         privateIp,
         sidecarHttpUrl: initialHttpUrl,
         sidecarWsUrl: initialWsUrl,
@@ -644,8 +655,8 @@ export class AwsEc2MachineProvider implements MachineProvider {
       status: 'running',
       actualProvider: 'aws-ec2',
       actual_provider: 'aws-ec2',
-      routingReason: 'explicit_aws_ec2',
-      routing_reason: 'explicit_aws_ec2',
+      routingReason: resolvedRoutingReason,
+      routing_reason: resolvedRoutingReason,
       privateIp,
       sidecarHttpUrl,
       sidecarWsUrl,
@@ -890,9 +901,16 @@ export class AwsEc2MachineProvider implements MachineProvider {
   }
 
   async destroy(machineId: string): Promise<void> {
-    await this.ec2.send(
-      new TerminateInstancesCommand({ InstanceIds: [machineId] }),
-    );
+    try {
+      await this.ec2.send(
+        new TerminateInstancesCommand({ InstanceIds: [machineId] }),
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('InvalidInstanceID.NotFound')) {
+        throw err;
+      }
+    }
     const handle = this.handles.get(machineId);
     if (handle) {
       handle.status = 'terminated';

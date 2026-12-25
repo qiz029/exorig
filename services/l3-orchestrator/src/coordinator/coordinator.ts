@@ -2313,6 +2313,17 @@ export class CoordinatorEngine extends EventEmitter {
     return this.toLivePublicWorkerRecord(rt);
   }
 
+  private async destroyMachineGracefully(machineId: string): Promise<void> {
+    try {
+      await this.machineProvider.destroy(machineId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('InvalidInstanceID.NotFound')) {
+        throw err;
+      }
+    }
+  }
+
   async stopWorker(
     tenantId: string,
     workerId: string,
@@ -2320,6 +2331,12 @@ export class CoordinatorEngine extends EventEmitter {
   ): Promise<WorkerRecord> {
     const rt = this.requireWorker(tenantId, workerId);
     if (rt.record.state === 'stopped') {
+      if (options?.destroyMachine && rt.record.machineId) {
+        await this.destroyMachineGracefully(rt.record.machineId);
+        rt.record.machineId = undefined;
+        rt.record.updatedAt = new Date().toISOString();
+        await this.persistWorker(rt).catch(() => undefined);
+      }
       return this.toLivePublicWorkerRecord(rt);
     }
 
@@ -2384,7 +2401,7 @@ export class CoordinatorEngine extends EventEmitter {
 
     if (rt.record.machineId) {
       if (options?.destroyMachine) {
-        await this.machineProvider.destroy(rt.record.machineId);
+        await this.destroyMachineGracefully(rt.record.machineId);
         rt.record.machineId = undefined;
       } else {
         await this.machineProvider.stop(rt.record.machineId);
@@ -2413,10 +2430,15 @@ export class CoordinatorEngine extends EventEmitter {
   }
 
   async destroyWorker(tenantId: string, workerId: string): Promise<void> {
+    const rt = this.requireWorker(tenantId, workerId);
     await this.stopWorker(tenantId, workerId, {
       destroyMachine: true,
       reason: 'destroy_requested',
     });
+    if (rt.record.machineId) {
+      await this.destroyMachineGracefully(rt.record.machineId);
+      rt.record.machineId = undefined;
+    }
     this.workers.delete(workerId);
     try {
       await this.workerStore.deleteWorker(tenantId, workerId);

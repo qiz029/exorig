@@ -1026,8 +1026,8 @@ func TestMCPWave26WorkerSyncAndAutoPushInterval(t *testing.T) {
 			},
 		},
 	})
-	if strings.Contains(spawnResp, `"isError":true`) || spawnBody["auto_push_interval_minutes"] != float64(15) {
-		t.Fatalf("unexpected exorig_spawn_worker auto_push_interval_minutes: resp=%s body=%+v", spawnResp, spawnBody)
+	if strings.Contains(spawnResp, `"isError":true`) || spawnBody["auto_push_interval_minutes"] != float64(15) || spawnBody["pricing"] != "on-demand" {
+		t.Fatalf("unexpected exorig_spawn_worker auto_push_interval_minutes/pricing: resp=%s body=%+v", spawnResp, spawnBody)
 	}
 
 	syncResp := send(map[string]any{

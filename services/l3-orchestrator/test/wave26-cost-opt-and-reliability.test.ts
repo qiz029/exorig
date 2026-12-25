@@ -670,4 +670,191 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
       await server.close();
     }
   });
+
+  it('Wave 26.1: falls back Spot -> On-Demand on SCP/IAM UnauthorizedOperation deny, defaults Linux pricing to on-demand, and terminates stopped EC2 on destroyWorker', async () => {
+    // 1. Spot -> On-Demand fallback on SCP/IAM deny stamps routingReason='aws_ec2_spot_fallback_on_demand'
+    const runInputs: Array<RunInstancesCommand['input']> = [];
+    let attempt = 0;
+    const ec2Provider = new AwsEc2MachineProvider({
+      region: 'us-east-2',
+      budgetGate: new InMemoryBudgetGate(),
+      linuxAmiId: 'ami-0linuxscp2404',
+      waitForSidecarHealth: false,
+      ec2Client: {
+        send: async (cmd: unknown) => {
+          if (cmd instanceof RunInstancesCommand) {
+            runInputs.push(cmd.input);
+            attempt++;
+            if (attempt === 1) {
+              const err = new Error(
+                'UnauthorizedOperation: You are not authorized to perform this operation with an explicit deny in a service control policy',
+              );
+              err.name = 'UnauthorizedOperation';
+              throw err;
+            }
+            return {
+              Instances: [
+                {
+                  InstanceId: 'i-0scpfallback01',
+                  PrivateIpAddress: '10.42.1.60',
+                },
+              ],
+            };
+          }
+          return {};
+        },
+      } as never,
+      ssmClient: { send: async () => ({}) } as never,
+    });
+
+    const router = new HybridMachineRouter({
+      awsProvider: ec2Provider,
+      awsGpuQuotaVcpus: 8,
+      awsLinuxAmiReady: true,
+    });
+
+    const handle = await router.spawn('tnt-w261', {
+      ...LINUX_BASE_SPEC,
+      compute: 'cpu-large',
+      pricing: 'spot',
+      workerId: 'wrk-scp-spot',
+    });
+    assert.equal(runInputs.length, 2);
+    assert.equal(runInputs[0].InstanceMarketOptions?.MarketType, 'spot');
+    assert.equal(runInputs[1].InstanceMarketOptions, undefined);
+    assert.equal(handle.spec.pricing, 'on-demand');
+    assert.equal(handle.routingReason, 'aws_ec2_spot_fallback_on_demand');
+    assert.equal(handle.routing_reason, 'aws_ec2_spot_fallback_on_demand');
+
+    // 2. Default pricing to 'on-demand' when omitted on POST /api/v1/workers
+    const spawnedSpecs: MachineSpec[] = [];
+    const destroyedMachineIds: string[] = [];
+    let throwNotFoundOnNextDestroy = false;
+    const mockEc2Provider: MachineProvider = {
+      driverName: 'aws-ec2',
+      async spawn(tenantId: string, spec: MachineSpec): Promise<MachineHandle> {
+        spawnedSpecs.push({ ...spec });
+        return {
+          machineId: `i-0stoppedcleanup${spawnedSpecs.length}`,
+          tenantId,
+          spec: { ...spec },
+          status: 'running',
+          actualProvider: 'aws-ec2',
+          actual_provider: 'aws-ec2',
+          sidecarHttpUrl,
+          sidecarWsUrl,
+          sidecarAuthToken: SIDECAR_TOKEN,
+          createdAt: new Date().toISOString(),
+        };
+      },
+      async exec() { return { exitCode: 0, stdout: '', stderr: '' }; },
+      async screenshot() { return Buffer.alloc(0); },
+      async recordScreen() { return ''; },
+      async getDisplayStreamUrl() { throw new Error('headless'); },
+      async stop() {},
+      async destroy(machineId: string) {
+        destroyedMachineIds.push(machineId);
+        if (throwNotFoundOnNextDestroy) {
+          throwNotFoundOnNextDestroy = false;
+          throw new Error(`InvalidInstanceID.NotFound: The instance ID '${machineId}' does not exist`);
+        }
+      },
+    };
+
+    const coordinator = new CoordinatorEngine({
+      machineProvider: mockEc2Provider,
+      snapshotStore: new InMemorySnapshotIndexStore(),
+      workerStore: new InMemoryWorkerStore(),
+    });
+    const server = new ControlPlaneServer({
+      coordinator,
+      jwtVerifier: new Hs256JwtVerifier(JWT_SECRET),
+    });
+    const { url } = await server.listen(0);
+    const jwt = signHs256Jwt(
+      { sub: 'u-w261', tenant_id: 'tnt-w261', role: 'admin' },
+      JWT_SECRET,
+    );
+
+    try {
+      // Spawn without explicit pricing -> must default to 'on-demand'
+      const spawnRes = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-stopped-destroy',
+          agentProfile: 'claude-code',
+          machineSpec: {
+            os: 'linux',
+            compute: 'cpu-large',
+            display: 'headless',
+          },
+          objective: '',
+        }),
+      });
+      assert.equal(spawnRes.status, 201);
+      assert.equal(spawnedSpecs[0].pricing, 'on-demand');
+
+      // Stop worker first (EC2 stays stopped with EBS + machineId preserved)
+      const stopRes = await fetch(
+        `${url}/api/v1/workers/wrk-stopped-destroy/stop`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${jwt}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({}),
+        },
+      );
+      assert.equal(stopRes.status, 200);
+      assert.equal(destroyedMachineIds.length, 0);
+      const stoppedWorker = coordinator.getWorker(
+        'tnt-w261',
+        'wrk-stopped-destroy',
+      );
+      assert.equal(stoppedWorker?.state, 'stopped');
+      assert.equal(stoppedWorker?.machineId, 'i-0stoppedcleanup1');
+
+      // 3. DELETE /api/v1/workers/:id on already-stopped worker MUST terminate the stopped EC2 instance!
+      const delRes = await fetch(
+        `${url}/api/v1/workers/wrk-stopped-destroy`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${jwt}` },
+        },
+      );
+      assert.equal(delRes.status, 200);
+      assert.deepEqual(destroyedMachineIds, ['i-0stoppedcleanup1']);
+      assert.equal(
+        coordinator.getWorker('tnt-w261', 'wrk-stopped-destroy'),
+        undefined,
+      );
+
+      // 4. InvalidInstanceID.NotFound on destroyWorker of an already-terminated EC2 instance succeeds cleanly!
+      await coordinator.createWorker({
+        workerId: 'wrk-already-gone',
+        tenantId: 'tnt-w261',
+        agentProfile: 'claude-code',
+        machineSpec: LINUX_BASE_SPEC,
+        objective: '',
+      });
+      await coordinator.stopWorker('tnt-w261', 'wrk-already-gone');
+      throwNotFoundOnNextDestroy = true;
+      await coordinator.destroyWorker('tnt-w261', 'wrk-already-gone');
+      assert.deepEqual(destroyedMachineIds, [
+        'i-0stoppedcleanup1',
+        'i-0stoppedcleanup2',
+      ]);
+      assert.equal(
+        coordinator.getWorker('tnt-w261', 'wrk-already-gone'),
+        undefined,
+      );
+    } finally {
+      await server.close();
+    }
+  });
 });

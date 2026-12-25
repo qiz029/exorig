@@ -845,7 +845,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
-	pricing := fs.String("pricing", "", "Pricing mode: spot|on-demand (default: on-demand for desktop-gpu/windows/virtual-gui, spot otherwise)")
+	pricing := fs.String("pricing", "", "Pricing mode: on-demand|spot (default: on-demand)")
 	name := fs.String("name", "", "Optional worker name")
 	imageRef := fs.String("image", "", "Optional custom container/environment image reference (e.g. ECR or registry tag)")
 	imageID := fs.String("image-id", "", "Alias for --image (optional container/AMI image reference)")
@@ -919,11 +919,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	}
 	resolvedPricing := strings.TrimSpace(*pricing)
 	if resolvedPricing == "" {
-		if *preset == "desktop-gpu" || resolvedOS == "windows" || resolvedDisplay == "virtual-gui" {
-			resolvedPricing = "on-demand"
-		} else {
-			resolvedPricing = "spot"
-		}
+		resolvedPricing = "on-demand"
 	}
 
 	if err := validateEnum("--agent", *agent, validAgents); err != nil {
@@ -1124,7 +1120,7 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 	fmt.Fprintf(deps.Out, "Provider:    %s (%s)\n", prov, fallbackStr(wk.InstanceType, wk.Spec.Compute))
 	fmt.Fprintf(deps.Out, "Rate:        %s\n", formatWorkerHourlyRate(*wk))
 	fmt.Fprintf(deps.Out, "Agent:       %s (model=%s, effort=%s)\n", wk.Agent, fallbackStr(wk.Model, "default"), fallbackStr(wk.Effort, "default"))
-	fmt.Fprintf(deps.Out, "Spec:        os=%s compute=%s display=%s pricing=%s\n", wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, fallbackStr(wk.Spec.Pricing, "spot"))
+	fmt.Fprintf(deps.Out, "Spec:        os=%s compute=%s display=%s pricing=%s\n", wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, fallbackStr(wk.Spec.Pricing, "on-demand"))
 	fmt.Fprintf(deps.Out, "Snapshots:   #%d (est. cost %s)\n", wk.SnapshotSeq, formatUSD(wk.EstimatedCostUSD))
 	if wk.AutoPushBranch != "" {
 		intervalStr := "15m (default)"
