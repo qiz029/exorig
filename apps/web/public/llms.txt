@@ -108,6 +108,7 @@ exorig project repo add <project-id> --alias app --url https://github.com/org/ap
 
 # Cloud agents, multi-core CPU, live logs, artifacts, branch push/PR & checkpoints
 exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-committed-only
+exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1
 exorig worker prompt <worker-id> --prompt "Run test suite and fix failures" --model claude-opus-4-7 --effort high
 exorig worker queue add <worker-id> --prompt "Step 1: implement" --prompt "Step 2: test & commit"
 exorig worker queue list <worker-id> --json

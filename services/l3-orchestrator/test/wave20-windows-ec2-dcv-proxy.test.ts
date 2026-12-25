@@ -31,6 +31,7 @@ import {
   AwsEc2MachineProvider,
   InMemoryBudgetGate,
   awsEc2HourlyRateUsd,
+  ebsMonthlyStorageUsd,
 } from '../src/machines/index.js';
 import { InMemorySnapshotIndexStore } from '../src/snapshot/index.js';
 import {
@@ -535,6 +536,268 @@ describe('Wave 20 Track B: Persistent Windows EC2 GPU, AWS Cost Metering & Hub N
       assert.deepEqual(stoppedEc2Ids, ['i-0windcvproxy01']);
       const updatedTenant = await tenantStore.getTenant('tnt-dcv-a');
       assert.ok((updatedTenant?.spent_usd_current_month ?? 0) >= 1.0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('Wave 22: configures persistent root disk (C:) and large HDD/SSD data disk (D:) with BlockDeviceMappings, PowerShell auto-expand/mount, clamping, and monthly storage estimate', async () => {
+    healthzFailuresRemaining = 0;
+
+    // 1. Direct deterministic ebsMonthlyStorageUsd checks
+    assert.equal(
+      ebsMonthlyStorageUsd({
+        os: 'windows',
+        compute: 'gpu-l4',
+        display: 'virtual-gui',
+        scratchNvme: false,
+        pricing: 'on-demand',
+        imageId: '',
+        ttlIdleMinutes: 20,
+        ttlMaxMinutes: 240,
+      }),
+      12, // 150 * 0.08
+    );
+    assert.equal(
+      ebsMonthlyStorageUsd({
+        os: 'windows',
+        compute: 'gpu-l4',
+        display: 'virtual-gui',
+        scratchNvme: false,
+        pricing: 'on-demand',
+        imageId: '',
+        rootDiskGb: 500,
+        dataDiskGb: 1000,
+        dataDiskType: 'st1',
+        ttlIdleMinutes: 20,
+        ttlMaxMinutes: 240,
+      }),
+      85, // 500 * 0.08 ($40) + 1000 * 0.045 ($45)
+    );
+    assert.equal(
+      ebsMonthlyStorageUsd({
+        os: 'windows',
+        compute: 'gpu-l4',
+        display: 'virtual-gui',
+        scratchNvme: false,
+        pricing: 'on-demand',
+        imageId: '',
+        rootDiskGb: 150,
+        dataDiskGb: 1000,
+        dataDiskType: 'sc1',
+        ttlIdleMinutes: 20,
+        ttlMaxMinutes: 240,
+      }),
+      27, // 150 * 0.08 ($12) + 1000 * 0.015 ($15)
+    );
+
+    const runInputs: Array<RunInstancesCommand['input']> = [];
+    let instanceSeq = 0;
+    const provider = new AwsEc2MachineProvider({
+      region: 'us-east-2',
+      budgetGate: new InMemoryBudgetGate(),
+      defaultWindowsAmiId: 'ami-0win2022l4golden',
+      sidecarPort,
+      waitForSidecarHealth: true,
+      healthzPollIntervalMs: 10,
+      describePollIntervalMs: 5,
+      ec2Client: {
+        send: async (cmd: unknown) => {
+          if (cmd instanceof RunInstancesCommand) {
+            runInputs.push(cmd.input);
+            instanceSeq++;
+            return {
+              Instances: [
+                {
+                  InstanceId: `i-0windisk0${instanceSeq}`,
+                  PrivateIpAddress: '127.0.0.1',
+                },
+              ],
+            };
+          }
+          return {};
+        },
+      } as never,
+      ssmClient: { send: async () => ({}) } as never,
+    });
+
+    const workerStore = new InMemoryWorkerStore();
+    const coordinator = new CoordinatorEngine({
+      machineProvider: provider,
+      snapshotStore: new InMemorySnapshotIndexStore(),
+      workerStore,
+    });
+    const server = new ControlPlaneServer({
+      coordinator,
+      jwtVerifier: new Hs256JwtVerifier(JWT_SECRET),
+    });
+    const { url } = await server.listen(0);
+    const jwt = signHs256Jwt(
+      { sub: 'u-disk', tenant_id: 'tnt-disk', role: 'admin' },
+      JWT_SECRET,
+    );
+
+    try {
+      // Case A: root_disk_gb: 500, data_disk_gb: 1000, data_disk_type: 'st1' via HTTP snake_case
+      const resA = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-disk-st1',
+          agentProfile: 'claude-code',
+          machineSpec: {
+            os: 'windows',
+            compute: 'gpu-l4',
+            display: 'virtual-gui',
+            pricing: 'on-demand',
+            root_disk_gb: 500,
+            data_disk_gb: 1000,
+            data_disk_type: 'st1',
+          },
+          objective: '',
+        }),
+      });
+      assert.equal(resA.status, 201);
+      const { worker: workerA } = (await resA.json()) as {
+        worker: {
+          machineSpec: MachineSpec;
+          estimated_storage_usd_monthly?: number;
+        };
+      };
+      assert.equal(workerA.machineSpec.rootDiskGb, 500);
+      assert.equal(workerA.machineSpec.dataDiskGb, 1000);
+      assert.equal(workerA.machineSpec.dataDiskType, 'st1');
+      assert.equal(workerA.estimated_storage_usd_monthly, 85);
+
+      // Persisted cleanly in WorkerStore
+      const storedA = await workerStore.getWorker('tnt-disk', 'wrk-disk-st1');
+      assert.equal(storedA?.record.machineSpec.rootDiskGb, 500);
+      assert.equal(storedA?.record.machineSpec.dataDiskGb, 1000);
+      assert.equal(storedA?.record.machineSpec.dataDiskType, 'st1');
+
+      const ec2A = runInputs[0];
+      assert.equal(ec2A.BlockDeviceMappings?.length, 2);
+      assert.equal(ec2A.BlockDeviceMappings?.[0]?.DeviceName, '/dev/sda1');
+      assert.equal(ec2A.BlockDeviceMappings?.[0]?.Ebs?.VolumeSize, 500);
+      assert.equal(ec2A.BlockDeviceMappings?.[0]?.Ebs?.VolumeType, 'gp3');
+      assert.equal(
+        ec2A.BlockDeviceMappings?.[0]?.Ebs?.DeleteOnTermination,
+        true,
+      );
+      assert.equal(ec2A.BlockDeviceMappings?.[1]?.DeviceName, '/dev/xvdb');
+      assert.equal(ec2A.BlockDeviceMappings?.[1]?.Ebs?.VolumeSize, 1000);
+      assert.equal(ec2A.BlockDeviceMappings?.[1]?.Ebs?.VolumeType, 'st1');
+      assert.equal(
+        ec2A.BlockDeviceMappings?.[1]?.Ebs?.DeleteOnTermination,
+        true,
+      );
+
+      const udA = Buffer.from(ec2A.UserData ?? '', 'base64').toString('utf8');
+      assert.ok(udA.includes('Resize-Partition -DriveLetter C'));
+      assert.ok(udA.includes('New-Partition'));
+      assert.ok(udA.includes('-DriveLetter D'));
+      assert.ok(udA.includes('ExoRigData'));
+      assert.ok(udA.includes('D:\\workspace'));
+
+      // Case B: sc1 + minimum clamp (root 80 -> 150, data 50 -> 125)
+      const resB = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-disk-sc1-min',
+          agentProfile: 'claude-code',
+          machineSpec: {
+            os: 'windows',
+            compute: 'gpu-l4',
+            display: 'virtual-gui',
+            pricing: 'on-demand',
+            root_disk_gb: 80,
+            data_disk_gb: 50,
+            data_disk_type: 'sc1',
+          },
+          objective: '',
+        }),
+      });
+      assert.equal(resB.status, 201);
+      const ec2B = runInputs[1];
+      assert.equal(ec2B.BlockDeviceMappings?.length, 2);
+      assert.equal(ec2B.BlockDeviceMappings?.[0]?.Ebs?.VolumeSize, 150);
+      assert.equal(ec2B.BlockDeviceMappings?.[1]?.Ebs?.VolumeSize, 125);
+      assert.equal(ec2B.BlockDeviceMappings?.[1]?.Ebs?.VolumeType, 'sc1');
+
+      // Case C: maximum clamp (root 5000 -> 2000, data 9999 -> 4096, default type -> st1)
+      const resC = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-disk-max',
+          agentProfile: 'claude-code',
+          machineSpec: {
+            os: 'windows',
+            compute: 'gpu-l4',
+            display: 'virtual-gui',
+            pricing: 'on-demand',
+            root_disk_gb: 5000,
+            data_disk_gb: 9999,
+          },
+          objective: '',
+        }),
+      });
+      assert.equal(resC.status, 201);
+      const ec2C = runInputs[2];
+      assert.equal(ec2C.BlockDeviceMappings?.length, 2);
+      assert.equal(ec2C.BlockDeviceMappings?.[0]?.Ebs?.VolumeSize, 2000);
+      assert.equal(ec2C.BlockDeviceMappings?.[1]?.Ebs?.VolumeSize, 4096);
+      assert.equal(ec2C.BlockDeviceMappings?.[1]?.Ebs?.VolumeType, 'st1');
+
+      // Case D: omitting data_disk_gb produces ONLY /dev/sda1 (150 GB gp3)
+      const resD = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-disk-root-only',
+          agentProfile: 'claude-code',
+          machineSpec: {
+            os: 'windows',
+            compute: 'gpu-l4',
+            display: 'virtual-gui',
+            pricing: 'on-demand',
+          },
+          objective: '',
+        }),
+      });
+      assert.equal(resD.status, 201);
+      const { worker: workerD } = (await resD.json()) as {
+        worker: {
+          machineSpec: MachineSpec;
+          estimated_storage_usd_monthly?: number;
+        };
+      };
+      assert.equal(workerD.machineSpec.rootDiskGb, 150);
+      assert.equal(workerD.machineSpec.dataDiskGb, undefined);
+      assert.equal(workerD.machineSpec.dataDiskType, undefined);
+      assert.equal(workerD.estimated_storage_usd_monthly, 12);
+
+      const ec2D = runInputs[3];
+      assert.equal(ec2D.BlockDeviceMappings?.length, 1);
+      assert.equal(ec2D.BlockDeviceMappings?.[0]?.DeviceName, '/dev/sda1');
+      assert.equal(ec2D.BlockDeviceMappings?.[0]?.Ebs?.VolumeSize, 150);
+      assert.equal(ec2D.BlockDeviceMappings?.[0]?.Ebs?.VolumeType, 'gp3');
+      const udD = Buffer.from(ec2D.UserData ?? '', 'base64').toString('utf8');
+      assert.ok(!udD.includes('Resize-Partition'));
+      assert.ok(!udD.includes('New-Partition'));
     } finally {
       await server.close();
     }

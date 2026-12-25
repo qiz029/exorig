@@ -1794,3 +1794,76 @@ func TestCLIWave21ModelEffortPromptErrorQueueAndCommittedPush(t *testing.T) {
 		t.Fatalf("expected committed_only=true in push body, got %+v", pushBody)
 	}
 }
+
+func TestCLIWave22DesktopPersistentDiskFlags(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	var capturedBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers" {
+			_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":     "wrk-win-disk",
+					"agentProfile": "claude-code",
+					"state":        "running",
+					"machineSpec": map[string]any{
+						"os":           "windows",
+						"compute":      "gpu-l4",
+						"display":      "virtual-gui",
+						"pricing":      "on-demand",
+						"rootDiskGb":   500,
+						"dataDiskGb":   1000,
+						"dataDiskType": "st1",
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w22",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-w22",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	err := Execute(context.Background(), []string{
+		"--json", "worker", "spawn",
+		"--preset", "desktop-gpu",
+		"--disk-gb", "500",
+		"--data-disk-gb", "1000",
+		"--data-disk-type", "st1",
+		"--no-wait",
+	}, Dependencies{
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: sessionPath,
+		HTTPClient:  srv.Client(),
+		Getenv:      func(string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("desktop-gpu spawn with disk flags failed: %v", err)
+	}
+	ms, _ := capturedBody["machineSpec"].(map[string]any)
+	if ms["rootDiskGb"] != float64(500) || ms["root_disk_gb"] != float64(500) ||
+		ms["dataDiskGb"] != float64(1000) || ms["data_disk_gb"] != float64(1000) ||
+		ms["dataDiskType"] != "st1" || ms["data_disk_type"] != "st1" ||
+		capturedBody["pricing"] != "on-demand" {
+		t.Fatalf("unexpected machineSpec disk payload: %+v (body=%+v)", ms, capturedBody)
+	}
+	var decoded api.Worker
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode worker JSON: %v", err)
+	}
+	if decoded.Spec.RootDiskGB != 500 || decoded.Spec.DataDiskGB != 1000 || decoded.Spec.DataDiskType != "st1" {
+		t.Fatalf("expected worker spec disk fields preserved, got %+v", decoded.Spec)
+	}
+}

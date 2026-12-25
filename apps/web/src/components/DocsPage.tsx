@@ -105,6 +105,7 @@ claude mcp add exorig -- exorig mcp
 - \`exorig git status --json\` / \`exorig git connect\` / \`exorig git repos --json\` / \`exorig git sync --from-gh\`
 - \`exorig project list --json\` / \`exorig project create "<name>" --default-image <tag>\` / \`exorig project update <id> --default-image <tag>\`
 - \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work\`
+- \`exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1\` — Persistent Windows GPU with expandable C: SSD and large D: HDD/SSD data disk
 - \`exorig worker prompt <worker-id> --prompt "<instruction>" [--model <id>] [--effort <level>]\` / \`exorig worker queue add|list|clear <worker-id>\`
 - \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\`
 - \`exorig worker logs <worker-id> --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig artifact upload <file> --worker <id>\`
@@ -158,7 +159,7 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig git sync --from-gh', description: 'Upload a Fine-Grained GitHub PAT directly from gh CLI without printing plaintext' },
   { cmd: 'exorig project list / create / repo add', description: 'Manage projects and multi-repository workspace mounts' },
   { cmd: 'exorig project update <id> --default-image <tag>', description: 'Set a default container environment image inherited by all project workers' },
-  { cmd: 'exorig worker spawn --vcpu 8 --model <id> --effort <lvl>', description: 'Launch cloud agents with 4/8/16 vCPU, GPU presets, model/effort, custom images, or --auto-push-branch' },
+  { cmd: 'exorig worker spawn --vcpu 8 --model <id> --effort <lvl>', description: 'Launch cloud agents with 4/8/16 vCPU, GPU presets, model/effort, --disk-gb / --data-disk-gb / --data-disk-type, or --auto-push-branch' },
   { cmd: 'exorig worker prompt <id> --prompt "..." [--model]', description: 'Send a follow-up task prompt (exits non-zero on error stop_reason)' },
   { cmd: 'exorig worker queue add|list|clear <id>', description: 'Enqueue, inspect, or clear autonomous server-side prompt queues' },
   { cmd: 'exorig worker push <id> [--committed-only] [--no-pr]', description: 'Commit & push (or push committed-only) worker changes to GitHub and open a Pull Request' },

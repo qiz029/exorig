@@ -458,6 +458,18 @@ export class ExoRigApiClient {
           specRaw.memory_gb !== undefined || specRaw.memoryGb !== undefined
             ? Number(specRaw.memory_gb ?? specRaw.memoryGb)
             : undefined,
+        root_disk_gb:
+          specRaw.root_disk_gb !== undefined || specRaw.rootDiskGb !== undefined
+            ? Number(specRaw.root_disk_gb ?? specRaw.rootDiskGb)
+            : undefined,
+        data_disk_gb:
+          specRaw.data_disk_gb !== undefined || specRaw.dataDiskGb !== undefined
+            ? Number(specRaw.data_disk_gb ?? specRaw.dataDiskGb)
+            : undefined,
+        data_disk_type:
+          specRaw.data_disk_type || specRaw.dataDiskType
+            ? (String(specRaw.data_disk_type ?? specRaw.dataDiskType) as WorkerRecord['spec']['data_disk_type'])
+            : undefined,
         ttl_idle_minutes: Number(specRaw.ttl_idle_minutes ?? specRaw.ttlIdleMinutes ?? 20),
         ttl_max_minutes: Number(specRaw.ttl_max_minutes ?? specRaw.ttlMaxMinutes ?? 240),
       },
@@ -572,6 +584,17 @@ export class ExoRigApiClient {
           ...(customImage ? { imageId: customImage, image_id: customImage } : {}),
           ...(input.vcpu ? { vcpu: input.vcpu } : {}),
           ...(input.memory_gb ? { memoryGb: input.memory_gb, memory_gb: input.memory_gb } : {}),
+          ...(input.root_disk_gb && input.root_disk_gb > 0
+            ? { rootDiskGb: input.root_disk_gb, root_disk_gb: input.root_disk_gb }
+            : {}),
+          ...(input.data_disk_gb && input.data_disk_gb > 0
+            ? {
+                dataDiskGb: input.data_disk_gb,
+                data_disk_gb: input.data_disk_gb,
+                dataDiskType: input.data_disk_type ?? 'st1',
+                data_disk_type: input.data_disk_type ?? 'st1',
+              }
+            : {}),
           ttlIdleMinutes: input.ttl_idle_minutes,
           ttl_idle_minutes: input.ttl_idle_minutes,
           ttlMaxMinutes: input.ttl_max_minutes,

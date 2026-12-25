@@ -27,6 +27,7 @@ import (
 var (
 	validAgents        = []string{"claude-code", "codex", "antigravity"}
 	validEfforts       = []string{"low", "medium", "high", "max", "xhigh"}
+	validDataDiskTypes = []string{"st1", "sc1", "gp3"}
 	validOS            = []string{"windows", "linux"}
 	validCompute       = []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}
 	validDisplay       = []string{"headless", "virtual-gui"}
@@ -842,6 +843,9 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	imageID := fs.String("image-id", "", "Alias for --image (optional container/AMI image reference)")
 	vcpu := fs.Int("vcpu", 4, "CPU core count for cloud worker (default 4; supports 4/8/16, range 1..16)")
 	memoryGB := fs.Int("memory-gb", 0, "Optional RAM allocation in GiB (range 1..64)")
+	diskGB := fs.Int("disk-gb", 0, "Optional persistent root disk size in GiB for AWS EC2 (150..2000; default 150)")
+	dataDiskGB := fs.Int("data-disk-gb", 0, "Optional persistent D: data disk size in GiB for AWS EC2 (0 or 125..4096)")
+	dataDiskType := fs.String("data-disk-type", "st1", "Persistent D: data disk EBS volume type: st1|sc1|gp3")
 	scratchNVMe := fs.Bool("scratch-nvme", false, "Attach local NVMe scratch disk")
 	ttlIdle := fs.Int("ttl-idle", 20, "Idle timeout in minutes")
 	ttlMax := fs.Int("ttl-max", 240, "Max lifetime in minutes")
@@ -943,6 +947,23 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if *memoryGB < 0 || *memoryGB > 64 {
 		return fmt.Errorf("invalid value %d for --memory-gb (allowed range: 1..64)", *memoryGB)
 	}
+	if *diskGB != 0 && (*diskGB < 150 || *diskGB > 2000) {
+		return fmt.Errorf("invalid value %d for --disk-gb (allowed range: 150..2000)", *diskGB)
+	}
+	if *dataDiskGB != 0 && (*dataDiskGB < 125 || *dataDiskGB > 4096) {
+		return fmt.Errorf("invalid value %d for --data-disk-gb (allowed: 0 or 125..4096)", *dataDiskGB)
+	}
+	resolvedDataDiskType := strings.TrimSpace(*dataDiskType)
+	if *dataDiskGB > 0 {
+		if resolvedDataDiskType == "" {
+			resolvedDataDiskType = "st1"
+		}
+		if err := validateEnum("--data-disk-type", resolvedDataDiskType, validDataDiskTypes); err != nil {
+			return err
+		}
+	} else {
+		resolvedDataDiskType = ""
+	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
@@ -971,9 +992,12 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Display:        resolvedDisplay,
 		Pricing:        resolvedPricing,
 		ImageID:        resolvedImage,
-		VCPU:           *vcpu,
-		MemoryGB:       *memoryGB,
-		ScratchNVMe:    resolvedScratch,
+		VCPU:                  *vcpu,
+		MemoryGB:              *memoryGB,
+		RootDiskGB:            *diskGB,
+		DataDiskGB:            *dataDiskGB,
+		DataDiskType:          resolvedDataDiskType,
+		ScratchNVMe:           resolvedScratch,
 		TTLIdleMinutes: *ttlIdle,
 		TTLMaxMinutes:  *ttlMax,
 	})

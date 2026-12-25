@@ -61,6 +61,8 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     record.totalBilledSeconds ?? record.total_billed_seconds;
   const estimatedCostUsd =
     record.estimatedCostUsd ?? record.estimated_cost_usd;
+  const estimatedStorageUsdMonthly =
+    record.estimatedStorageUsdMonthly ?? record.estimated_storage_usd_monthly;
   const lastPushedBranch =
     record.lastPushedBranch ?? record.last_pushed_branch;
   const lastPrUrl = record.lastPrUrl ?? record.last_pr_url;
@@ -150,6 +152,13 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           estimatedCostUsd,
           estimated_cost_usd: estimatedCostUsd,
+        }
+      : {}),
+    ...(typeof estimatedStorageUsdMonthly === 'number' &&
+    Number.isFinite(estimatedStorageUsdMonthly)
+      ? {
+          estimatedStorageUsdMonthly,
+          estimated_storage_usd_monthly: estimatedStorageUsdMonthly,
         }
       : {}),
     ...(lastPushedBranch

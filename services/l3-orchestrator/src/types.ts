@@ -4,6 +4,7 @@ export type DisplayMode = 'headless' | 'virtual-gui';
 export type PricingMode = 'spot' | 'on-demand';
 export type MachineProviderKind = 'auto' | 'aws-ec2' | 'modal';
 export type ActualMachineProvider = 'aws-ec2' | 'modal' | 'mock';
+export type DataDiskType = 'st1' | 'sc1' | 'gp3';
 
 export interface MachineSpec {
   os: MachineOS;
@@ -15,6 +16,9 @@ export interface MachineSpec {
   imageId: string;
   vcpu?: number;
   memoryGb?: number;
+  rootDiskGb?: number;
+  dataDiskGb?: number;
+  dataDiskType?: DataDiskType;
   ttlIdleMinutes: number;
   ttlMaxMinutes: number;
   workerId?: string;
@@ -203,6 +207,8 @@ export interface WorkerRecord {
   total_billed_seconds?: number;
   estimatedCostUsd?: number;
   estimated_cost_usd?: number;
+  estimatedStorageUsdMonthly?: number;
+  estimated_storage_usd_monthly?: number;
   lastPushedBranch?: string;
   last_pushed_branch?: string;
   lastPrUrl?: string;

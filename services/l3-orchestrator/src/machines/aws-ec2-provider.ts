@@ -16,6 +16,7 @@ import {
 } from '@aws-sdk/client-ssm';
 import type {
   ComputeClass,
+  DataDiskType,
   DisplayStreamOptions,
   DisplayStreamTicket,
   ExecOptions,
@@ -105,6 +106,75 @@ export function awsEc2HourlyRateUsd(spec: MachineSpec): number {
   return Number(effective.toFixed(4));
 }
 
+const EBS_USD_PER_GB_MONTH: Record<DataDiskType, number> = {
+  gp3: 0.08,
+  st1: 0.045,
+  sc1: 0.015,
+};
+
+export function resolveWindowsRootDiskGb(
+  spec: Pick<MachineSpec, 'rootDiskGb'>,
+  defaultGb = 150,
+): number {
+  const fallback = Math.min(2000, Math.max(150, Math.round(defaultGb)));
+  if (
+    typeof spec.rootDiskGb === 'number' &&
+    Number.isFinite(spec.rootDiskGb) &&
+    spec.rootDiskGb > 0
+  ) {
+    return Math.min(2000, Math.max(150, Math.round(spec.rootDiskGb)));
+  }
+  return fallback;
+}
+
+export function resolveDataDiskConfig(
+  spec: Pick<MachineSpec, 'dataDiskGb' | 'dataDiskType'>,
+): { sizeGb: number; volumeType: DataDiskType } | undefined {
+  if (
+    typeof spec.dataDiskGb !== 'number' ||
+    !Number.isFinite(spec.dataDiskGb) ||
+    spec.dataDiskGb <= 0
+  ) {
+    return undefined;
+  }
+  // AWS EBS st1/sc1 require a minimum volume size of 125 GiB
+  const sizeGb = Math.min(4096, Math.max(125, Math.round(spec.dataDiskGb)));
+  const volumeType: DataDiskType =
+    spec.dataDiskType === 'sc1' ||
+    spec.dataDiskType === 'gp3' ||
+    spec.dataDiskType === 'st1'
+      ? spec.dataDiskType
+      : 'st1';
+  return { sizeGb, volumeType };
+}
+
+/**
+ * Deterministic monthly EBS storage estimate (us-east-2 USD/GB-month:
+ * gp3 = $0.08, st1 = $0.045, sc1 = $0.015) for persistent EC2 worker disks.
+ */
+export function ebsMonthlyStorageUsd(
+  spec: MachineSpec,
+  defaultWindowsRootGb = 150,
+): number {
+  const isWindowsStateful =
+    spec.os === 'windows' || spec.display === 'virtual-gui';
+  const hasExplicitRoot =
+    typeof spec.rootDiskGb === 'number' &&
+    Number.isFinite(spec.rootDiskGb) &&
+    spec.rootDiskGb > 0;
+  const rootGb =
+    isWindowsStateful || hasExplicitRoot
+      ? resolveWindowsRootDiskGb(spec, defaultWindowsRootGb)
+      : 0;
+  const dataDisk = resolveDataDiskConfig(spec);
+
+  const rootUsd = rootGb * EBS_USD_PER_GB_MONTH.gp3;
+  const dataUsd = dataDisk
+    ? dataDisk.sizeGb * EBS_USD_PER_GB_MONTH[dataDisk.volumeType]
+    : 0;
+  return Number((rootUsd + dataUsd).toFixed(2));
+}
+
 /**
  * Generates a Windows password-complexity-compliant random password without
  * shell-unsafe characters (no quotes, backticks, or dollar signs).
@@ -130,7 +200,8 @@ export function generateWindowsDesktopPassword(): string {
 
 /**
  * Builds EC2 `<powershell>` UserData configuring persistent sidecar auth,
- * local Administrator password for remote desktop login, and startup services.
+ * local Administrator password for remote desktop login, optional C:\ auto-expand,
+ * optional D:\ data disk initialization/mount, and startup services.
  */
 export function buildWindowsUserDataBase64(params: {
   sidecarAuthToken: string;
@@ -138,10 +209,47 @@ export function buildWindowsUserDataBase64(params: {
   sidecarPort: number;
   tenantId: string;
   workerId?: string;
+  rootDiskGb?: number;
+  dataDiskGb?: number;
 }): string {
+  const expandRootLines =
+    (params.rootDiskGb ?? 150) > 150
+      ? [
+          'try {',
+          '  $cPart = Get-Partition -DriveLetter C -ErrorAction SilentlyContinue',
+          '  if ($cPart) {',
+          '    $cMax = (Get-PartitionSupportedSize -DriveLetter C).SizeMax',
+          '    if ($cMax -gt ($cPart.Size + 104857600)) {',
+          '      Resize-Partition -DriveLetter C -Size $cMax',
+          '    }',
+          '  }',
+          '} catch {}',
+        ]
+      : [];
+
+  const mountDataDiskLines =
+    (params.dataDiskGb ?? 0) > 0
+      ? [
+          'try {',
+          '  if (-not (Get-Volume -DriveLetter D -ErrorAction SilentlyContinue)) {',
+          "    $rawDisk = Get-Disk | Where-Object { $_.PartitionStyle -eq 'RAW' -and $_.Number -gt 0 } | Sort-Object Number | Select-Object -First 1",
+          '    if ($rawDisk) {',
+          '      Initialize-Disk -Number $rawDisk.Number -PartitionStyle GPT -Confirm:$false',
+          '      New-Partition -DiskNumber $rawDisk.Number -UseMaximumSize -DriveLetter D | Format-Volume -FileSystem NTFS -NewFileSystemLabel "ExoRigData" -Confirm:$false',
+          '    }',
+          '  }',
+          '  if (Test-Path "D:\\") {',
+          '    New-Item -ItemType Directory -Force -Path "D:\\workspace" | Out-Null',
+          '  }',
+          '} catch {}',
+        ]
+      : [];
+
   const lines = [
     '<powershell>',
     '$ErrorActionPreference = "Continue"',
+    ...expandRootLines,
+    ...mountDataDiskLines,
     'New-Item -ItemType Directory -Force -Path "C:\\ProgramData\\ExoRig" | Out-Null',
     'New-Item -ItemType Directory -Force -Path "C:\\workspace" | Out-Null',
     'New-Item -ItemType Directory -Force -Path "C:\\scratch" | Out-Null',
@@ -230,6 +338,11 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const instanceType = selectAwsInstanceType(spec);
     const isWindowsStateful =
       spec.os === 'windows' || spec.display === 'virtual-gui';
+    const resolvedRootDiskGb = resolveWindowsRootDiskGb(
+      spec,
+      this.windowsRootVolumeGb,
+    );
+    const resolvedDataDisk = resolveDataDiskConfig(spec);
     const effectivePricing = spec.pricing ?? 'on-demand';
     const sidecarPort = this.config.sidecarPort ?? 9443;
 
@@ -249,6 +362,8 @@ export class AwsEc2MachineProvider implements MachineProvider {
             sidecarPort,
             tenantId,
             workerId: spec.workerId,
+            rootDiskGb: resolvedRootDiskGb,
+            dataDiskGb: resolvedDataDisk?.sizeGb,
           })
         : undefined);
 
@@ -291,11 +406,23 @@ export class AwsEc2MachineProvider implements MachineProvider {
               {
                 DeviceName: '/dev/sda1',
                 Ebs: {
-                  VolumeSize: this.windowsRootVolumeGb,
+                  VolumeSize: resolvedRootDiskGb,
                   VolumeType: 'gp3',
                   DeleteOnTermination: true,
                 },
               },
+              ...(resolvedDataDisk
+                ? [
+                    {
+                      DeviceName: '/dev/xvdb',
+                      Ebs: {
+                        VolumeSize: resolvedDataDisk.sizeGb,
+                        VolumeType: resolvedDataDisk.volumeType,
+                        DeleteOnTermination: true,
+                      },
+                    },
+                  ]
+                : []),
             ],
           }
         : {}),
@@ -343,7 +470,17 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const handle: MachineHandle = {
       machineId: instance.InstanceId,
       tenantId,
-      spec: { ...spec, imageId: amiId },
+      spec: {
+        ...spec,
+        imageId: amiId,
+        ...(isWindowsStateful ? { rootDiskGb: resolvedRootDiskGb } : {}),
+        ...(resolvedDataDisk
+          ? {
+              dataDiskGb: resolvedDataDisk.sizeGb,
+              dataDiskType: resolvedDataDisk.volumeType,
+            }
+          : {}),
+      },
       status: 'running',
       actualProvider: 'aws-ec2',
       actual_provider: 'aws-ec2',

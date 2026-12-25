@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileText,
   GitPullRequest,
+  HardDrive,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -36,6 +37,7 @@ import type {
   ComputeTier,
   CredentialProfileMetadata,
   CredentialProvider,
+  DataDiskType,
   DisplayMode,
   ListWorkerArtifactsResponse,
   MachineOS,
@@ -123,6 +125,42 @@ function effortOptionsForAgent(agent: AgentType): Array<{ value: string; label: 
     { value: 'high', label: 'High' },
     { value: 'max', label: 'Max' },
   ];
+}
+
+const ROOT_DISK_PRESETS: Array<{ gb: number; label: string }> = [
+  { gb: 150, label: '150 GB' },
+  { gb: 500, label: '500 GB' },
+  { gb: 1000, label: '1 TB' },
+];
+
+const DATA_DISK_PRESETS: Array<{ gb: number; label: string }> = [
+  { gb: 0, label: 'None' },
+  { gb: 500, label: '500 GB' },
+  { gb: 1000, label: '1 TB' },
+  { gb: 2000, label: '2 TB' },
+  { gb: 4000, label: '4 TB' },
+];
+
+const DATA_DISK_TYPES: Array<{ value: DataDiskType; label: string; ratePerGb: number }> = [
+  { value: 'st1', label: 'Throughput HDD (st1 · $0.045/GB)', ratePerGb: 0.045 },
+  { value: 'sc1', label: 'Cold HDD (sc1 · $0.015/GB)', ratePerGb: 0.015 },
+  { value: 'gp3', label: 'Fast SSD (gp3 · $0.08/GB)', ratePerGb: 0.08 },
+];
+
+function formatDiskBadgeSize(gb: number): string {
+  if (gb >= 1000 && gb % 1000 === 0) return `${gb / 1000}TB`;
+  return `${gb}GB`;
+}
+
+function estimateMonthlyStorageUsd(rootGb: number, dataGb: number, dataType: DataDiskType): {
+  rootUsd: number;
+  dataUsd: number;
+  totalUsd: number;
+} {
+  const rootUsd = rootGb * 0.08;
+  const rate = DATA_DISK_TYPES.find((t) => t.value === dataType)?.ratePerGb ?? 0.045;
+  const dataUsd = dataGb > 0 ? dataGb * rate : 0;
+  return { rootUsd, dataUsd, totalUsd: rootUsd + dataUsd };
 }
 
 function formatRuntimeDuration(totalSeconds?: number, uptimeMinutes?: number): string {
@@ -326,6 +364,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     image_id: '',
     vcpu: 4,
     memory_gb: 8,
+    root_disk_gb: initialPreset.id === 'desktop-gpu' ? 150 : undefined,
+    data_disk_gb: 0,
+    data_disk_type: 'st1',
     scratch_nvme: initialPreset.scratch_nvme,
     ttl_idle_minutes: 20,
     ttl_max_minutes: 240,
@@ -452,6 +493,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       compute: p.compute,
       display: p.display,
       pricing: p.id === 'desktop-gpu' ? 'on-demand' : 'spot',
+      root_disk_gb: p.id === 'desktop-gpu' ? prev.root_disk_gb || 150 : undefined,
+      data_disk_gb: p.id === 'desktop-gpu' ? prev.data_disk_gb ?? 0 : 0,
+      data_disk_type: p.id === 'desktop-gpu' ? prev.data_disk_type ?? 'st1' : 'st1',
       scratch_nvme: p.scratch_nvme,
     }));
   };
@@ -600,12 +644,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         : spawnModelChoice.trim() || spawnForm.model?.trim() || undefined;
     const resolvedEffort = spawnForm.effort?.trim() || undefined;
     const resolvedAutoPushBranch = spawnForm.auto_push_branch?.trim() || undefined;
+    const isDesktop = spawnForm.preset === 'desktop-gpu';
+    const resolvedRootDiskGb = isDesktop ? Math.min(2000, Math.max(150, spawnForm.root_disk_gb ?? 150)) : undefined;
+    const resolvedDataDiskGb = isDesktop && (spawnForm.data_disk_gb ?? 0) > 0 ? spawnForm.data_disk_gb : undefined;
+    const resolvedDataDiskType = resolvedDataDiskGb ? spawnForm.data_disk_type ?? 'st1' : undefined;
     onSpawnWorker({
       ...spawnForm,
       model: resolvedModel,
       effort: resolvedEffort,
       auto_push_branch: resolvedAutoPushBranch,
       auto_push_committed_only: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_committed_only) : false,
+      root_disk_gb: resolvedRootDiskGb,
+      data_disk_gb: resolvedDataDiskGb,
+      data_disk_type: resolvedDataDiskType,
       image_id: customImage,
       ttl_idle_minutes: ttlIdleMinutes,
       project_id: activeProjectId,
@@ -795,6 +846,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <Layers className="w-2.5 h-2.5 text-slate-400" />
                       snap #{worker.snapshot_seq}
                     </span>
+                    {((worker.spec.data_disk_gb ?? 0) > 0 || (worker.spec.root_disk_gb ?? 0) > 150) && (
+                      <span
+                        data-testid={`worker-disk-badge-${worker.worker_id}`}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300"
+                      >
+                        <HardDrive className="w-2.5 h-2.5 text-cyan-400" />
+                        C: {formatDiskBadgeSize(worker.spec.root_disk_gb ?? 150)}
+                        {(worker.spec.data_disk_gb ?? 0) > 0
+                          ? ` · D: ${formatDiskBadgeSize(worker.spec.data_disk_gb!)} ${worker.spec.data_disk_type ?? 'st1'}`
+                          : ''}
+                      </span>
+                    )}
                     {(worker.prompt_queue?.length ?? 0) > 0 && (
                       <span
                         data-testid={`worker-queue-badge-${worker.worker_id}`}
@@ -1616,6 +1679,104 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   })}
                 </div>
               </div>
+
+              {/* Persistent Storage Config (Desktop GPU / Windows) */}
+              {spawnForm.preset === 'desktop-gpu' && (() => {
+                const rootGb = spawnForm.root_disk_gb ?? 150;
+                const dataGb = spawnForm.data_disk_gb ?? 0;
+                const dataType: DataDiskType = spawnForm.data_disk_type ?? 'st1';
+                const est = estimateMonthlyStorageUsd(rootGb, dataGb, dataType);
+                return (
+                  <div
+                    data-testid="desktop-storage-config"
+                    className="exorig-well rounded-md p-3.5 space-y-3 text-xs"
+                  >
+                    <div className="flex items-center gap-2 text-slate-200 font-medium">
+                      <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Persistent Windows Storage</span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-slate-400 block">System Disk (C:\, SSD)</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ROOT_DISK_PRESETS.map((opt) => {
+                          const active = rootGb === opt.gb;
+                          return (
+                            <button
+                              key={opt.gb}
+                              type="button"
+                              aria-label={`System Disk ${opt.label}`}
+                              aria-pressed={active}
+                              onClick={() => setSpawnForm({ ...spawnForm, root_disk_gb: opt.gb })}
+                              className={`px-2.5 py-1 rounded-md border font-mono tabular-nums text-[11px] transition cursor-pointer ${
+                                active
+                                  ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                                  : 'bg-[#0E1218] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] text-slate-400 block">Data Disk (D:\, Persistent HDD/SSD)</span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {DATA_DISK_PRESETS.map((opt) => {
+                          const active = dataGb === opt.gb;
+                          return (
+                            <button
+                              key={opt.gb}
+                              type="button"
+                              aria-label={`Data Disk ${opt.label}`}
+                              aria-pressed={active}
+                              onClick={() => setSpawnForm({ ...spawnForm, data_disk_gb: opt.gb })}
+                              className={`px-2.5 py-1 rounded-md border font-mono tabular-nums text-[11px] transition cursor-pointer ${
+                                active
+                                  ? 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                                  : 'bg-[#0E1218] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {dataGb > 0 && (
+                      <label className="block space-y-1">
+                        <span className="text-[11px] text-slate-400">Data Disk Type</span>
+                        <select
+                          aria-label="Data Disk Type"
+                          value={dataType}
+                          onChange={(e) =>
+                            setSpawnForm({ ...spawnForm, data_disk_type: e.target.value as DataDiskType })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70"
+                        >
+                          {DATA_DISK_TYPES.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    <div
+                      data-testid="desktop-storage-estimate"
+                      className="pt-2 border-t border-white/[0.06] text-[11px] font-mono tabular-nums text-slate-300"
+                    >
+                      {`Est. persistent storage: $${est.totalUsd.toFixed(2)}/mo ($${est.rootUsd.toFixed(2)} C:${
+                        dataGb > 0 ? ` + $${est.dataUsd.toFixed(2)} D:` : ''
+                      }) · $0/h GPU when stopped`}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Collapsible Advanced Options */}
               <div className="exorig-well rounded-md overflow-hidden">

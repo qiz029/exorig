@@ -796,11 +796,15 @@ func TestMCPWave21ModelEffortQueueAndCommittedPush(t *testing.T) {
 		"preset":                   "desktop-gpu",
 		"model":                    "claude-opus-4-7",
 		"effort":                   "high",
+		"root_disk_gb":             500,
+		"data_disk_gb":             1000,
+		"data_disk_type":           "st1",
 		"auto_push_branch":         "exorig/auto",
 		"auto_push_committed_only": true,
 		"wait":                     false,
 	})
-	if strings.Contains(resp, `"isError":true`) || spawnBody["model"] != "claude-opus-4-7" || spawnBody["effort"] != "high" || spawnBody["pricing"] != "on-demand" || spawnBody["auto_push_branch"] != "exorig/auto" {
+	ms, _ := spawnBody["machineSpec"].(map[string]any)
+	if strings.Contains(resp, `"isError":true`) || spawnBody["model"] != "claude-opus-4-7" || spawnBody["effort"] != "high" || spawnBody["pricing"] != "on-demand" || spawnBody["auto_push_branch"] != "exorig/auto" || ms["rootDiskGb"] != float64(500) || ms["dataDiskGb"] != float64(1000) || ms["dataDiskType"] != "st1" {
 		t.Fatalf("unexpected exorig_spawn_worker result: resp=%s body=%+v", resp, spawnBody)
 	}
 

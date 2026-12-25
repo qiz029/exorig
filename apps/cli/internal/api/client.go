@@ -97,6 +97,9 @@ type MachineSpec struct {
 	ImageID        string `json:"image_id,omitempty"`
 	VCPU           int    `json:"vcpu,omitempty"`
 	MemoryGB       int    `json:"memory_gb,omitempty"`
+	RootDiskGB     int    `json:"root_disk_gb,omitempty"`
+	DataDiskGB     int    `json:"data_disk_gb,omitempty"`
+	DataDiskType   string `json:"data_disk_type,omitempty"`
 	TTLIdleMinutes int    `json:"ttl_idle_minutes"`
 	TTLMaxMinutes  int    `json:"ttl_max_minutes"`
 }
@@ -252,9 +255,12 @@ type SpawnWorkerRequest struct {
 	Display        string `json:"display"`
 	Pricing        string `json:"pricing"`
 	ImageID        string `json:"image_id,omitempty"`
-	VCPU           int    `json:"vcpu,omitempty"`
-	MemoryGB       int    `json:"memory_gb,omitempty"`
-	ScratchNVMe    bool   `json:"scratch_nvme"`
+	VCPU                  int    `json:"vcpu,omitempty"`
+	MemoryGB              int    `json:"memory_gb,omitempty"`
+	RootDiskGB            int    `json:"root_disk_gb,omitempty"`
+	DataDiskGB            int    `json:"data_disk_gb,omitempty"`
+	DataDiskType          string `json:"data_disk_type,omitempty"`
+	ScratchNVMe           bool   `json:"scratch_nvme"`
 	TTLIdleMinutes int    `json:"ttl_idle_minutes"`
 	TTLMaxMinutes  int    `json:"ttl_max_minutes"`
 }
@@ -707,10 +713,16 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 			Pricing        string `json:"pricing"`
 			ImageID        string `json:"imageId"`
 			ImageIDSnake   string `json:"image_id"`
-			VCPU           int    `json:"vcpu"`
-			MemoryGB       int    `json:"memoryGb"`
-			MemoryGBSnake  int    `json:"memory_gb"`
-			ScratchNVMe    bool   `json:"scratchNvme"`
+			VCPU              int    `json:"vcpu"`
+			MemoryGB          int    `json:"memoryGb"`
+			MemoryGBSnake     int    `json:"memory_gb"`
+			RootDiskGB        int    `json:"rootDiskGb"`
+			RootDiskGBSnake   int    `json:"root_disk_gb"`
+			DataDiskGB        int    `json:"dataDiskGb"`
+			DataDiskGBSnake   int    `json:"data_disk_gb"`
+			DataDiskType      string `json:"dataDiskType"`
+			DataDiskTypeSnake string `json:"data_disk_type"`
+			ScratchNVMe       bool   `json:"scratchNvme"`
 			ScratchSnake   bool   `json:"scratch_nvme"`
 			TTLIdleMinutes int    `json:"ttlIdleMinutes"`
 			TTLMaxMinutes  int    `json:"ttlMaxMinutes"`
@@ -837,6 +849,27 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 					w.Spec.MemoryGB = ms.MemoryGBSnake
 				}
 			}
+			if w.Spec.RootDiskGB == 0 {
+				if ms.RootDiskGB > 0 {
+					w.Spec.RootDiskGB = ms.RootDiskGB
+				} else if ms.RootDiskGBSnake > 0 {
+					w.Spec.RootDiskGB = ms.RootDiskGBSnake
+				}
+			}
+			if w.Spec.DataDiskGB == 0 {
+				if ms.DataDiskGB > 0 {
+					w.Spec.DataDiskGB = ms.DataDiskGB
+				} else if ms.DataDiskGBSnake > 0 {
+					w.Spec.DataDiskGB = ms.DataDiskGBSnake
+				}
+			}
+			if w.Spec.DataDiskType == "" {
+				if ms.DataDiskType != "" {
+					w.Spec.DataDiskType = ms.DataDiskType
+				} else if ms.DataDiskTypeSnake != "" {
+					w.Spec.DataDiskType = ms.DataDiskTypeSnake
+				}
+			}
 			if !w.Spec.ScratchNVMe {
 				w.Spec.ScratchNVMe = ms.ScratchNVMe || ms.ScratchSnake
 			}
@@ -877,6 +910,20 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	if req.MemoryGB > 0 {
 		machineSpec["memoryGb"] = req.MemoryGB
 		machineSpec["memory_gb"] = req.MemoryGB
+	}
+	if req.RootDiskGB > 0 {
+		machineSpec["rootDiskGb"] = req.RootDiskGB
+		machineSpec["root_disk_gb"] = req.RootDiskGB
+	}
+	if req.DataDiskGB > 0 {
+		machineSpec["dataDiskGb"] = req.DataDiskGB
+		machineSpec["data_disk_gb"] = req.DataDiskGB
+		diskType := strings.TrimSpace(req.DataDiskType)
+		if diskType == "" {
+			diskType = "st1"
+		}
+		machineSpec["dataDiskType"] = diskType
+		machineSpec["data_disk_type"] = diskType
 	}
 
 	workerID := strings.TrimSpace(req.WorkerID)
@@ -922,6 +969,20 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	}
 	if req.MemoryGB > 0 {
 		payload["memory_gb"] = req.MemoryGB
+	}
+	if req.RootDiskGB > 0 {
+		payload["root_disk_gb"] = req.RootDiskGB
+		payload["rootDiskGb"] = req.RootDiskGB
+	}
+	if req.DataDiskGB > 0 {
+		payload["data_disk_gb"] = req.DataDiskGB
+		payload["dataDiskGb"] = req.DataDiskGB
+		diskType := strings.TrimSpace(req.DataDiskType)
+		if diskType == "" {
+			diskType = "st1"
+		}
+		payload["data_disk_type"] = diskType
+		payload["dataDiskType"] = diskType
 	}
 	if m := strings.TrimSpace(req.Model); m != "" {
 		payload["model"] = m

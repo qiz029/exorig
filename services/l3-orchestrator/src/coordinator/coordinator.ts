@@ -13,6 +13,7 @@ import {
 } from '../acp/index.js';
 import {
   awsEc2HourlyRateUsd,
+  ebsMonthlyStorageUsd,
   modalHourlyRateUsd,
   type MachineProvider,
 } from '../machines/index.js';
@@ -2650,6 +2651,14 @@ export class CoordinatorEngine extends EventEmitter {
 
     const roundedSeconds = Number(billedSeconds.toFixed(1));
     const roundedCost = Number(estCostUsd.toFixed(4));
+    const storageMonthlyUsd =
+      provider === 'aws-ec2' ||
+      rt.record.machineSpec.os === 'windows' ||
+      rt.record.machineSpec.display === 'virtual-gui' ||
+      (rt.record.machineSpec.dataDiskGb ?? 0) > 0 ||
+      (rt.record.machineSpec.rootDiskGb ?? 0) > 0
+        ? ebsMonthlyStorageUsd(rt.record.machineSpec)
+        : undefined;
 
     return toPublicWorkerRecord({
       ...rt.record,
@@ -2657,6 +2666,12 @@ export class CoordinatorEngine extends EventEmitter {
       total_billed_seconds: roundedSeconds,
       estimatedCostUsd: roundedCost,
       estimated_cost_usd: roundedCost,
+      ...(storageMonthlyUsd !== undefined && storageMonthlyUsd > 0
+        ? {
+            estimatedStorageUsdMonthly: storageMonthlyUsd,
+            estimated_storage_usd_monthly: storageMonthlyUsd,
+          }
+        : {}),
     });
   }
 

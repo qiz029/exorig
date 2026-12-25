@@ -114,6 +114,9 @@ type RawMachineSpecInput = Partial<MachineSpec> & {
   ttl_idle_minutes?: number;
   ttl_max_minutes?: number;
   memory_gb?: number;
+  root_disk_gb?: number;
+  data_disk_gb?: number;
+  data_disk_type?: string;
   worker_id?: string;
 };
 
@@ -122,6 +125,8 @@ function normalizeMachineSpec(
   overrides?: { provider?: MachineProviderKind; imageId?: string },
 ): MachineSpec {
   const input = raw ?? {};
+  const os = input.os ?? 'linux';
+  const display = input.display ?? 'headless';
   const rawIdle = input.ttlIdleMinutes ?? input.ttl_idle_minutes;
   const rawMax = input.ttlMaxMinutes ?? input.ttl_max_minutes;
   const ttlIdleMinutes =
@@ -142,6 +147,35 @@ function normalizeMachineSpec(
     typeof rawMemGb === 'number' && Number.isFinite(rawMemGb) && rawMemGb > 0
       ? Math.min(64, Math.max(1, Math.round(rawMemGb)))
       : undefined;
+  const rawRootDiskGb = input.rootDiskGb ?? input.root_disk_gb;
+  const rootDiskGb =
+    typeof rawRootDiskGb === 'number' &&
+    Number.isFinite(rawRootDiskGb) &&
+    rawRootDiskGb > 0
+      ? Math.min(2000, Math.max(150, Math.round(rawRootDiskGb)))
+      : os === 'windows' && display === 'virtual-gui'
+        ? 150
+        : undefined;
+  const rawDataDiskGb = input.dataDiskGb ?? input.data_disk_gb;
+  const dataDiskGb =
+    typeof rawDataDiskGb === 'number' &&
+    Number.isFinite(rawDataDiskGb) &&
+    rawDataDiskGb > 0
+      ? Math.min(4096, Math.max(125, Math.round(rawDataDiskGb)))
+      : undefined;
+  const rawDataDiskType = String(
+    input.dataDiskType ?? input.data_disk_type ?? '',
+  )
+    .trim()
+    .toLowerCase();
+  const dataDiskType =
+    dataDiskGb !== undefined
+      ? rawDataDiskType === 'sc1' ||
+        rawDataDiskType === 'gp3' ||
+        rawDataDiskType === 'st1'
+        ? rawDataDiskType
+        : 'st1'
+      : undefined;
   const rawImageId = (
     overrides?.imageId ??
     input.imageId ??
@@ -152,15 +186,18 @@ function normalizeMachineSpec(
   const workerId = input.workerId ?? input.worker_id;
 
   return {
-    os: input.os ?? 'linux',
+    os,
     compute: input.compute ?? 'cpu-small',
-    display: input.display ?? 'headless',
+    display,
     scratchNvme: Boolean(input.scratchNvme ?? input.scratch_nvme ?? false),
     pricing: input.pricing ?? 'on-demand',
     ...(provider ? { provider } : {}),
     imageId: rawImageId,
     ...(vcpu !== undefined ? { vcpu } : {}),
     ...(memoryGb !== undefined ? { memoryGb } : {}),
+    ...(rootDiskGb !== undefined ? { rootDiskGb } : {}),
+    ...(dataDiskGb !== undefined ? { dataDiskGb } : {}),
+    ...(dataDiskType !== undefined ? { dataDiskType } : {}),
     ...(workerId ? { workerId } : {}),
     ttlIdleMinutes,
     ttlMaxMinutes,

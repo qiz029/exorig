@@ -20,6 +20,8 @@ export type WorkerState =
 
 export type LargeFilePolicy = 'inline' | 'git-lfs' | 'manifest-pointer';
 
+export type DataDiskType = 'st1' | 'sc1' | 'gp3';
+
 export interface MachineSpec {
   os: MachineOS;
   compute: ComputeTier;
@@ -30,6 +32,9 @@ export interface MachineSpec {
   image_id: string;
   vcpu?: number;
   memory_gb?: number;
+  root_disk_gb?: number;
+  data_disk_gb?: number;
+  data_disk_type?: DataDiskType;
   ttl_idle_minutes: number;
   ttl_max_minutes: number;
 }
@@ -436,6 +441,9 @@ export interface SpawnWorkerInput {
   image_id?: string;
   vcpu?: number;
   memory_gb?: number;
+  root_disk_gb?: number;
+  data_disk_gb?: number;
+  data_disk_type?: DataDiskType;
   scratch_nvme: boolean;
   ttl_idle_minutes: number;
   ttl_max_minutes: number;
