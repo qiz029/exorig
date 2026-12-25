@@ -7,6 +7,7 @@ import type {
   ExecResult,
   MachineHandle,
   MachineSpec,
+  MachineStatus,
 } from '../types.js';
 import type {
   MachineProvider,
@@ -96,7 +97,7 @@ export class HybridMachineRouter implements MachineProvider {
       1,
       config.modalMaxConcurrentGpus ?? 10,
     );
-    this.shortBurstMaxMinutes = config.shortBurstMaxMinutes ?? 20;
+    this.shortBurstMaxMinutes = config.shortBurstMaxMinutes ?? 30;
     this.awsLinuxAmiReady = config.awsLinuxAmiReady ?? true;
   }
 
@@ -272,8 +273,14 @@ export class HybridMachineRouter implements MachineProvider {
       };
     }
 
-    // Linux CPU tasks: short burst -> Modal; long-running -> AWS EC2
-    if (isShortBurst) {
+    // Linux CPU tasks: when AWS Linux AMI is ready, route long-running or cpu-large tasks
+    // (ttlMaxMinutes > 30, estimatedDurationMinutes >= 20, or cpu-large) to AWS EC2 (77-91% cheaper than Modal);
+    // keep short bursts (<= 30m) on Modal for instant startup.
+    const isLongRunningLinuxCpu =
+      spec.ttlMaxMinutes > this.shortBurstMaxMinutes ||
+      (spec.estimatedDurationMinutes ?? 0) >= 20 ||
+      spec.compute === 'cpu-large';
+    if (!isLongRunningLinuxCpu) {
       return { target: 'modal', reason: 'short_burst_prefer_modal' };
     }
     return { target: 'aws-ec2', reason: 'long_running_prefer_aws_ec2' };
@@ -447,6 +454,14 @@ export class HybridMachineRouter implements MachineProvider {
       };
     }
     return handle;
+  }
+
+  async status(machineId: string): Promise<MachineStatus> {
+    const driver = this.resolveDriver(machineId);
+    if (driver.status) {
+      return driver.status(machineId);
+    }
+    return 'running';
   }
 
   async destroy(machineId: string): Promise<void> {

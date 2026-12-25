@@ -790,19 +790,23 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | prompt | queue | push | logs | artifacts | pull-artifact | stop | resume | delete")
+		return errors.New("worker requires a subcommand: spawn | list | inspect | prompt | queue | push | sync | logs | artifacts | pull-artifact | pull-artifacts | stop | resume | delete")
 	}
 	switch args[0] {
 	case "spawn":
 		return runWorkerSpawn(ctx, args[1:], deps)
 	case "list":
 		return runWorkerList(ctx, args[1:], deps)
+	case "inspect":
+		return runWorkerInspect(ctx, args[1:], deps)
 	case "prompt":
 		return runWorkerPrompt(ctx, args[1:], deps)
 	case "queue":
 		return runWorkerQueue(ctx, args[1:], deps)
 	case "push":
 		return runWorkerPush(ctx, args[1:], deps)
+	case "sync":
+		return runWorkerSync(ctx, args[1:], deps)
 	case "logs":
 		return runWorkerLogs(ctx, args[1:], deps)
 	case "artifacts":
@@ -818,7 +822,7 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	case "delete":
 		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, queue, push, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, inspect, prompt, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
 	}
 }
 
@@ -836,6 +840,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	effort := fs.String("effort", "", "Optional reasoning effort: low|medium|high|max|xhigh")
 	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
 	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
+	autoPushInterval := fs.Int("auto-push-interval", -1, "Optional periodic auto-push interval in minutes when --auto-push-branch is set (default 15, 0 to disable)")
 	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
@@ -956,6 +961,14 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if *dataDiskGB != 0 && (*dataDiskGB < 125 || *dataDiskGB > 4096) {
 		return fmt.Errorf("invalid value %d for --data-disk-gb (allowed: 0 or 125..4096)", *dataDiskGB)
 	}
+	if *autoPushInterval < -1 || *autoPushInterval > 1440 {
+		return fmt.Errorf("invalid value %d for --auto-push-interval (allowed: 0..1440 minutes)", *autoPushInterval)
+	}
+	var resolvedAutoPushInterval *int
+	if *autoPushInterval >= 0 {
+		v := *autoPushInterval
+		resolvedAutoPushInterval = &v
+	}
 	resolvedDataDiskType := strings.TrimSpace(*dataDiskType)
 	if *dataDiskGB > 0 {
 		if resolvedDataDiskType == "" {
@@ -984,11 +997,12 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Agent:          *agent,
 		CredentialID:   strings.TrimSpace(*credentialID),
 		Provider:       *provider,
-		Objective:             strings.TrimSpace(*objective),
-		Model:                 strings.TrimSpace(*model),
-		Effort:                strings.TrimSpace(*effort),
+		Objective:               strings.TrimSpace(*objective),
+		Model:                   strings.TrimSpace(*model),
+		Effort:                  strings.TrimSpace(*effort),
 		AutoPushBranch:          strings.TrimSpace(*autoPushBranch),
 		AutoPushCommittedOnly:   *autoPushCommittedOnly,
+		AutoPushIntervalMinutes: resolvedAutoPushInterval,
 		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
 		Async:                 true,
 		OS:             resolvedOS,
@@ -1072,6 +1086,112 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 		return writeJSON(deps.Out, workers)
 	}
 	return renderWorkersTable(deps.Out, workers)
+}
+
+func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker inspect", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker inspect <worker-id> [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	wk, err := client.GetWorker(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, wk)
+	}
+	prov := wk.ActualProvider
+	if prov == "" {
+		prov = fallbackStr(wk.Spec.Provider, "auto")
+	}
+	fmt.Fprintf(deps.Out, "Worker:      %s (%s)\n", wk.WorkerID, fallbackStr(wk.Name, wk.WorkerID))
+	fmt.Fprintf(deps.Out, "State:       %s\n", formatWorkerStateLabel(wk.State))
+	fmt.Fprintf(deps.Out, "Provider:    %s (%s)\n", prov, fallbackStr(wk.InstanceType, wk.Spec.Compute))
+	fmt.Fprintf(deps.Out, "Rate:        %s\n", formatWorkerHourlyRate(*wk))
+	fmt.Fprintf(deps.Out, "Agent:       %s (model=%s, effort=%s)\n", wk.Agent, fallbackStr(wk.Model, "default"), fallbackStr(wk.Effort, "default"))
+	fmt.Fprintf(deps.Out, "Spec:        os=%s compute=%s display=%s pricing=%s\n", wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, fallbackStr(wk.Spec.Pricing, "spot"))
+	fmt.Fprintf(deps.Out, "Snapshots:   #%d (est. cost %s)\n", wk.SnapshotSeq, formatUSD(wk.EstimatedCostUSD))
+	if wk.AutoPushBranch != "" {
+		intervalStr := "15m (default)"
+		if wk.AutoPushIntervalMinutes != nil {
+			if *wk.AutoPushIntervalMinutes == 0 {
+				intervalStr = "disabled"
+			} else {
+				intervalStr = fmt.Sprintf("%dm", *wk.AutoPushIntervalMinutes)
+			}
+		}
+		fmt.Fprintf(deps.Out, "Auto-Push:   %s (interval=%s, committed_only=%v)\n", wk.AutoPushBranch, intervalStr, wk.AutoPushCommittedOnly)
+	}
+	if wk.ErrorMessage != "" {
+		fmt.Fprintf(deps.Out, "Error:       %s\n", wk.ErrorMessage)
+	}
+	return nil
+}
+
+func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker sync", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	repoAlias := fs.String("repo", "", "Optional repository alias to sync in a multi-repo workspace")
+	alias := fs.String("alias", "", "Alias for --repo")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker sync <worker-id> [--repo <alias>] [--json]")
+	}
+	targetRepo := strings.TrimSpace(*repoAlias)
+	if targetRepo == "" {
+		targetRepo = strings.TrimSpace(*alias)
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.SyncWorker(ctx, workerID, api.SyncWorkerRequest{
+		Alias: targetRepo,
+		Repo:  targetRepo,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	if len(res.Repos) > 0 {
+		fmt.Fprintf(deps.Out, "Synced %d repository(s) on worker %s:\n", len(res.Repos), workerID)
+		for _, r := range res.Repos {
+			fmt.Fprintf(deps.Out, "  - %s (%s): %s %s\n", fallbackStr(r.Alias, r.MountPath), fallbackStr(r.Branch, "origin"), fallbackStr(r.Status, "synced"), r.HeadSHA)
+		}
+		return nil
+	}
+	msgSuffix := ""
+	if res.Message != "" {
+		msgSuffix = ": " + res.Message
+	}
+	fmt.Fprintf(deps.Out, "Synced worker %s (%s%s)\n", workerID, fallbackStr(res.Status, "synced"), msgSuffix)
+	return nil
 }
 
 func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) error {
@@ -1483,6 +1603,7 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	effort := fs.String("effort", "", "Optional reasoning effort on resume: low|medium|high|max|xhigh")
 	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
 	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
+	autoPushInterval := fs.Int("auto-push-interval", -1, "Optional periodic auto-push interval in minutes when --auto-push-branch is set (default 15, 0 to disable)")
 	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
 	noWait := fs.Bool("no-wait", false, "Return immediately while worker resumes asynchronously")
 	waitTimeout := fs.Duration("wait-timeout", 5*time.Minute, "Maximum time to wait for an async resuming worker to reach running state")
@@ -1506,17 +1627,26 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 			return err
 		}
 	}
+	if *autoPushInterval < -1 || *autoPushInterval > 1440 {
+		return fmt.Errorf("invalid value %d for --auto-push-interval (allowed: 0..1440 minutes)", *autoPushInterval)
+	}
+	var resolvedAutoPushInterval *int
+	if *autoPushInterval >= 0 {
+		v := *autoPushInterval
+		resolvedAutoPushInterval = &v
+	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err != nil {
 		return err
 	}
 	worker, err := client.ResumeWorkerWithOptions(ctx, workerID, api.ResumeWorkerRequest{
-		Agent:                 *agent,
-		Model:                 strings.TrimSpace(*model),
-		Effort:                strings.TrimSpace(*effort),
+		Agent:                   *agent,
+		Model:                   strings.TrimSpace(*model),
+		Effort:                  strings.TrimSpace(*effort),
 		AutoPushBranch:          strings.TrimSpace(*autoPushBranch),
 		AutoPushCommittedOnly:   *autoPushCommittedOnly,
+		AutoPushIntervalMinutes: resolvedAutoPushInterval,
 		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
 	})
 	if err != nil {
@@ -2978,9 +3108,26 @@ func loadAuthenticatedClient(ctx context.Context, deps Dependencies) (*api.Clien
 	return client, sess, nil
 }
 
+func formatWorkerStateLabel(state string) string {
+	if state == "unreachable" {
+		return "unreachable (billing stopped)"
+	}
+	return state
+}
+
+func formatWorkerHourlyRate(wk api.Worker) string {
+	if wk.State == "stopped" || wk.State == "unreachable" || wk.GPUPaused {
+		return "$0.00/h"
+	}
+	if wk.HourlyRateUSD > 0 {
+		return fmt.Sprintf("$%.2f/h", wk.HourlyRateUSD)
+	}
+	return "-"
+}
+
 func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tDISPLAY\tGPU_PAUSED")
+	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tRATE\tDISPLAY\tGPU_PAUSED")
 	for _, wk := range workers {
 		prov := wk.ActualProvider
 		if prov == "" {
@@ -2994,8 +3141,9 @@ func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 				modelCol = modelCol + " (" + wk.Effort + ")"
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
-			wk.WorkerID, wk.Name, wk.Agent, modelCol, prov, wk.State, wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, wk.GPUPaused)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
+			wk.WorkerID, wk.Name, wk.Agent, modelCol, prov, formatWorkerStateLabel(wk.State),
+			wk.Spec.OS, wk.Spec.Compute, formatWorkerHourlyRate(wk), wk.Spec.Display, wk.GPUPaused)
 	}
 	return tw.Flush()
 }

@@ -5,6 +5,7 @@ import type {
   ExecResult,
   MachineHandle,
   MachineSpec,
+  MachineStatus,
   RealtimeUsage,
 } from '../types.js';
 
@@ -118,6 +119,7 @@ export interface MachineProvider {
   stop(machineId: string): Promise<void>;
   start?(machineId: string): Promise<MachineHandle>;
   destroy(machineId: string): Promise<void>;
+  status?(machineId: string): Promise<MachineStatus>;
   waitUntilReady?(
     machineId: string,
     options?: WaitUntilReadyOptions,

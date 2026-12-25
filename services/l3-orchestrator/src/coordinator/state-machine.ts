@@ -2,18 +2,36 @@ import type { WorkerState } from '../types.js';
 
 const ALLOWED_TRANSITIONS: Record<WorkerState, ReadonlySet<WorkerState>> = {
   idle: new Set<WorkerState>(['booting', 'provisioning', 'stopped']),
-  booting: new Set<WorkerState>(['provisioning', 'restoring', 'running', 'stopped']),
+  booting: new Set<WorkerState>([
+    'provisioning',
+    'restoring',
+    'running',
+    'unreachable',
+    'stopped',
+  ]),
   provisioning: new Set<WorkerState>(['restoring', 'stopped']),
   restoring: new Set<WorkerState>(['running', 'stopped']),
-  running: new Set<WorkerState>(['awaiting_approval', 'snapshotting', 'stopped']),
+  running: new Set<WorkerState>([
+    'awaiting_approval',
+    'snapshotting',
+    'unreachable',
+    'stopped',
+  ]),
   awaiting_approval: new Set<WorkerState>([
     'running',
     'booting',
     'provisioning',
     'snapshotting',
+    'unreachable',
     'stopped',
   ]),
   snapshotting: new Set<WorkerState>(['stopped', 'awaiting_approval']),
+  unreachable: new Set<WorkerState>([
+    'running',
+    'booting',
+    'provisioning',
+    'stopped',
+  ]),
   stopped: new Set<WorkerState>(['booting', 'provisioning', 'idle']),
 };
 

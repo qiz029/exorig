@@ -62,6 +62,7 @@ export interface CreateWorkerInput {
   effort?: string;
   autoPushBranch?: string;
   autoPushCommittedOnly?: boolean;
+  autoPushIntervalMinutes?: number;
   autoCollectArtifactsDir?: string;
   machineSpec: MachineSpec;
   objective: string;
@@ -84,6 +85,7 @@ export interface ResumeWorkerInput {
   effort?: string;
   autoPushBranch?: string;
   autoPushCommittedOnly?: boolean;
+  autoPushIntervalMinutes?: number;
   autoCollectArtifactsDir?: string;
   machineSpec?: MachineSpec;
   cwd?: string;
@@ -139,6 +141,21 @@ export interface WorkerPushResult {
   remote_url?: string;
   pr_url?: string;
   pr_number?: number;
+}
+
+export interface WorkerSyncInput {
+  alias?: string;
+  mount_path?: string;
+  remote?: string;
+}
+
+export interface WorkerSyncResult {
+  status: string;
+  repo_dir: string;
+  branch: string;
+  head_sha: string;
+  remote_url: string;
+  remote_refs_updated: boolean;
 }
 
 export interface WorkerPushTarget {
@@ -437,6 +454,25 @@ interface PendingApprovalDeferred {
 
 const MAX_WORKER_LOG_ENTRIES = 1000;
 const MAX_IN_MEMORY_LOG_MESSAGE_BYTES = 8 * 1024;
+const UNREACHABLE_FAILURE_THRESHOLD = 3;
+const DEFAULT_PERIODIC_SNAPSHOT_MINUTES = 15;
+const DEFAULT_AUTO_PUSH_INTERVAL_MINUTES = 15;
+
+function isActiveTurnConflictError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'object') {
+    const e = err as { code?: unknown; message?: unknown; data?: unknown };
+    if (e.code === -32009) return true;
+    const msg = `${e.message ?? ''} ${e.data ? JSON.stringify(e.data) : ''}`;
+    if (/-32009|already has an active turn|active turn in progress/i.test(msg)) {
+      return true;
+    }
+  }
+  if (typeof err === 'string') {
+    return /-32009|already has an active turn|active turn in progress/i.test(err);
+  }
+  return false;
+}
 
 interface WorkerRuntime {
   record: WorkerRecord;
@@ -466,6 +502,8 @@ interface WorkerRuntime {
   inSessionLoadReplay?: boolean;
   activeTurn?: boolean;
   drainingQueue?: boolean;
+  consecutiveHealthFailures?: number;
+  lastAutoPushAtMs?: number;
 }
 
 export interface SidecarProbeResult {
@@ -473,9 +511,27 @@ export interface SidecarProbeResult {
   sessionRunning: boolean;
 }
 
+function extractEventTimestamp(
+  obj: Record<string, unknown>,
+  params: Record<string, unknown>,
+  update: Record<string, unknown>,
+): string | undefined {
+  for (const cand of [update.timestamp, params.timestamp, obj.timestamp]) {
+    if (typeof cand === 'string' && cand.trim().length > 0) {
+      const parsed = Date.parse(cand);
+      if (Number.isFinite(parsed)) {
+        return cand.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
 function formatAcpUpdateMessage(raw: unknown): {
   level: WorkerLogEntry['level'];
   message: string;
+  timestamp?: string;
+  replayed?: boolean;
 } | undefined {
   if (typeof raw === 'string') {
     const t = raw.trim();
@@ -492,6 +548,17 @@ function formatAcpUpdateMessage(raw: unknown): {
       ? (params.update as Record<string, unknown>)
       : params;
 
+  const timestamp = extractEventTimestamp(obj, params, update);
+  const replayed = Boolean(
+    obj.replayed === true ||
+      params.replayed === true ||
+      update.replayed === true,
+  );
+  const meta = {
+    ...(timestamp ? { timestamp } : {}),
+    ...(replayed ? { replayed: true } : {}),
+  };
+
   const kind = String(update.sessionUpdate ?? '');
   const content =
     update.content && typeof update.content === 'object'
@@ -502,26 +569,30 @@ function formatAcpUpdateMessage(raw: unknown): {
       kind === 'tool_call_update' && update.status === 'failed'
         ? 'error'
         : 'info';
-    return { level, message: content.text.trim() };
+    return { level, message: content.text.trim(), ...meta };
   }
   if (typeof update.title === 'string' && update.title.trim()) {
     const status = typeof update.status === 'string' ? ` (${update.status})` : '';
     const level: WorkerLogEntry['level'] =
       update.status === 'failed' ? 'error' : 'info';
-    return { level, message: `${kind || 'tool'}: ${update.title.trim()}${status}` };
+    return {
+      level,
+      message: `${kind || 'tool'}: ${update.title.trim()}${status}`,
+      ...meta,
+    };
   }
   if (typeof update.path === 'string' && update.path.trim()) {
-    return { level: 'info', message: `diff: ${update.path.trim()}` };
+    return { level: 'info', message: `diff: ${update.path.trim()}`, ...meta };
   }
   if (typeof obj.message === 'string' && obj.message.trim()) {
-    return { level: 'info', message: obj.message.trim() };
+    return { level: 'info', message: obj.message.trim(), ...meta };
   }
   if (typeof obj.text === 'string' && obj.text.trim()) {
-    return { level: 'info', message: obj.text.trim() };
+    return { level: 'info', message: obj.text.trim(), ...meta };
   }
   const serialized = JSON.stringify(update);
   if (serialized && serialized !== '{}') {
-    return { level: 'info', message: serialized.slice(0, 500) };
+    return { level: 'info', message: serialized.slice(0, 500), ...meta };
   }
   return undefined;
 }
@@ -604,7 +675,7 @@ export class CoordinatorEngine extends EventEmitter {
     this.sidecarAuthToken = config.sidecarAuthToken;
     this.autoSnapshotIntervalMinutes = Math.max(
       0,
-      config.autoSnapshotIntervalMinutes ?? 0,
+      config.autoSnapshotIntervalMinutes ?? DEFAULT_PERIODIC_SNAPSHOT_MINUTES,
     );
     this.costMeterIntervalMs = Math.max(0, config.costMeterIntervalMs ?? 0);
     this.acpClientFactory =
@@ -742,8 +813,18 @@ export class CoordinatorEngine extends EventEmitter {
     for (const rt of toProbe) {
       const probe = await this.probeSidecarSession(rt);
       if (probe.reachable) {
+        rt.consecutiveHealthFailures = 0;
+        rt.activeTurn = probe.sessionRunning;
         // Keep running state + preserve persisted lastMeteredAtMs for continuous billing
         await this.reconnectWorkerAcp(rt).catch(() => undefined);
+        if (
+          !rt.activeTurn &&
+          rt.record.state === 'running' &&
+          (rt.record.promptQueue?.length ?? 0) > 0 &&
+          !rt.drainingQueue
+        ) {
+          void this.drainPromptQueue(rt);
+        }
       } else {
         // Sidecar is confirmed dead (sandbox terminated during downtime): finalize billing & mark stopped
         await this.meterWorkerUsage(rt, Date.now(), true);
@@ -774,6 +855,7 @@ export class CoordinatorEngine extends EventEmitter {
       this.costMeterTimer = setInterval(() => {
         void this.runCostMeteringTick().catch(() => undefined);
         void this.runReconnectSweep().catch(() => undefined);
+        void this.runPeriodicAutoPushSweep().catch(() => undefined);
       }, intervalMs);
       this.costMeterTimer.unref?.();
     }
@@ -794,13 +876,39 @@ export class CoordinatorEngine extends EventEmitter {
     let reconnected = 0;
     for (const rt of this.workers.values()) {
       if (rt.record.state !== 'running') continue;
-      if (rt.client?.isConnected) continue;
       if (!rt.sidecarHttpUrl) continue;
+      if (rt.client?.isConnected) {
+        // If a queued prompt was deferred due to -32009 / reconnect activeTurn, poll sidecar
+        // to detect when the active turn ends and resume draining immediately.
+        if (
+          rt.activeTurn &&
+          (rt.record.promptQueue?.length ?? 0) > 0 &&
+          !rt.drainingQueue
+        ) {
+          const probe = await this.probeSidecarSession(rt);
+          if (probe.reachable && !probe.sessionRunning) {
+            rt.activeTurn = false;
+            void this.drainPromptQueue(rt);
+          }
+        }
+        continue;
+      }
       if (this.reconnectingWorkers.has(rt.record.workerId)) continue;
       const probe = await this.probeSidecarSession(rt);
       if (probe.reachable) {
+        rt.consecutiveHealthFailures = 0;
+        rt.activeTurn = probe.sessionRunning;
         const ok = await this.reconnectWorkerAcp(rt).catch(() => false);
-        if (ok) reconnected++;
+        if (ok) {
+          reconnected++;
+          if (
+            !rt.activeTurn &&
+            (rt.record.promptQueue?.length ?? 0) > 0 &&
+            !rt.drainingQueue
+          ) {
+            void this.drainPromptQueue(rt);
+          }
+        }
       }
     }
     return reconnected;
@@ -814,18 +922,147 @@ export class CoordinatorEngine extends EventEmitter {
       try {
         await this.captureSnapshot(rt, 'periodic_heartbeat');
         captured++;
-      } catch {
-        // Keep sweep resilient across workers
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        rt.record.lastSnapshotSaved = false;
+        rt.record.last_snapshot_saved = false;
+        rt.record.lastSnapshotError = errMsg;
+        rt.record.last_snapshot_error = errMsg;
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Periodic snapshot failed for ${rt.record.workerId}: ${errMsg}`,
+        );
+        console.warn(
+          `[l3-orchestrator] periodic snapshot failed for ${rt.record.workerId}: ${errMsg}`,
+        );
+        await this.persistWorker(rt).catch(() => undefined);
       }
     }
     return captured;
   }
 
-  async runCostMeteringTick(nowMs = Date.now()): Promise<void> {
-    if (!this.recordUsageUsd) return;
+  async runPeriodicAutoPushSweep(nowMs = Date.now()): Promise<number> {
+    let pushed = 0;
     for (const rt of this.workers.values()) {
       if (rt.record.state !== 'running') continue;
-      await this.meterWorkerUsage(rt, nowMs, false);
+      if (!rt.sidecarHttpUrl) continue;
+      const autoPushBranch = (
+        rt.record.autoPushBranch ?? rt.record.auto_push_branch
+      )?.trim();
+      if (!autoPushBranch) continue;
+      const intervalMinutes =
+        rt.record.autoPushIntervalMinutes ??
+        rt.record.auto_push_interval_minutes ??
+        DEFAULT_AUTO_PUSH_INTERVAL_MINUTES;
+      if (!Number.isFinite(intervalMinutes) || intervalMinutes <= 0) continue;
+
+      const lastPushMs =
+        rt.lastAutoPushAtMs ?? (Date.parse(rt.record.createdAt) || 0);
+      if (nowMs - lastPushMs < intervalMinutes * 60_000) continue;
+
+      rt.lastAutoPushAtMs = nowMs;
+      try {
+        const res = await this.pushWorker(
+          rt.record.tenantId,
+          rt.record.workerId,
+          {
+            branch: autoPushBranch,
+            committed_only: true,
+            create_pr: !rt.record.lastPrUrl,
+          },
+        );
+        if (res.status === 'pushed') {
+          pushed++;
+          this.appendLog(
+            rt,
+            'hub',
+            'info',
+            `Periodic auto-push (${res.branch}): sha=${res.commit_sha || 'n/a'} files=${res.files_changed}${res.pr_url ? ` pr=${res.pr_url}` : ''}`,
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Periodic auto-push failed (${autoPushBranch}): ${msg}`,
+        );
+      }
+    }
+    return pushed;
+  }
+
+  async runCostMeteringTick(nowMs = Date.now()): Promise<void> {
+    for (const rt of this.workers.values()) {
+      if (rt.record.state !== 'running') continue;
+
+      // Health check probe: after 3 consecutive failed probes (~3 min), mark unreachable
+      // and stop billing immediately so dead machines never accrue phantom charges!
+      if (rt.sidecarHttpUrl || this.machineProvider.status) {
+        let healthy = true;
+        let failCause = '';
+
+        if (rt.record.machineId && this.machineProvider.status) {
+          try {
+            const mStatus = await this.machineProvider.status(
+              rt.record.machineId,
+            );
+            if (mStatus === 'terminated' || mStatus === 'stopped') {
+              healthy = false;
+              failCause = `backing machine reported status="${mStatus}"`;
+            }
+          } catch (err) {
+            healthy = false;
+            failCause = `machine status check failed: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
+
+        if (healthy && rt.sidecarHttpUrl) {
+          const probe = await this.probeSidecarSession(rt);
+          if (!probe.reachable) {
+            healthy = false;
+            failCause = 'sidecar /healthz unreachable';
+          } else {
+            rt.consecutiveHealthFailures = 0;
+            if (rt.activeTurn && !probe.sessionRunning && !rt.drainingQueue) {
+              rt.activeTurn = false;
+              if ((rt.record.promptQueue?.length ?? 0) > 0) {
+                void this.drainPromptQueue(rt);
+              }
+            }
+          }
+        }
+
+        if (!healthy) {
+          const failures = (rt.consecutiveHealthFailures ?? 0) + 1;
+          rt.consecutiveHealthFailures = failures;
+          if (failures >= UNREACHABLE_FAILURE_THRESHOLD) {
+            // Stop billing immediately (never bill phantom hours while unreachable!)
+            rt.lastMeteredAtMs = undefined;
+            const causeMsg = `Worker marked unreachable after ${failures} consecutive failed health probes (${failCause || 'unknown'}) — billing paused`;
+            rt.record.errorMessage = causeMsg;
+            rt.record.error_message = causeMsg;
+            this.appendLog(rt, 'hub', 'error', causeMsg);
+            this.transition(rt, 'unreachable', 'health_check_failed_3x');
+            await this.persistWorker(rt).catch(() => undefined);
+          } else {
+            this.appendLog(
+              rt,
+              'hub',
+              'warn',
+              `Health probe failed (${failures}/${UNREACHABLE_FAILURE_THRESHOLD}): ${failCause || 'unreachable'}`,
+            );
+          }
+          continue;
+        }
+      }
+
+      if (this.recordUsageUsd) {
+        await this.meterWorkerUsage(rt, nowMs, false);
+      }
     }
   }
 
@@ -984,6 +1221,13 @@ export class CoordinatorEngine extends EventEmitter {
     const trimmedModel = input.model?.trim() || undefined;
     const trimmedEffort = input.effort?.trim() || undefined;
     const trimmedAutoPushBranch = input.autoPushBranch?.trim() || undefined;
+    const resolvedAutoPushInterval =
+      input.autoPushIntervalMinutes !== undefined &&
+      Number.isFinite(input.autoPushIntervalMinutes)
+        ? Math.max(0, Math.round(input.autoPushIntervalMinutes))
+        : trimmedAutoPushBranch
+          ? DEFAULT_AUTO_PUSH_INTERVAL_MINUTES
+          : undefined;
     const trimmedAutoCollectDir =
       input.autoCollectArtifactsDir?.trim() || undefined;
     const record: WorkerRecord = {
@@ -1012,6 +1256,12 @@ export class CoordinatorEngine extends EventEmitter {
         ? {
             autoPushCommittedOnly: Boolean(input.autoPushCommittedOnly),
             auto_push_committed_only: Boolean(input.autoPushCommittedOnly),
+          }
+        : {}),
+      ...(resolvedAutoPushInterval !== undefined
+        ? {
+            autoPushIntervalMinutes: resolvedAutoPushInterval,
+            auto_push_interval_minutes: resolvedAutoPushInterval,
           }
         : {}),
       ...(trimmedAutoCollectDir
@@ -1079,12 +1329,14 @@ export class CoordinatorEngine extends EventEmitter {
     if (
       rt.record.state !== 'stopped' &&
       rt.record.state !== 'idle' &&
-      rt.record.state !== 'awaiting_approval'
+      rt.record.state !== 'awaiting_approval' &&
+      rt.record.state !== 'unreachable'
     ) {
       throw new Error(
         `Worker "${input.workerId}" cannot be resumed from state "${rt.record.state}"`,
       );
     }
+    rt.consecutiveHealthFailures = 0;
 
     const agentSwitched = Boolean(
       input.agentProfile && input.agentProfile !== rt.record.agentProfile,
@@ -1145,6 +1397,20 @@ export class CoordinatorEngine extends EventEmitter {
     if (input.autoPushCommittedOnly !== undefined) {
       rt.record.autoPushCommittedOnly = Boolean(input.autoPushCommittedOnly);
       rt.record.auto_push_committed_only = Boolean(input.autoPushCommittedOnly);
+    }
+    if (
+      input.autoPushIntervalMinutes !== undefined &&
+      Number.isFinite(input.autoPushIntervalMinutes)
+    ) {
+      const interval = Math.max(0, Math.round(input.autoPushIntervalMinutes));
+      rt.record.autoPushIntervalMinutes = interval;
+      rt.record.auto_push_interval_minutes = interval;
+    } else if (
+      (rt.record.autoPushBranch ?? rt.record.auto_push_branch) &&
+      rt.record.autoPushIntervalMinutes === undefined
+    ) {
+      rt.record.autoPushIntervalMinutes = DEFAULT_AUTO_PUSH_INTERVAL_MINUTES;
+      rt.record.auto_push_interval_minutes = DEFAULT_AUTO_PUSH_INTERVAL_MINUTES;
     }
     if (input.autoCollectArtifactsDir !== undefined) {
       const dir = input.autoCollectArtifactsDir.trim() || undefined;
@@ -1357,25 +1623,37 @@ export class CoordinatorEngine extends EventEmitter {
         }
         if (!rt.client || !rt.record.acpSessionId) break;
 
-        const next = rt.record.promptQueue!.shift()!;
-        rt.record.prompt_queue = rt.record.promptQueue;
-        rt.record.updatedAt = new Date().toISOString();
-        this.appendLog(
-          rt,
-          'hub',
-          'info',
-          `Dequeued prompt ${next.id}: ${next.prompt.slice(0, 80)}`,
-        );
-        await this.persistWorker(rt);
+        // Bug A fix: PEEK head of queue before sending; NEVER drop on -32009 active-turn conflict!
+        const next = rt.record.promptQueue![0];
+        if (!next) break;
 
         rt.activeTurn = true;
         let res: AcpSessionPromptResult;
+        let keepActiveTurn = false;
         try {
           res = await this.executePromptWithRateLimitFailover(rt, next.prompt, {
             model: next.model,
             effort: next.effort,
           });
         } catch (err) {
+          if (isActiveTurnConflictError(err)) {
+            // Sidecar reports session still has an active turn (-32009): keep prompt at head
+            // and keep rt.activeTurn = true until the in-flight turn completes!
+            keepActiveTurn = true;
+            this.appendLog(
+              rt,
+              'hub',
+              'info',
+              `Deferred queued prompt ${next.id}: session still has an active turn (-32009); keeping at queue head`,
+            );
+            await this.persistWorker(rt).catch(() => undefined);
+            break;
+          }
+          // Non-conflict error: remove attempted item from head and pause queue cleanly
+          if (rt.record.promptQueue?.[0]?.id === next.id) {
+            rt.record.promptQueue.shift();
+            rt.record.prompt_queue = rt.record.promptQueue;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           this.appendLog(
             rt,
@@ -1386,8 +1664,23 @@ export class CoordinatorEngine extends EventEmitter {
           await this.persistWorker(rt).catch(() => undefined);
           break;
         } finally {
-          rt.activeTurn = false;
+          if (!keepActiveTurn) {
+            rt.activeTurn = false;
+          }
         }
+
+        // Turn was accepted & completed: now dequeue from head cleanly
+        if (rt.record.promptQueue?.[0]?.id === next.id) {
+          rt.record.promptQueue.shift();
+          rt.record.prompt_queue = rt.record.promptQueue;
+        }
+        rt.record.updatedAt = new Date().toISOString();
+        this.appendLog(
+          rt,
+          'hub',
+          'info',
+          `Completed queued prompt ${next.id}: ${next.prompt.slice(0, 80)} (${res.stopReason})`,
+        );
 
         rt.completedSteps.push(
           `queued:${next.prompt.slice(0, 80)} (${res.stopReason})`,
@@ -1612,6 +1905,73 @@ export class CoordinatorEngine extends EventEmitter {
     );
     await this.persistWorker(rt);
 
+    return result;
+  }
+
+  /**
+   * Executes `git fetch --prune` inside the running worker's workspace repo via
+   * Bearer-protected sidecar `POST /workspace/sync` using a transient read-only GitHub token.
+   */
+  async syncWorker(
+    tenantId: string,
+    workerId: string,
+    input: WorkerSyncInput = {},
+  ): Promise<WorkerSyncResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (!rt.sidecarHttpUrl) {
+      throw new Error(
+        `Worker "${workerId}" does not have an active sidecar HTTP endpoint for git sync`,
+      );
+    }
+
+    const target = this.resolveWorkerPushTarget
+      ? await this.resolveWorkerPushTarget(
+          tenantId,
+          rt.record.project_id ?? rt.record.projectId,
+          { alias: input.alias, mountPath: input.mount_path },
+        )
+      : undefined;
+
+    const sidecarPayload: Record<string, unknown> = {};
+    const resolvedAlias = (input.alias ?? target?.alias)?.trim();
+    const resolvedMount = (input.mount_path ?? target?.mountPath)?.trim();
+    const resolvedRemote = input.remote?.trim();
+    if (resolvedAlias) sidecarPayload.alias = resolvedAlias;
+    if (resolvedMount) sidecarPayload.mount_path = resolvedMount;
+    if (resolvedRemote) sidecarPayload.remote = resolvedRemote;
+    if (target?.authToken) sidecarPayload.auth_token = target.authToken;
+
+    const syncResp = await this.postSidecarJsonResponse<{
+      status?: string;
+      repo_dir?: string;
+      branch?: string;
+      head_sha?: string;
+      remote_url?: string;
+      remote_refs_updated?: boolean;
+    }>(
+      rt.sidecarHttpUrl,
+      '/workspace/sync',
+      rt.sidecarAuthToken,
+      sidecarPayload,
+      target?.authToken ? [target.authToken] : undefined,
+    );
+
+    const result: WorkerSyncResult = {
+      status: syncResp.status ?? 'synced',
+      repo_dir: syncResp.repo_dir ?? resolvedMount ?? '',
+      branch: syncResp.branch ?? '',
+      head_sha: syncResp.head_sha ?? '',
+      remote_url: syncResp.remote_url ?? '',
+      remote_refs_updated: syncResp.remote_refs_updated ?? true,
+    };
+
+    this.appendLog(
+      rt,
+      'hub',
+      'info',
+      `Workspace synced (${result.branch || 'HEAD'} @ ${result.head_sha ? result.head_sha.slice(0, 10) : 'n/a'})`,
+    );
+    await this.persistWorker(rt).catch(() => undefined);
     return result;
   }
 
@@ -1847,7 +2207,10 @@ export class CoordinatorEngine extends EventEmitter {
             for (let i = rt.lastSidecarEventIndex; i < data.events.length; i++) {
               const formatted = formatAcpUpdateMessage(data.events[i]);
               if (formatted) {
-                this.appendLog(rt, 'agent', formatted.level, formatted.message);
+                this.appendLog(rt, 'agent', formatted.level, formatted.message, {
+                  timestamp: formatted.timestamp,
+                  replayed: formatted.replayed,
+                });
               }
             }
             rt.lastSidecarEventIndex = data.events.length;
@@ -2783,10 +3146,22 @@ export class CoordinatorEngine extends EventEmitter {
   private createBoundAcpClient(rt: WorkerRuntime, wsUrl: string): AcpClient {
     const client = this.acpClientFactory(wsUrl, rt.sidecarAuthToken);
     client.on('session_update', (update: AcpSessionUpdateParams) => {
-      if (!rt.inSessionLoadReplay) {
-        const formatted = formatAcpUpdateMessage(update);
+      const formatted = formatAcpUpdateMessage(update);
+      const isReplayed = Boolean(rt.inSessionLoadReplay || formatted?.replayed);
+      if (isReplayed) {
+        // Bug C: record replayed historical frames with original timestamp + [replay] tag,
+        // and NEVER trigger turn-end auto-push or queue-drain from replayed frames!
+        if (formatted && !rt.inSessionLoadReplay) {
+          this.appendLog(rt, 'agent', formatted.level, formatted.message, {
+            timestamp: formatted.timestamp,
+            replayed: true,
+          });
+        }
+      } else {
         if (formatted) {
-          this.appendLog(rt, 'agent', formatted.level, formatted.message);
+          this.appendLog(rt, 'agent', formatted.level, formatted.message, {
+            timestamp: formatted.timestamp,
+          });
         }
         rt.lastSidecarEventIndex += 1;
       }
@@ -2796,7 +3171,7 @@ export class CoordinatorEngine extends EventEmitter {
         workerId: rt.record.workerId,
         agentProfile: rt.record.agentProfile,
         payload: update,
-        timestamp: new Date().toISOString(),
+        timestamp: formatted?.timestamp ?? new Date().toISOString(),
       } satisfies AcpStreamEvent);
     });
     client.on('close', () => {
@@ -2872,6 +3247,12 @@ export class CoordinatorEngine extends EventEmitter {
 
     this.reconnectingWorkers.add(rt.record.workerId);
     try {
+      // Sync live activeTurn state from sidecar GET /sessions/{id} on reconnect (Bug A)
+      const preProbe = await this.probeSidecarSession(rt);
+      if (preProbe.reachable) {
+        rt.activeTurn = preProbe.sessionRunning;
+      }
+
       const client = this.createBoundAcpClient(rt, wsUrl);
       await client.connect();
       const initResult = await client.initialize();
@@ -3254,19 +3635,28 @@ export class CoordinatorEngine extends EventEmitter {
     source: WorkerLogEntry['source'],
     level: WorkerLogEntry['level'],
     message: string,
+    opts?: { timestamp?: string; replayed?: boolean },
   ): void {
-    const trimmed = truncateUtf8(
-      message.trim(),
-      MAX_IN_MEMORY_LOG_MESSAGE_BYTES,
-    );
+    const rawTrimmed = message.trim();
+    if (!rawTrimmed) return;
+    const prefixed =
+      opts?.replayed && !rawTrimmed.startsWith('[replay]')
+        ? `[replay] ${rawTrimmed}`
+        : rawTrimmed;
+    const trimmed = truncateUtf8(prefixed, MAX_IN_MEMORY_LOG_MESSAGE_BYTES);
     if (!trimmed) return;
     rt.lastLogSeq += 1;
+    const resolvedTs =
+      opts?.timestamp && Number.isFinite(Date.parse(opts.timestamp))
+        ? opts.timestamp
+        : new Date().toISOString();
     rt.logs.push({
       seq: rt.lastLogSeq,
-      timestamp: new Date().toISOString(),
+      timestamp: resolvedTs,
       source,
       level,
       message: trimmed,
+      ...(opts?.replayed ? { replayed: true } : {}),
     });
     if (rt.logs.length > MAX_WORKER_LOG_ENTRIES) {
       rt.logs.splice(0, rt.logs.length - MAX_WORKER_LOG_ENTRIES);

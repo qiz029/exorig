@@ -1,0 +1,17 @@
+[Unit]
+Description=ExoRig L1 Linux Worker Container Runtime
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+ConditionPathExists=/etc/exorig/worker.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/exorig-linux-worker-boot.sh
+ExecStop=/usr/bin/docker stop exorig-worker
+TimeoutStartSec=600
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

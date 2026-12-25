@@ -113,6 +113,31 @@ export class WorkerInstanceIdentity extends Construct {
       }),
     );
 
+    // Read-only ECR image pull strictly scoped to ExoRig repositories in this account/region
+    this.role.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowWorkerEcrAuthToken',
+        effect: iam.Effect.ALLOW,
+        actions: ['ecr:GetAuthorizationToken'],
+        resources: ['*'],
+      }),
+    );
+
+    this.role.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'AllowWorkerPullExorigEcrImages',
+        effect: iam.Effect.ALLOW,
+        actions: [
+          'ecr:BatchCheckLayerAvailability',
+          'ecr:GetDownloadUrlForLayer',
+          'ecr:BatchGetImage',
+        ],
+        resources: [
+          `arn:${stack.partition}:ecr:${stack.region}:${stack.account}:repository/exorig/*`,
+        ],
+      }),
+    );
+
     // Explicit defense-in-depth Deny: NO compute spawning, NO IAM, NO billing, NO cross-tenant S3.
     this.role.addToPolicy(
       new iam.PolicyStatement({

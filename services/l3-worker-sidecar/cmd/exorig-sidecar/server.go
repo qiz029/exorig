@@ -176,6 +176,7 @@ func (s *sidecarServer) registerRoutes() {
 	s.mux.Handle("/credentials", s.requireBearer(http.HandlerFunc(s.handleCredentials), false))
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
 	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
+	s.mux.Handle("/workspace/sync", s.requireBearer(http.HandlerFunc(s.handleWorkspaceSync), false))
 	s.mux.Handle("/artifacts/upload", s.requireBearer(http.HandlerFunc(s.handleArtifactsUpload), false))
 	s.mux.Handle("/artifacts/list-dir", s.requireBearer(http.HandlerFunc(s.handleArtifactsListDir), false))
 	s.mux.Handle("/snapshot/upload", s.requireBearer(http.HandlerFunc(s.handleSnapshotUpload), false))
@@ -283,6 +284,29 @@ func (s *sidecarServer) handleWorkspacePush(w http.ResponseWriter, r *http.Reque
 	}
 
 	res, err := s.bootstrapper.Push(r.Context(), req)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, workspace.ErrInvalidMountPath) || errors.Is(err, workspace.ErrInvalidRepo) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, res)
+}
+
+func (s *sidecarServer) handleWorkspaceSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req workspace.SyncRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	res, err := s.bootstrapper.Sync(r.Context(), req)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, workspace.ErrInvalidMountPath) || errors.Is(err, workspace.ErrInvalidRepo) {

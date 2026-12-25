@@ -942,3 +942,109 @@ func TestMCPWave24PullArtifactsDirAndAutoCollectDir(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave26WorkerSyncAndAutoPushInterval(t *testing.T) {
+	var spawnBody map[string]any
+	var syncBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-mcp-w26",
+					"state":                   "running",
+					"autoPushIntervalMinutes": spawnBody["auto_push_interval_minutes"],
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w26/sync":
+			_ = json.NewDecoder(r.Body).Decode(&syncBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id": "wrk-mcp-w26",
+				"status":    "synced",
+				"repos": []map[string]any{
+					{"alias": "main-repo", "branch": "main", "head_sha": "def5678", "status": "fetched"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w26",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w26",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	if !strings.Contains(toolsResp, "exorig_worker_sync") {
+		t.Fatalf("expected exorig_worker_sync in tools/list, got: %s", toolsResp)
+	}
+
+	spawnResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"agent":                      "claude-code",
+				"preset":                     "code-cpu",
+				"auto_push_branch":           "exorig/w26",
+				"auto_push_interval_minutes": 15,
+				"wait":                       false,
+			},
+		},
+	})
+	if strings.Contains(spawnResp, `"isError":true`) || spawnBody["auto_push_interval_minutes"] != float64(15) {
+		t.Fatalf("unexpected exorig_spawn_worker auto_push_interval_minutes: resp=%s body=%+v", spawnResp, spawnBody)
+	}
+
+	syncResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_worker_sync",
+			"arguments": map[string]any{
+				"worker_id": "wrk-mcp-w26",
+				"repo":      "main-repo",
+			},
+		},
+	})
+	if strings.Contains(syncResp, `"isError":true`) || syncBody["alias"] != "main-repo" || !strings.Contains(syncResp, "def5678") {
+		t.Fatalf("unexpected exorig_worker_sync result: resp=%s body=%+v", syncResp, syncBody)
+	}
+
+	_ = inW.Close()
+}

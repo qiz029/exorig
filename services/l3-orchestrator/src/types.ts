@@ -19,6 +19,7 @@ export interface MachineSpec {
   rootDiskGb?: number;
   dataDiskGb?: number;
   dataDiskType?: DataDiskType;
+  estimatedDurationMinutes?: number;
   ttlIdleMinutes: number;
   ttlMaxMinutes: number;
   workerId?: string;
@@ -101,6 +102,7 @@ export type WorkerState =
   | 'running'
   | 'awaiting_approval'
   | 'snapshotting'
+  | 'unreachable'
   | 'stopped';
 
 export type WorkerBootPhase =
@@ -181,6 +183,8 @@ export interface WorkerRecord {
   auto_push_branch?: string;
   autoPushCommittedOnly?: boolean;
   auto_push_committed_only?: boolean;
+  autoPushIntervalMinutes?: number;
+  auto_push_interval_minutes?: number;
   autoCollectArtifactsDir?: string;
   auto_collect_artifacts_dir?: string;
   promptQueue?: QueuedPromptItem[];
@@ -227,6 +231,7 @@ export interface WorkerLogEntry {
   source: 'hub' | 'agent' | 'system';
   level: 'info' | 'warn' | 'error';
   message: string;
+  replayed?: boolean;
 }
 
 export interface WorkerLogsResponse {

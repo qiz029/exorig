@@ -34,26 +34,65 @@ export interface ModalComputeProfile {
   hourlyUsd: number;
 }
 
-export const MODAL_COMPUTE_PROFILES: Readonly<
-  Record<ComputeClass, ModalComputeProfile>
-> = {
-  'cpu-small': { cpu: 2, memoryMiB: 4096, hourlyUsd: 0.14 },
-  'cpu-large': { cpu: 4, memoryMiB: 16384, hourlyUsd: 0.36 },
-  'gpu-l4': { cpu: 4, memoryMiB: 32768, gpu: 'L4', hourlyUsd: 1.05 },
-  'gpu-a10g': { cpu: 4, memoryMiB: 32768, gpu: 'A10G', hourlyUsd: 1.35 },
-};
-
-export function estimateModalHourlyUsd(compute: ComputeClass): number {
-  return MODAL_COMPUTE_PROFILES[compute]?.hourlyUsd ?? 0.14;
-}
-
-const MODAL_CPU_HOURLY_USD_PER_VCPU = 0.047;
-const MODAL_MEM_HOURLY_USD_PER_GIB = 0.008;
+// Real Modal Sandbox 3x billing rates:
+// $0.1419 / physical-core-hr (1 Modal physical core = 2 vCPUs) + $0.0240 / GiB-hr + GPU rate
+const MODAL_CPU_HOURLY_USD_PER_PHYSICAL_CORE = 0.1419;
+const MODAL_MEM_HOURLY_USD_PER_GIB = 0.024;
 const MODAL_GPU_HOURLY_USD: Readonly<Record<string, number>> = {
   L4: 0.8,
   A10G: 1.1,
   T4: 0.59,
 };
+
+export const MODAL_COMPUTE_PROFILES: Readonly<
+  Record<ComputeClass, ModalComputeProfile>
+> = {
+  'cpu-small': {
+    cpu: 1, // 1 physical core = 2 vCPUs
+    memoryMiB: 4096,
+    hourlyUsd: Number(
+      (1 * MODAL_CPU_HOURLY_USD_PER_PHYSICAL_CORE + 4 * MODAL_MEM_HOURLY_USD_PER_GIB).toFixed(4),
+    ),
+  },
+  'cpu-large': {
+    cpu: 4, // 4 physical cores = 8 vCPUs
+    memoryMiB: 16384,
+    hourlyUsd: Number(
+      (4 * MODAL_CPU_HOURLY_USD_PER_PHYSICAL_CORE + 16 * MODAL_MEM_HOURLY_USD_PER_GIB).toFixed(4),
+    ),
+  },
+  'gpu-l4': {
+    cpu: 4, // 4 physical cores = 8 vCPUs
+    memoryMiB: 32768,
+    gpu: 'L4',
+    hourlyUsd: Number(
+      (
+        4 * MODAL_CPU_HOURLY_USD_PER_PHYSICAL_CORE +
+        32 * MODAL_MEM_HOURLY_USD_PER_GIB +
+        MODAL_GPU_HOURLY_USD.L4
+      ).toFixed(4),
+    ),
+  },
+  'gpu-a10g': {
+    cpu: 4, // 4 physical cores = 8 vCPUs
+    memoryMiB: 32768,
+    gpu: 'A10G',
+    hourlyUsd: Number(
+      (
+        4 * MODAL_CPU_HOURLY_USD_PER_PHYSICAL_CORE +
+        32 * MODAL_MEM_HOURLY_USD_PER_GIB +
+        MODAL_GPU_HOURLY_USD.A10G
+      ).toFixed(4),
+    ),
+  },
+};
+
+export function estimateModalHourlyUsd(compute: ComputeClass): number {
+  return (
+    MODAL_COMPUTE_PROFILES[compute]?.hourlyUsd ??
+    MODAL_COMPUTE_PROFILES['cpu-small'].hourlyUsd
+  );
+}
 
 export function resolveModalResources(spec: MachineSpec): {
   cpu: number;
@@ -68,15 +107,20 @@ export function resolveModalResources(spec: MachineSpec): {
     Number.isFinite(spec.memoryGb) &&
     spec.memoryGb > 0;
 
+  // Modal `cpu` is physical cores (1 physical core = 2 vCPUs).
+  // Convert requested vCPUs via Math.max(0.5, vcpu / 2) rounded to nearest 0.5, capped at 16 physical cores.
   const cpu = hasExplicitVcpu
-    ? Math.min(16, Math.max(1, Math.round(spec.vcpu!)))
+    ? Math.min(16, Math.max(0.5, Math.round((spec.vcpu! / 2) * 2) / 2))
     : profile.cpu;
 
   let memoryMiB: number;
   if (hasExplicitMem) {
     memoryMiB = Math.min(64, Math.max(1, Math.round(spec.memoryGb!))) * 1024;
   } else if (hasExplicitVcpu) {
-    const defaultGb = Math.max(Math.round(profile.memoryMiB / 1024), cpu * 2);
+    const defaultGb = Math.max(
+      Math.round(profile.memoryMiB / 1024),
+      Math.round(cpu * 4),
+    );
     memoryMiB = Math.min(64, Math.max(1, defaultGb)) * 1024;
   } else {
     memoryMiB = profile.memoryMiB;
@@ -90,25 +134,16 @@ export function resolveModalResources(spec: MachineSpec): {
 }
 
 /**
- * Deterministic Modal hourly cost calculator matching CPU/RAM/GPU configuration.
- * Preserves canonical tier rates when no custom vcpu/memoryGb overrides are set,
- * and scales cleanly for custom multi-core CPU/RAM specs.
+ * Deterministic Modal Sandbox hourly cost calculator using real Modal 3x rates:
+ * $0.1419 / physical-core-hr + $0.0240 / GiB-hr + GPU rate.
  */
 export function modalHourlyRateUsd(spec: MachineSpec): number {
-  const hasOverride =
-    (typeof spec.vcpu === 'number' && Number.isFinite(spec.vcpu) && spec.vcpu > 0) ||
-    (typeof spec.memoryGb === 'number' &&
-      Number.isFinite(spec.memoryGb) &&
-      spec.memoryGb > 0);
-  if (!hasOverride) {
-    return estimateModalHourlyUsd(spec.compute);
-  }
   const res = resolveModalResources(spec);
   const memGiB = res.memoryMiB / 1024;
   const gpuRate = res.gpu ? (MODAL_GPU_HOURLY_USD[res.gpu] ?? 0.8) : 0;
   return Number(
     (
-      res.cpu * MODAL_CPU_HOURLY_USD_PER_VCPU +
+      res.cpu * MODAL_CPU_HOURLY_USD_PER_PHYSICAL_CORE +
       memGiB * MODAL_MEM_HOURLY_USD_PER_GIB +
       gpuRate
     ).toFixed(4),

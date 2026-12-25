@@ -351,6 +351,7 @@ func (s *Server) listTools() []toolDefinition {
 					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
 					"auto_push_branch":           map[string]any{"type": "string", "description": "Optional Git branch to auto-push after each completed turn"},
 					"auto_push_committed_only":   map[string]any{"type": "boolean", "description": "When auto-pushing, push only committed changes"},
+					"auto_push_interval_minutes": map[string]any{"type": "integer", "description": "Optional periodic auto-push interval in minutes (default 15, 0 to disable)"},
 					"auto_collect_artifacts_dir": map[string]any{"type": "string", "description": "Optional container directory to automatically collect artifacts from after each completed turn"},
 					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
@@ -408,6 +409,19 @@ func (s *Server) listTools() []toolDefinition {
 			},
 		},
 		{
+			Name:        "exorig_worker_sync",
+			Description: "Fetch latest origin refs inside a running worker's mounted Git repository without storing credentials on disk.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"repo":      map[string]any{"type": "string", "description": "Optional repository alias in a multi-repo workspace"},
+					"alias":     map[string]any{"type": "string", "description": "Alias for repo"},
+				},
+			},
+		},
+		{
 			Name:        "exorig_worker_logs",
 			Description: "Fetch live or recent worker logs (boot phases, agent output, snapshot & push events) with incremental since cursor.",
 			InputSchema: map[string]any{
@@ -444,6 +458,7 @@ func (s *Server) listTools() []toolDefinition {
 					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
 					"auto_push_branch":           map[string]any{"type": "string"},
 					"auto_push_committed_only":   map[string]any{"type": "boolean"},
+					"auto_push_interval_minutes": map[string]any{"type": "integer"},
 					"auto_collect_artifacts_dir": map[string]any{"type": "string"},
 					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
@@ -802,6 +817,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Effort:                strArg(args, "effort", ""),
 			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
 			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
+			AutoPushIntervalMinutes: optIntArg(args, "auto_push_interval_minutes"),
 			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 			Async:                 true,
 			OS:                    osName,
@@ -910,6 +926,20 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			BaseBranch:    strArg(args, "base_branch", ""),
 		})
 
+	case "exorig_worker_sync":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		repo := strings.TrimSpace(strArg(args, "repo", ""))
+		if repo == "" {
+			repo = strings.TrimSpace(strArg(args, "alias", ""))
+		}
+		return client.SyncWorker(ctx, workerID, api.SyncWorkerRequest{
+			Alias: repo,
+			Repo:  repo,
+		})
+
 	case "exorig_worker_logs":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
 		if workerID == "" {
@@ -937,6 +967,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Effort:                strArg(args, "effort", ""),
 			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
 			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
+			AutoPushIntervalMinutes: optIntArg(args, "auto_push_interval_minutes"),
 			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 		})
 		if err != nil {
@@ -1188,4 +1219,14 @@ func intArg(m map[string]any, key string, def int) int {
 		}
 	}
 	return def
+}
+
+func optIntArg(m map[string]any, key string) *int {
+	if v, ok := m[key]; ok && v != nil {
+		if f, ok := v.(float64); ok && int(f) >= 0 {
+			n := int(f)
+			return &n
+		}
+	}
+	return nil
 }

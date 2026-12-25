@@ -219,6 +219,8 @@ async function main(): Promise<void> {
         process.env.EXORIG_WORKER_INSTANCE_PROFILE_ARN,
       defaultWindowsAmiId: process.env.EXORIG_WINDOWS_AMI_ID,
       defaultLinuxAmiId: process.env.EXORIG_LINUX_AMI_ID,
+      defaultLinuxContainerImage:
+        process.env.EXORIG_MODAL_DEFAULT_IMAGE || 'debian:bookworm-slim',
       dcvGatewayBaseUrl: process.env.EXORIG_DCV_GATEWAY_URL,
       sidecarPort: resolvedSidecarPort,
       artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
@@ -330,12 +332,12 @@ async function main(): Promise<void> {
     : new InMemoryWorkerStore();
 
   const autoSnapshotMinutesRaw = Number(
-    process.env.EXORIG_AUTO_SNAPSHOT_MINUTES ?? '30',
+    process.env.EXORIG_AUTO_SNAPSHOT_MINUTES ?? '15',
   );
   const autoSnapshotIntervalMinutes =
     Number.isFinite(autoSnapshotMinutesRaw) && autoSnapshotMinutesRaw >= 0
       ? autoSnapshotMinutesRaw
-      : 30;
+      : 15;
 
   const coordinator: CoordinatorEngine = new CoordinatorEngine({
     machineProvider,

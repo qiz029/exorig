@@ -116,23 +116,25 @@ type Worker struct {
 	State           string      `json:"state"`
 	BootPhase       string      `json:"boot_phase,omitempty"`
 	ErrorMessage    string      `json:"error_message,omitempty"`
-	MachineID       string      `json:"machine_id,omitempty"`
-	InstanceType    string      `json:"instance_type,omitempty"`
-	Spec               MachineSpec `json:"spec"`
-	SnapshotSeq        int         `json:"snapshot_seq"`
-	LastSnapshotSaved  *bool       `json:"last_snapshot_saved,omitempty"`
-	LastSnapshotError  string      `json:"last_snapshot_error,omitempty"`
-	TotalBilledSeconds float64     `json:"total_billed_seconds,omitempty"`
-	EstimatedCostUSD   float64     `json:"estimated_cost_usd,omitempty"`
-	LastPushedBranch      string         `json:"last_pushed_branch,omitempty"`
-	LastPRURL             string         `json:"last_pr_url,omitempty"`
-	Model                 string         `json:"model,omitempty"`
-	Effort                string         `json:"effort,omitempty"`
+	MachineID               string         `json:"machine_id,omitempty"`
+	InstanceType            string         `json:"instance_type,omitempty"`
+	HourlyRateUSD           float64        `json:"hourly_rate_usd,omitempty"`
+	Spec                    MachineSpec    `json:"spec"`
+	SnapshotSeq             int            `json:"snapshot_seq"`
+	LastSnapshotSaved       *bool          `json:"last_snapshot_saved,omitempty"`
+	LastSnapshotError       string         `json:"last_snapshot_error,omitempty"`
+	TotalBilledSeconds      float64        `json:"total_billed_seconds,omitempty"`
+	EstimatedCostUSD        float64        `json:"estimated_cost_usd,omitempty"`
+	LastPushedBranch        string         `json:"last_pushed_branch,omitempty"`
+	LastPRURL               string         `json:"last_pr_url,omitempty"`
+	Model                   string         `json:"model,omitempty"`
+	Effort                  string         `json:"effort,omitempty"`
 	AutoPushBranch          string         `json:"auto_push_branch,omitempty"`
 	AutoPushCommittedOnly   bool           `json:"auto_push_committed_only,omitempty"`
+	AutoPushIntervalMinutes *int           `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string         `json:"auto_collect_artifacts_dir,omitempty"`
 	PromptQueue             []QueuedPrompt `json:"prompt_queue,omitempty"`
-	GPUPaused             bool           `json:"gpu_paused"`
+	GPUPaused               bool           `json:"gpu_paused"`
 }
 
 type QueuedPrompt struct {
@@ -276,6 +278,7 @@ type SpawnWorkerRequest struct {
 	Effort                string `json:"effort,omitempty"`
 	AutoPushBranch          string `json:"auto_push_branch,omitempty"`
 	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
+	AutoPushIntervalMinutes *int   `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
 	Async                   bool   `json:"async,omitempty"`
 	OS             string `json:"os"`
@@ -336,7 +339,32 @@ type ResumeWorkerRequest struct {
 	Effort                  string `json:"effort,omitempty"`
 	AutoPushBranch          string `json:"auto_push_branch,omitempty"`
 	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
+	AutoPushIntervalMinutes *int   `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
+}
+
+type SyncWorkerRequest struct {
+	Alias string `json:"alias,omitempty"`
+	Repo  string `json:"repo,omitempty"`
+}
+
+type SyncWorkerRepoResult struct {
+	Alias     string `json:"alias,omitempty"`
+	MountPath string `json:"mount_path,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	HeadSHA   string `json:"head_sha,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+type SyncWorkerResult struct {
+	WorkerID string                 `json:"worker_id,omitempty"`
+	Status   string                 `json:"status,omitempty"`
+	Alias    string                 `json:"alias,omitempty"`
+	Branch   string                 `json:"branch,omitempty"`
+	HeadSHA  string                 `json:"head_sha,omitempty"`
+	Message  string                 `json:"message,omitempty"`
+	Repos    []SyncWorkerRepoResult `json:"repos,omitempty"`
 }
 
 type DCVStreamTicket struct {
@@ -656,34 +684,135 @@ func (c *Client) GetStatus(ctx context.Context) (*StatusResponse, error) {
 	}
 
 	var envelope struct {
-		TenantID     string            `json:"tenant_id"`
-		TenantIDCam  string            `json:"tenantId"`
-		Budget       BudgetSummary     `json:"budget"`
-		RawWorkers   []json.RawMessage `json:"workers"`
+		TenantID               string            `json:"tenant_id"`
+		TenantIDCam            string            `json:"tenantId"`
+		BillingPeriod          string            `json:"billing_period"`
+		BillingPeriodCam       string            `json:"billingPeriod"`
+		BudgetUSDMonthly       float64           `json:"budget_usd_monthly"`
+		BudgetUSDMonthlyCam    float64           `json:"budgetUsdMonthly"`
+		SpentUSD               float64           `json:"spent_usd"`
+		SpentUSDCam            float64           `json:"spentUsd"`
+		SpentUSDCurrentMonth   float64           `json:"spent_usd_current_month"`
+		RunningMachines        int               `json:"running_machines"`
+		RunningMachinesCam     int               `json:"runningMachines"`
+		ActiveWorkers          int               `json:"active_workers"`
+		MaxConcurrent          int               `json:"max_concurrent_machines"`
+		MaxConcurrentCam       int               `json:"maxConcurrentMachines"`
+		HardStopTriggered      bool              `json:"hard_stop_triggered"`
+		HardStopTriggeredCam   bool              `json:"hardStopTriggered"`
+		Budget                 *BudgetSummary    `json:"budget"`
+		Tenant                 *TenantProfile    `json:"tenant"`
+		RawWorkers             []json.RawMessage `json:"workers"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("decode status response: %w", err)
 	}
+
+	var budget BudgetSummary
+	if envelope.Budget != nil {
+		budget = *envelope.Budget
+	}
+	if budget.TenantID == "" {
+		budget.TenantID = envelope.TenantID
+	}
+	if budget.TenantID == "" {
+		budget.TenantID = envelope.TenantIDCam
+	}
+	if budget.BillingPeriod == "" {
+		if envelope.BillingPeriod != "" {
+			budget.BillingPeriod = envelope.BillingPeriod
+		} else {
+			budget.BillingPeriod = envelope.BillingPeriodCam
+		}
+	}
+	if budget.BudgetUSDMonthly == 0 {
+		switch {
+		case envelope.BudgetUSDMonthly > 0:
+			budget.BudgetUSDMonthly = envelope.BudgetUSDMonthly
+		case envelope.BudgetUSDMonthlyCam > 0:
+			budget.BudgetUSDMonthly = envelope.BudgetUSDMonthlyCam
+		}
+	}
+	if budget.SpentUSD == 0 {
+		switch {
+		case envelope.SpentUSD > 0:
+			budget.SpentUSD = envelope.SpentUSD
+		case envelope.SpentUSDCam > 0:
+			budget.SpentUSD = envelope.SpentUSDCam
+		case envelope.SpentUSDCurrentMonth > 0:
+			budget.SpentUSD = envelope.SpentUSDCurrentMonth
+		}
+	}
+	if budget.RunningMachines == 0 {
+		switch {
+		case envelope.RunningMachines > 0:
+			budget.RunningMachines = envelope.RunningMachines
+		case envelope.RunningMachinesCam > 0:
+			budget.RunningMachines = envelope.RunningMachinesCam
+		case envelope.ActiveWorkers > 0:
+			budget.RunningMachines = envelope.ActiveWorkers
+		}
+	}
+	if budget.MaxConcurrentMachines == 0 {
+		switch {
+		case envelope.MaxConcurrent > 0:
+			budget.MaxConcurrentMachines = envelope.MaxConcurrent
+		case envelope.MaxConcurrentCam > 0:
+			budget.MaxConcurrentMachines = envelope.MaxConcurrentCam
+		}
+	}
+	if !budget.HardStopTriggered {
+		budget.HardStopTriggered = envelope.HardStopTriggered || envelope.HardStopTriggeredCam
+	}
+
+	// Fallback to embedded `tenant` object returned by GET /api/v1/status if any field is still zero.
+	if envelope.Tenant != nil {
+		envelope.Tenant.normalize()
+		if budget.TenantID == "" {
+			budget.TenantID = envelope.Tenant.TenantID
+		}
+		if budget.BudgetUSDMonthly == 0 && envelope.Tenant.BudgetUSDMonthly > 0 {
+			budget.BudgetUSDMonthly = envelope.Tenant.BudgetUSDMonthly
+		}
+		if budget.SpentUSD == 0 && envelope.Tenant.SpentUSD > 0 {
+			budget.SpentUSD = envelope.Tenant.SpentUSD
+		}
+		if budget.RunningMachines == 0 && envelope.Tenant.RunningMachines > 0 {
+			budget.RunningMachines = envelope.Tenant.RunningMachines
+		}
+		if budget.MaxConcurrentMachines == 0 && envelope.Tenant.MaxConcurrentMachines > 0 {
+			budget.MaxConcurrentMachines = envelope.Tenant.MaxConcurrentMachines
+		}
+		if !budget.HardStopTriggered && envelope.Tenant.HardStopTriggered {
+			budget.HardStopTriggered = true
+		}
+	}
+
 	tenantID := envelope.TenantID
 	if tenantID == "" {
 		tenantID = envelope.TenantIDCam
 	}
 	if tenantID == "" {
-		tenantID = envelope.Budget.TenantID
+		tenantID = budget.TenantID
 	}
 
-	workers := make([]Worker, 0, len(envelope.RawWorkers))
-	for _, rw := range envelope.RawWorkers {
-		w, err := decodeWorkerObject(rw)
-		if err != nil {
-			return nil, err
+	var workers []Worker
+	if envelope.RawWorkers != nil {
+		workers = make([]Worker, 0, len(envelope.RawWorkers))
+		for _, rw := range envelope.RawWorkers {
+			w, err := decodeWorkerObject(rw)
+			if err != nil {
+				return nil, err
+			}
+			workers = append(workers, *w)
 		}
-		workers = append(workers, *w)
+	} else if listed, lerr := c.ListWorkers(ctx); lerr == nil {
+		workers = listed
 	}
 
 	return &StatusResponse{
 		TenantID: tenantID,
-		Budget:   envelope.Budget,
+		Budget:   budget,
 		Workers:  workers,
 	}, nil
 }
@@ -713,19 +842,21 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		RoutingReason   string `json:"routingReason"`
 		BootPhase       string `json:"bootPhase"`
 		ErrorMessage    string `json:"errorMessage"`
-		MachineID         string `json:"machineId"`
-		InstanceType      string `json:"instanceType"`
-		SnapshotSeq       int    `json:"snapshotSeq"`
-		LatestSnapshotSeq int    `json:"latestSnapshotSeq"`
-		LatestSnapSnake   int    `json:"latest_snapshot_seq"`
-		LastSnapshotSaved  *bool   `json:"lastSnapshotSaved"`
-		LastSnapshotError  string  `json:"lastSnapshotError"`
-		TotalBilledSeconds    float64 `json:"totalBilledSeconds"`
-		EstimatedCostUSD      float64 `json:"estimatedCostUsd"`
-		LastPushedBranch      string  `json:"lastPushedBranch"`
-		LastPRURL             string  `json:"lastPrUrl"`
+		MachineID               string  `json:"machineId"`
+		InstanceType            string  `json:"instanceType"`
+		HourlyRateUSD           float64 `json:"hourlyRateUsd"`
+		SnapshotSeq             int     `json:"snapshotSeq"`
+		LatestSnapshotSeq       int     `json:"latestSnapshotSeq"`
+		LatestSnapSnake         int     `json:"latest_snapshot_seq"`
+		LastSnapshotSaved       *bool   `json:"lastSnapshotSaved"`
+		LastSnapshotError       string  `json:"lastSnapshotError"`
+		TotalBilledSeconds      float64 `json:"totalBilledSeconds"`
+		EstimatedCostUSD        float64 `json:"estimatedCostUsd"`
+		LastPushedBranch        string  `json:"lastPushedBranch"`
+		LastPRURL               string  `json:"lastPrUrl"`
 		AutoPushBranch          string  `json:"autoPushBranch"`
 		AutoPushCommittedOnly   bool    `json:"autoPushCommittedOnly"`
+		AutoPushIntervalMinutes *int    `json:"autoPushIntervalMinutes"`
 		AutoCollectArtifactsDir string  `json:"autoCollectArtifactsDir"`
 		PromptQueue           []struct {
 			ID            string `json:"id"`
@@ -795,6 +926,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		if w.InstanceType == "" && camel.InstanceType != "" {
 			w.InstanceType = camel.InstanceType
 		}
+		if w.HourlyRateUSD == 0 && camel.HourlyRateUSD > 0 {
+			w.HourlyRateUSD = camel.HourlyRateUSD
+		}
 		if w.SnapshotSeq == 0 {
 			switch {
 			case camel.LatestSnapshotSeq > 0:
@@ -828,6 +962,10 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if !w.AutoPushCommittedOnly && camel.AutoPushCommittedOnly {
 			w.AutoPushCommittedOnly = true
+		}
+		if w.AutoPushIntervalMinutes == nil && camel.AutoPushIntervalMinutes != nil {
+			v := *camel.AutoPushIntervalMinutes
+			w.AutoPushIntervalMinutes = &v
 		}
 		if w.AutoCollectArtifactsDir == "" && camel.AutoCollectArtifactsDir != "" {
 			w.AutoCollectArtifactsDir = camel.AutoCollectArtifactsDir
@@ -1031,6 +1169,10 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 		payload["auto_push_committed_only"] = true
 		payload["autoPushCommittedOnly"] = true
 	}
+	if req.AutoPushIntervalMinutes != nil {
+		payload["auto_push_interval_minutes"] = *req.AutoPushIntervalMinutes
+		payload["autoPushIntervalMinutes"] = *req.AutoPushIntervalMinutes
+	}
 	if dir := strings.TrimSpace(req.AutoCollectArtifactsDir); dir != "" {
 		payload["auto_collect_artifacts_dir"] = dir
 		payload["autoCollectArtifactsDir"] = dir
@@ -1141,6 +1283,39 @@ func (c *Client) PushWorker(ctx context.Context, workerID string, req PushWorker
 	var res PushWorkerResult
 	if err := json.Unmarshal(payload, &res); err != nil {
 		return nil, fmt.Errorf("decode worker push result: %w", err)
+	}
+	return &res, nil
+}
+
+func (c *Client) SyncWorker(ctx context.Context, workerID string, req SyncWorkerRequest) (*SyncWorkerResult, error) {
+	body := map[string]any{}
+	repo := strings.TrimSpace(req.Alias)
+	if repo == "" {
+		repo = strings.TrimSpace(req.Repo)
+	}
+	if repo != "" {
+		body["alias"] = repo
+		body["repo"] = repo
+	}
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/sync", url.PathEscape(workerID))
+	longClient := c.httpClientWithMinTimeout(3 * time.Minute)
+	if err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, body, &raw); err != nil {
+		return nil, err
+	}
+	var wrapper struct {
+		Result json.RawMessage `json:"result"`
+	}
+	payload := raw
+	if uerr := json.Unmarshal(raw, &wrapper); uerr == nil && len(wrapper.Result) > 0 && string(wrapper.Result) != "null" {
+		payload = wrapper.Result
+	}
+	var res SyncWorkerResult
+	if err := json.Unmarshal(payload, &res); err != nil {
+		return nil, fmt.Errorf("decode worker sync result: %w", err)
+	}
+	if res.WorkerID == "" {
+		res.WorkerID = workerID
 	}
 	return &res, nil
 }
@@ -1270,6 +1445,10 @@ func (c *Client) ResumeWorkerWithOptions(ctx context.Context, workerID string, r
 	if req.AutoPushCommittedOnly {
 		body["auto_push_committed_only"] = true
 		body["autoPushCommittedOnly"] = true
+	}
+	if req.AutoPushIntervalMinutes != nil {
+		body["auto_push_interval_minutes"] = *req.AutoPushIntervalMinutes
+		body["autoPushIntervalMinutes"] = *req.AutoPushIntervalMinutes
 	}
 	if dir := strings.TrimSpace(req.AutoCollectArtifactsDir); dir != "" {
 		body["auto_collect_artifacts_dir"] = dir

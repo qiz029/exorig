@@ -104,11 +104,11 @@ claude mcp add exorig -- exorig mcp
 - \`exorig credentials list --json\`
 - \`exorig git status --json\` / \`exorig git connect\` / \`exorig git repos --json\` / \`exorig git sync --from-gh\`
 - \`exorig project list --json\` / \`exorig project create "<name>" --default-image <tag>\` / \`exorig project update <id> --default-image <tag>\`
-- \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work\`
+- \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-interval 15\`
 - \`exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1\` — Persistent Windows GPU with expandable C: SSD and large D: HDD/SSD data disk
 - \`exorig worker spawn --preset gpu-render --auto-artifacts-dir /workspace/output\` — Automatically collect images, videos, 3D models, and reports after every completed turn
 - \`exorig worker prompt <worker-id> --prompt "<instruction>" [--model <id>] [--effort <level>]\` / \`exorig worker queue add|list|clear <worker-id>\`
-- \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\`
+- \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\` / \`exorig worker sync <worker-id> [--repo <alias>]\`
 - \`exorig worker logs <worker-id> --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
 - \`exorig worker list --json\` / \`exorig worker stop <worker-id>\` / \`exorig worker resume <worker-id>\` / \`exorig worker delete <worker-id>\`
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
@@ -139,6 +139,7 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_prompt_worker', purpose: 'Send a follow-up prompt instruction to a running cloud agent (supports model/effort overrides)' },
   { name: 'exorig_queue_prompts', purpose: 'Enqueue multiple prompts into a worker server-side queue for autonomous sequential execution' },
   { name: 'exorig_push_worker', purpose: 'Commit and push a worker branch (or --committed-only) to GitHub and open a Pull Request' },
+  { name: 'exorig_worker_sync', purpose: 'Fetch latest origin refs inside a running worker repository without storing Git credentials on disk' },
   { name: 'exorig_worker_logs', purpose: 'Stream or inspect live worker boot, agent output, and snapshot logs with incremental cursor' },
   { name: 'exorig_stop_worker', purpose: 'Snapshot workspace state and stop the underlying cloud machine' },
   { name: 'exorig_resume_worker', purpose: 'Resume a stopped worker asynchronously from its latest snapshot' },
@@ -164,7 +165,7 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig worker spawn --vcpu 8 --model <id> --effort <lvl>', description: 'Launch cloud agents with 4/8/16 vCPU, GPU presets, model/effort, --disk-gb / --data-disk-gb / --data-disk-type, or --auto-push-branch' },
   { cmd: 'exorig worker prompt <id> --prompt "..." [--model]', description: 'Send a follow-up task prompt (exits non-zero on error stop_reason)' },
   { cmd: 'exorig worker queue add|list|clear <id>', description: 'Enqueue, inspect, or clear autonomous server-side prompt queues' },
-  { cmd: 'exorig worker push <id> [--committed-only] [--no-pr]', description: 'Commit & push (or push committed-only) worker changes to GitHub and open a Pull Request' },
+  { cmd: 'exorig worker push / sync <id> [--repo <alias>]', description: 'Push worker commits to GitHub PR or fetch latest origin refs inside a running machine' },
   { cmd: 'exorig worker logs <id> --follow', description: 'Stream live boot, agent, and snapshot logs with automatic token refresh' },
   { cmd: 'exorig worker artifacts / pull-artifacts <id> --dir <dir>', description: 'List preview artifacts or pull single files / entire folders directly from a running worker' },
   { cmd: 'exorig artifact upload-dir <dir> --worker <id> [--ext ...]', description: 'Batch-upload matching local files (PNG, MP4, GLB, JSON reports) via presigned URLs' },

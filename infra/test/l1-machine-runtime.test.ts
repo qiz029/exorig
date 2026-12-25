@@ -195,6 +195,13 @@ describe('ExorigL1MachineRuntimeStack', () => {
     }
     expect(hasExplicitDenyOnRunInstances).toBe(true);
 
+    // Worker role can pull ExoRig container images from ECR read-only (no push/delete)
+    const workerPoliciesJson = JSON.stringify(workerPolicies);
+    expect(workerPoliciesJson).toContain('ecr:GetAuthorizationToken');
+    expect(workerPoliciesJson).toContain('ecr:BatchGetImage');
+    expect(workerPoliciesJson).toContain('repository/exorig/*');
+    expect(workerPoliciesJson).not.toContain('ecr:PutImage');
+
     template.hasResourceProperties('AWS::IAM::InstanceProfile', {
       InstanceProfileName: 'exorig-l1-worker-profile-us-east-2',
     });

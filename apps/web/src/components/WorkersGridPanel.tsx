@@ -52,6 +52,7 @@ import type {
   PullWorkerArtifactResponse,
   PullWorkerArtifactsDirResponse,
   PushWorkerResult,
+  SyncWorkerResult,
   SpawnWorkerInput,
   WorkerArtifact,
   WorkerLogEntry,
@@ -88,6 +89,7 @@ interface WorkersGridPanelProps {
   onQueuePrompt?: (workerId: string, prompt: string) => Promise<void>;
   onClearQueue?: (workerId: string) => Promise<void>;
   onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
+  onSyncWorker?: (workerId: string) => Promise<SyncWorkerResult>;
   onFetchWorkerLogs?: (workerId: string, since: number, tail?: number) => Promise<WorkerLogsResponse>;
   onListArtifacts?: (workerId: string) => Promise<ListWorkerArtifactsResponse>;
   onPullArtifact?: (workerId: string, path: string, filename?: string) => Promise<PullWorkerArtifactResponse>;
@@ -214,7 +216,8 @@ const PRESET_CARDS: Array<{
   {
     id: 'code-cpu',
     title: 'Code CPU',
-    specs: 'Linux · 4 vCPU · Headless',
+    specs: 'Linux · 4–16 vCPU · AWS EC2 / Modal burst',
+    hint: 'AWS c7i.2xlarge $0.36/h OD ($0.14/h Spot) · Modal burst for short runs',
     price: '~$0.18/h',
     os: 'linux',
     compute: 'cpu-small',
@@ -244,6 +247,27 @@ const PRESET_CARDS: Array<{
   },
 ];
 
+function estimateCodeCpuRateLabel(
+  vcpu: number,
+  provider: MachineProviderKind,
+  pricing: PricingMode,
+): string {
+  const cores = Math.max(2, vcpu || 4);
+  if (provider === 'modal') {
+    const physicalCores = Math.max(0.5, Math.round((cores / 2) * 2) / 2);
+    const memGb = cores * 2;
+    const rate = physicalCores * 0.1419 + memGb * 0.024;
+    return `Modal burst (${physicalCores} phys cores / ${cores} vCPU · ~$${rate.toFixed(2)}/h)`;
+  }
+  const od = cores >= 16 ? 0.714 : cores >= 8 ? 0.357 : cores >= 4 ? 0.1785 : 0.0893;
+  const spot = od * 0.4;
+  const instance = cores >= 16 ? 'c7i.4xlarge' : cores >= 8 ? 'c7i.2xlarge' : cores >= 4 ? 'c7i.xlarge' : 'c7i.large';
+  if (pricing === 'spot') {
+    return `AWS ${instance} ~$${spot.toFixed(2)}/h Spot ($${od.toFixed(2)}/h OD)`;
+  }
+  return `AWS ${instance} ~$${od.toFixed(2)}/h OD ($${spot.toFixed(2)}/h Spot)`;
+}
+
 const STATE_STYLES: Record<WorkerState, { label: string; badge: string; dot: string }> = {
   idle: { label: 'Idle', badge: 'bg-slate-800 text-slate-300 border-slate-700', dot: 'bg-slate-400' },
   booting: { label: 'Booting', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
@@ -252,6 +276,7 @@ const STATE_STYLES: Record<WorkerState, { label: string; badge: string; dot: str
   running: { label: 'Running', badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400 animate-pulse' },
   awaiting_approval: { label: 'Awaiting Approval', badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40', dot: 'bg-amber-400' },
   snapshotting: { label: 'Saving State', badge: 'bg-violet-500/15 text-violet-300 border-violet-500/35', dot: 'bg-violet-400 animate-pulse' },
+  unreachable: { label: 'Unreachable', badge: 'bg-rose-500/15 text-rose-300 border-rose-500/40', dot: 'bg-rose-400' },
   stopped: { label: 'Stopped', badge: 'bg-slate-900 text-slate-400 border-slate-700', dot: 'bg-slate-500' },
 };
 
@@ -310,6 +335,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onQueuePrompt,
   onClearQueue,
   onPushWorker,
+  onSyncWorker,
   onFetchWorkerLogs,
   onListArtifacts,
   onPullArtifact,
@@ -331,6 +357,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [pushingWorkerId, setPushingWorkerId] = useState<string | null>(null);
   const [pushResults, setPushResults] = useState<Record<string, PushWorkerResult>>({});
   const [pushErrors, setPushErrors] = useState<Record<string, string>>({});
+  const [syncingWorkerId, setSyncingWorkerId] = useState<string | null>(null);
+  const [syncResults, setSyncResults] = useState<Record<string, SyncWorkerResult>>({});
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
   const [sendingPromptWorkerId, setSendingPromptWorkerId] = useState<string | null>(null);
   const [openQueueWorkerId, setOpenQueueWorkerId] = useState<string | null>(null);
@@ -392,6 +421,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     ttl_max_minutes: 240,
   });
   const [ttlIdleDraft, setTtlIdleDraft] = useState<string>('20');
+  const [autoPushIntervalDraft, setAutoPushIntervalDraft] = useState<string>('15');
 
   useEffect(() => {
     if (externalOpenSpawn) {
@@ -584,6 +614,27 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     }
   };
 
+  const handleSyncMain = async (workerId: string) => {
+    if (!onSyncWorker) return;
+    setSyncingWorkerId(workerId);
+    setSyncErrors((prev) => {
+      const next = { ...prev };
+      delete next[workerId];
+      return next;
+    });
+    try {
+      const res = await onSyncWorker(workerId);
+      setSyncResults((prev) => ({ ...prev, [workerId]: res }));
+    } catch (err: unknown) {
+      setSyncErrors((prev) => ({
+        ...prev,
+        [workerId]: err instanceof Error ? err.message : 'Failed to sync origin refs',
+      }));
+    } finally {
+      setSyncingWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
   const handleQuickPromptSubmit = async (e: React.FormEvent, workerId: string) => {
     e.preventDefault();
     const text = (promptDrafts[workerId] ?? '').trim();
@@ -717,6 +768,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         : spawnModelChoice.trim() || spawnForm.model?.trim() || undefined;
     const resolvedEffort = spawnForm.effort?.trim() || undefined;
     const resolvedAutoPushBranch = spawnForm.auto_push_branch?.trim() || undefined;
+    const parsedAutoPushInterval = Number.parseInt(autoPushIntervalDraft, 10);
+    const resolvedAutoPushInterval =
+      resolvedAutoPushBranch && Number.isFinite(parsedAutoPushInterval)
+        ? Math.min(240, Math.max(0, parsedAutoPushInterval))
+        : undefined;
     const resolvedAutoArtifactsDir = spawnForm.auto_collect_artifacts_dir?.trim() || undefined;
     const isDesktop = spawnForm.preset === 'desktop-gpu';
     const resolvedRootDiskGb = isDesktop ? Math.min(2000, Math.max(150, spawnForm.root_disk_gb ?? 150)) : undefined;
@@ -728,6 +784,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       effort: resolvedEffort,
       auto_push_branch: resolvedAutoPushBranch,
       auto_push_committed_only: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_committed_only) : false,
+      auto_push_interval_minutes: resolvedAutoPushInterval,
       auto_collect_artifacts_dir: resolvedAutoArtifactsDir,
       root_disk_gb: resolvedRootDiskGb,
       data_disk_gb: resolvedDataDiskGb,
@@ -900,8 +957,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {worker.spec.compute}
                       </span>
                       <span className="text-slate-600">·</span>
-                      <span className={worker.gpu_paused ? 'text-emerald-400' : 'text-slate-300'}>
-                        {worker.gpu_paused ? '$0.00/h (paused)' : `$${worker.hourly_rate_usd.toFixed(2)}/h`}
+                      <span
+                        className={
+                          worker.state === 'unreachable'
+                            ? 'text-rose-300'
+                            : worker.gpu_paused
+                              ? 'text-emerald-400'
+                              : 'text-slate-300'
+                        }
+                      >
+                        {worker.state === 'unreachable'
+                          ? '$0.00/h (billing stopped)'
+                          : worker.gpu_paused
+                            ? '$0.00/h (paused)'
+                            : `$${worker.hourly_rate_usd.toFixed(2)}/h`}
                       </span>
                     </div>
                   </div>
@@ -977,7 +1046,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </div>
                 )}
 
-                {worker.error_message && (
+                {worker.state === 'unreachable' && (
+                  <div
+                    data-testid={`worker-unreachable-banner-${worker.worker_id}`}
+                    className="rounded-md border border-rose-500/35 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold text-rose-100">Machine unreachable · Billing stopped: </span>
+                      <span>
+                        {worker.error_message ||
+                          'Health checks failed 3 consecutive times. Resume from latest snapshot or stop cleanly.'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {worker.error_message && worker.state !== 'unreachable' && (
                   <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
                     {worker.error_message}
                   </div>
@@ -1043,7 +1128,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
 
-                  {worker.state !== 'stopped' && onPushWorker && (
+                  {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
                     <button
                       type="button"
                       disabled={pushingWorkerId === worker.worker_id}
@@ -1059,7 +1144,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
 
-                  {worker.state === 'stopped' && (
+                  {worker.state === 'running' && onSyncWorker && (
+                    <button
+                      type="button"
+                      disabled={syncingWorkerId === worker.worker_id}
+                      onClick={() => void handleSyncMain(worker.worker_id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-200 hover:text-white text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                    >
+                      {syncingWorkerId === worker.worker_id ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3 text-cyan-400" />
+                      )}
+                      {syncingWorkerId === worker.worker_id ? 'Syncing...' : 'Sync Main'}
+                    </button>
+                  )}
+
+                  {(worker.state === 'stopped' || worker.state === 'unreachable') && (
                     <button
                       type="button"
                       disabled={hardStopActive}
@@ -1175,6 +1276,25 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
                 </div>
+
+                {syncErrors[worker.worker_id] && (
+                  <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
+                    {syncErrors[worker.worker_id]}
+                  </div>
+                )}
+
+                {syncResults[worker.worker_id] && (
+                  <div
+                    data-testid={`worker-sync-result-${worker.worker_id}`}
+                    className="rounded-md border border-cyan-500/30 bg-cyan-500/[0.06] px-3 py-2 text-[11px] font-mono text-cyan-200"
+                  >
+                    {syncResults[worker.worker_id].repos && syncResults[worker.worker_id].repos!.length > 0
+                      ? `Synced ${syncResults[worker.worker_id].repos!.length} repo(s): ${syncResults[worker.worker_id]
+                          .repos!.map((r) => `${r.alias || r.mount_path || 'repo'} (${r.head_sha?.slice(0, 7) || r.status || 'ok'})`)
+                          .join(', ')}`
+                      : syncResults[worker.worker_id].message || 'Synced origin refs cleanly.'}
+                  </div>
+                )}
 
                 {pushErrors[worker.worker_id] && (
                   <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
@@ -2124,6 +2244,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             );
                           })}
                         </div>
+                        <div
+                          data-testid="code-cpu-rate-estimate"
+                          className="text-[11px] font-mono tabular-nums text-slate-400"
+                        >
+                          {estimateCodeCpuRateLabel(
+                            spawnForm.vcpu ?? 4,
+                            spawnForm.provider,
+                            spawnForm.pricing,
+                          )}
+                        </div>
                       </div>
                     )}
 
@@ -2150,7 +2280,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       />
                     </label>
 
-                    <label className="space-y-1 col-span-2 sm:col-span-3">
+                    <label className="space-y-1 col-span-2 sm:col-span-2">
                       <span className="text-slate-400">Auto-Push Branch (optional)</span>
                       <input
                         type="text"
@@ -2163,7 +2293,24 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       />
                     </label>
 
-                    <label className="flex items-center gap-2 pt-5 col-span-2 text-slate-300 cursor-pointer">
+                    <label className="space-y-1 col-span-1 sm:col-span-1">
+                      <span className="text-slate-400">Auto-push interval (min)</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        aria-label="Auto-push interval (min)"
+                        value={autoPushIntervalDraft}
+                        onChange={(e) => setAutoPushIntervalDraft(sanitizeIntegerDraft(e.target.value))}
+                        onBlur={() =>
+                          setAutoPushIntervalDraft((prev) => normalizeIntegerDraftOnBlur(prev, 0, 240))
+                        }
+                        placeholder="15"
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono tabular-nums text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                      />
+                    </label>
+
+                    <label className="flex items-center gap-2 pt-5 col-span-1 sm:col-span-2 text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={Boolean(spawnForm.auto_push_committed_only)}

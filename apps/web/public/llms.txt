@@ -65,6 +65,7 @@ claude mcp add exorig -- exorig mcp
 - `exorig_prompt_worker` — Send a follow-up prompt instruction to a running cloud agent (supports `model` and `effort`)
 - `exorig_queue_prompts` — Enqueue ordered prompts into a worker's server-side prompt queue for autonomous multi-turn execution
 - `exorig_push_worker` — Commit & push (or `committed_only`) a worker's branch to GitHub and open a Pull Request
+- `exorig_worker_sync` — Fetch latest origin refs inside a running worker's mounted Git repository
 - `exorig_worker_logs` — Inspect or stream live worker boot, agent, and snapshot logs
 - `exorig_stop_worker` — Snapshot state and stop a cloud machine
 - `exorig_resume_worker` — Asynchronously resume a stopped worker from its latest snapshot
@@ -108,7 +109,7 @@ exorig project update <project-id> --default-image <registry-tag>
 exorig project repo add <project-id> --alias app --url https://github.com/org/app.git --mount app
 
 # Cloud agents, multi-core CPU, live logs, artifacts, branch push/PR & checkpoints
-exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-committed-only
+exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-interval 15 --auto-push-committed-only
 exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1 --auto-artifacts-dir /workspace/output
 exorig worker prompt <worker-id> --prompt "Run test suite and fix failures" --model claude-opus-4-7 --effort high
 exorig worker queue add <worker-id> --prompt "Step 1: implement" --prompt "Step 2: test & commit"
@@ -121,6 +122,8 @@ exorig worker pull-artifacts <worker-id> --dir /workspace/output --ext ".png,.mp
 exorig artifact upload ./preview.png --worker <worker-id>
 exorig artifact upload-dir ./out --worker <worker-id> --ext ".png,.mp4,.glb,.json"
 exorig worker push <worker-id> --branch exorig/feature-work --committed-only --message "Implement changes"
+exorig worker sync <worker-id> [--repo <alias>]
+exorig worker inspect <worker-id> --json
 exorig worker list --json
 exorig worker stop <worker-id>
 exorig worker resume <worker-id>

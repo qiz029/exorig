@@ -49,6 +49,7 @@ export function boundPersistedLogs(
         String(raw.message ?? ''),
         MAX_PERSISTED_LOG_MESSAGE_BYTES,
       ),
+      ...(raw.replayed ? { replayed: true } : {}),
     };
     const entryBytes = Buffer.byteLength(JSON.stringify(bounded), 'utf8') + 1;
     if (totalBytes + entryBytes > MAX_PERSISTED_LOGS_TOTAL_BYTES) {
@@ -145,6 +146,8 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
   const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
   const autoPushCommittedOnly =
     record.autoPushCommittedOnly ?? record.auto_push_committed_only;
+  const autoPushIntervalMinutes =
+    record.autoPushIntervalMinutes ?? record.auto_push_interval_minutes;
   const autoCollectArtifactsDir =
     record.autoCollectArtifactsDir ?? record.auto_collect_artifacts_dir;
   const rawQueue = record.promptQueue ?? record.prompt_queue;
@@ -182,6 +185,13 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           autoPushCommittedOnly,
           auto_push_committed_only: autoPushCommittedOnly,
+        }
+      : {}),
+    ...(typeof autoPushIntervalMinutes === 'number' &&
+    Number.isFinite(autoPushIntervalMinutes)
+      ? {
+          autoPushIntervalMinutes,
+          auto_push_interval_minutes: autoPushIntervalMinutes,
         }
       : {}),
     ...(autoCollectArtifactsDir

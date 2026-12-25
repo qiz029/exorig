@@ -113,6 +113,7 @@ type RawMachineSpecInput = Partial<MachineSpec> & {
   image_id?: string;
   ttl_idle_minutes?: number;
   ttl_max_minutes?: number;
+  estimated_duration_minutes?: number;
   memory_gb?: number;
   root_disk_gb?: number;
   data_disk_gb?: number;
@@ -176,6 +177,14 @@ function normalizeMachineSpec(
         ? rawDataDiskType
         : 'st1'
       : undefined;
+  const rawEstDuration =
+    input.estimatedDurationMinutes ?? input.estimated_duration_minutes;
+  const estimatedDurationMinutes =
+    typeof rawEstDuration === 'number' &&
+    Number.isFinite(rawEstDuration) &&
+    rawEstDuration > 0
+      ? Math.round(rawEstDuration)
+      : undefined;
   const rawImageId = (
     overrides?.imageId ??
     input.imageId ??
@@ -198,6 +207,9 @@ function normalizeMachineSpec(
     ...(rootDiskGb !== undefined ? { rootDiskGb } : {}),
     ...(dataDiskGb !== undefined ? { dataDiskGb } : {}),
     ...(dataDiskType !== undefined ? { dataDiskType } : {}),
+    ...(estimatedDurationMinutes !== undefined
+      ? { estimatedDurationMinutes }
+      : {}),
     ...(workerId ? { workerId } : {}),
     ttlIdleMinutes,
     ttlMaxMinutes,
@@ -910,6 +922,8 @@ export class ControlPlaneServer {
           auto_push_branch?: string;
           autoPushCommittedOnly?: boolean;
           auto_push_committed_only?: boolean;
+          autoPushIntervalMinutes?: number;
+          auto_push_interval_minutes?: number;
           autoCollectArtifactsDir?: string;
           auto_collect_artifacts_dir?: string;
           async?: boolean;
@@ -1005,6 +1019,8 @@ export class ControlPlaneServer {
           autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
           autoPushCommittedOnly:
             body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+          autoPushIntervalMinutes:
+            body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
           autoCollectArtifactsDir:
             body.auto_collect_artifacts_dir ?? body.autoCollectArtifactsDir,
           machineSpec: mergedSpec,
@@ -1107,6 +1123,22 @@ export class ControlPlaneServer {
           }
         }
 
+        if (method === 'POST' && subPath === '/sync') {
+          const body = await readJsonBody<{
+            alias?: string;
+            mount_path?: string;
+            mountPath?: string;
+            remote?: string;
+          }>(req);
+          const result = await this.coordinator.syncWorker(tenantId, workerId, {
+            alias: body.alias,
+            mount_path: body.mount_path ?? body.mountPath,
+            remote: body.remote,
+          });
+          sendJson(res, 200, result, cors);
+          return;
+        }
+
         if (method === 'POST' && subPath === '/push') {
           const body = await readJsonBody<{
             alias?: string;
@@ -1153,6 +1185,8 @@ export class ControlPlaneServer {
             auto_push_branch?: string;
             autoPushCommittedOnly?: boolean;
             auto_push_committed_only?: boolean;
+            autoPushIntervalMinutes?: number;
+            auto_push_interval_minutes?: number;
             autoCollectArtifactsDir?: string;
             auto_collect_artifacts_dir?: string;
             machineSpec?: RawMachineSpecInput;
@@ -1208,6 +1242,8 @@ export class ControlPlaneServer {
             autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
             autoPushCommittedOnly:
               body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+            autoPushIntervalMinutes:
+              body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
             autoCollectArtifactsDir:
               body.auto_collect_artifacts_dir ?? body.autoCollectArtifactsDir,
             machineSpec: body.machineSpec

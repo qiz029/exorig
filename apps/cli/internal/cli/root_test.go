@@ -2019,3 +2019,172 @@ func TestCLIWave24ArtifactUploadDirPullArtifactsAndAutoDir(t *testing.T) {
 		t.Fatalf("unexpected resume auto_collect_artifacts_dir: body=%+v", resumeBody)
 	}
 }
+
+func TestCLIWave26StatusFlatPayloadSyncAutoPushIntervalAndUnreachable(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	var spawnBody map[string]any
+	var resumeBody map[string]any
+	var syncBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/status":
+			// Exact flat payload shape returned by live Hub GET /api/v1/status (Bug B regression)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id":               "tenant-live",
+				"billing_period":          "2026-12",
+				"budget_usd_monthly":      500.0,
+				"spent_usd":               18.42,
+				"running_machines":        3,
+				"max_concurrent_machines": 100,
+				"hard_stop_triggered":     false,
+				"tenant": map[string]any{
+					"tenant_id":               "tenant-live",
+					"budget_usd_monthly":      500.0,
+					"spent_usd_current_month": 18.42,
+					"max_concurrent_machines": 100,
+					"active_workers":          3,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"workers": []map[string]any{
+					{
+						"workerId":       "wrk-aws-1",
+						"name":           "aws-linux-01",
+						"agentProfile":   "claude-code",
+						"actualProvider": "aws-ec2",
+						"instanceType":   "c7i.2xlarge",
+						"hourlyRateUsd":  0.357,
+						"state":          "running",
+						"machineSpec":    map[string]any{"os": "linux", "compute": "cpu-large", "display": "headless", "pricing": "on-demand"},
+					},
+					{
+						"workerId":       "wrk-dead-1",
+						"name":           "modal-lost-01",
+						"agentProfile":   "codex",
+						"actualProvider": "modal",
+						"hourlyRateUsd":  0.85,
+						"state":          "unreachable",
+						"errorMessage":   "healthz failed 3 consecutive probes",
+						"machineSpec":    map[string]any{"os": "linux", "compute": "cpu-small", "display": "headless", "pricing": "spot"},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-dead-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-dead-1",
+					"name":                    "modal-lost-01",
+					"agentProfile":            "codex",
+					"actualProvider":          "modal",
+					"hourlyRateUsd":           0.85,
+					"state":                   "unreachable",
+					"autoPushBranch":          "exorig/work",
+					"autoPushIntervalMinutes": 15,
+					"errorMessage":            "healthz failed 3 consecutive probes",
+					"machineSpec":             map[string]any{"os": "linux", "compute": "cpu-small", "display": "headless", "pricing": "spot"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-aws-1/sync":
+			_ = json.NewDecoder(r.Body).Decode(&syncBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id": "wrk-aws-1",
+				"status":    "synced",
+				"repos": []map[string]any{
+					{"alias": "core", "branch": "main", "head_sha": "abc1234", "status": "fetched"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-w26",
+					"agentProfile":            "claude-code",
+					"state":                   "running",
+					"autoPushBranch":          spawnBody["auto_push_branch"],
+					"autoPushIntervalMinutes": spawnBody["auto_push_interval_minutes"],
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w26/resume":
+			_ = json.NewDecoder(r.Body).Decode(&resumeBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-w26",
+					"agentProfile":            "claude-code",
+					"state":                   "running",
+					"autoPushIntervalMinutes": resumeBody["auto_push_interval_minutes"],
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w26",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-live",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessionPath,
+			HTTPClient:  srv.Client(),
+			Getenv:      func(string) string { return "" },
+		})
+		return out.String(), err
+	}
+
+	// 1. Bug B regression: exorig status decodes flat /api/v1/status budget + fetches workers cleanly
+	statusOut, err := run("status")
+	if err != nil {
+		t.Fatalf("exorig status failed: %v", err)
+	}
+	for _, want := range []string{"$18.42 / $500.00", "3 / 100 running", "aws-ec2", "$0.36/h", "unreachable (billing stopped)", "$0.00/h"} {
+		if !strings.Contains(statusOut, want) {
+			t.Fatalf("expected %q in status output, got:\n%s", want, statusOut)
+		}
+	}
+
+	// 2. exorig worker inspect renders unreachable state, provider, and auto-push interval
+	inspectOut, err := run("worker", "inspect", "wrk-dead-1")
+	if err != nil {
+		t.Fatalf("exorig worker inspect failed: %v", err)
+	}
+	if !strings.Contains(inspectOut, "unreachable (billing stopped)") || !strings.Contains(inspectOut, "interval=15m") || !strings.Contains(inspectOut, "$0.00/h") {
+		t.Fatalf("unexpected worker inspect output:\n%s", inspectOut)
+	}
+
+	// 3. exorig worker sync
+	syncOut, err := run("worker", "sync", "wrk-aws-1", "--repo", "core")
+	if err != nil {
+		t.Fatalf("exorig worker sync failed: %v", err)
+	}
+	if syncBody["alias"] != "core" || syncBody["repo"] != "core" || !strings.Contains(syncOut, "core (main): fetched abc1234") {
+		t.Fatalf("unexpected worker sync result: body=%+v out=%s", syncBody, syncOut)
+	}
+
+	// 4. --auto-push-interval on spawn (15) and resume (0 = explicit disable)
+	if _, err := run("worker", "spawn", "--preset", "code-cpu", "--auto-push-branch", "exorig/work", "--auto-push-interval", "15", "--no-wait", "--json"); err != nil {
+		t.Fatalf("worker spawn --auto-push-interval failed: %v", err)
+	}
+	if spawnBody["auto_push_interval_minutes"] != float64(15) || spawnBody["autoPushIntervalMinutes"] != float64(15) {
+		t.Fatalf("unexpected spawn auto_push_interval_minutes: %+v", spawnBody)
+	}
+
+	if _, err := run("worker", "resume", "wrk-w26", "--auto-push-interval", "0", "--no-wait", "--json"); err != nil {
+		t.Fatalf("worker resume --auto-push-interval 0 failed: %v", err)
+	}
+	if resumeBody["auto_push_interval_minutes"] != float64(0) || resumeBody["autoPushIntervalMinutes"] != float64(0) {
+		t.Fatalf("expected explicit 0 auto_push_interval_minutes on resume, got: %+v", resumeBody)
+	}
+}

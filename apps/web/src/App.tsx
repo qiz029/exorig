@@ -58,6 +58,7 @@ import type {
   PullWorkerArtifactResponse,
   PullWorkerArtifactsDirResponse,
   PushWorkerResult,
+  SyncWorkerResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
   TenantInvite,
@@ -1030,6 +1031,22 @@ export const ConsoleShell: React.FC = () => {
     return pulled;
   };
 
+  const handleSyncWorker = async (workerId: string): Promise<SyncWorkerResult> => {
+    if (apiClient) {
+      const synced = await apiClient.syncWorker(workerId);
+      notify(`Synced origin refs on ${workerId}.`);
+      return synced;
+    }
+    const simulated: SyncWorkerResult = {
+      worker_id: workerId,
+      status: 'synced',
+      branch: 'main',
+      message: 'Fetched latest origin/main',
+    };
+    notify(`Synced origin refs on ${workerId}.`);
+    return simulated;
+  };
+
   const handleEmergencyStopAll = () => {
     setWorkers((prev) =>
       prev.map((w) => ({
@@ -1597,6 +1614,7 @@ export const ConsoleShell: React.FC = () => {
                     onOpenDesktop={(w) => void handleOpenDesktop(w)}
                     onSnapshotAndSwitch={handleSnapshotAndSwitch}
                     onPushWorker={handlePushWorker}
+                    onSyncWorker={handleSyncWorker}
                     onFetchWorkerLogs={handleFetchWorkerLogs}
                     onSendPrompt={handleQuickWorkerPrompt}
                     onQueuePrompt={handleQueueWorkerPrompt}

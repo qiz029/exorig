@@ -43,6 +43,10 @@ export interface AwsEc2MachineProviderConfig {
   defaultWindowsAmiId?: string;
   /** Default Linux Worker AMI ID (env EXORIG_LINUX_AMI_ID). */
   defaultLinuxAmiId?: string;
+  /** Alias for defaultLinuxAmiId. */
+  linuxAmiId?: string;
+  /** Default Linux worker container image pulled by EC2 cloud-init when spec.imageId is empty or ami-*. */
+  defaultLinuxContainerImage?: string;
   /** Root EBS volume size in GiB for stateful Windows / virtual-gui machines (default 150). */
   windowsRootVolumeGb?: number;
   dcvGatewayBaseUrl?: string;
@@ -71,9 +75,34 @@ const COMPUTE_TO_INSTANCE_TYPE: Record<ComputeClass, _InstanceType> = {
   'gpu-a10g': 'g5.xlarge',
 };
 
+const SPOT_FALLBACK_ERROR_PATTERNS = [
+  'InsufficientInstanceCapacity',
+  'MaxSpotInstanceCountExceeded',
+  'SpotMaxPriceTooLow',
+];
+
+function isSpotCapacityError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; message?: string };
+  const text = `${e.name ?? ''} ${e.Code ?? ''} ${e.message ?? ''}`;
+  return SPOT_FALLBACK_ERROR_PATTERNS.some((p) => text.includes(p));
+}
+
 export function selectAwsInstanceType(spec: MachineSpec): _InstanceType {
-  if (spec.compute === 'gpu-l4' && (spec.vcpu ?? 0) >= 8) {
-    return 'g6.2xlarge';
+  if (spec.compute === 'gpu-l4') {
+    return (spec.vcpu ?? 0) >= 8 ? 'g6.2xlarge' : 'g6.xlarge';
+  }
+  if (spec.compute === 'gpu-a10g') {
+    return 'g5.xlarge';
+  }
+  if ((spec.vcpu ?? 0) >= 16) {
+    return 'c7i.4xlarge';
+  }
+  if (spec.compute === 'cpu-large' || (spec.vcpu ?? 0) >= 8) {
+    return 'c7i.2xlarge';
+  }
+  if ((spec.vcpu ?? 0) >= 4) {
+    return 'c7i.xlarge';
   }
   return COMPUTE_TO_INSTANCE_TYPE[spec.compute] ?? 'c7i.large';
 }
@@ -86,12 +115,6 @@ export function awsEc2HourlyRateUsd(spec: MachineSpec): number {
   const isWindows = spec.os === 'windows';
   let onDemandRate: number;
   switch (spec.compute) {
-    case 'cpu-small':
-      onDemandRate = isWindows ? 0.18 : 0.09;
-      break;
-    case 'cpu-large':
-      onDemandRate = isWindows ? 0.54 : 0.36;
-      break;
     case 'gpu-l4':
       if ((spec.vcpu ?? 0) >= 8) {
         onDemandRate = isWindows ? 1.35 : 1.0;
@@ -102,9 +125,31 @@ export function awsEc2HourlyRateUsd(spec: MachineSpec): number {
     case 'gpu-a10g':
       onDemandRate = isWindows ? 1.35 : 1.01;
       break;
-    default:
-      onDemandRate = isWindows ? 0.36 : 0.18;
+    default: {
+      if (isWindows) {
+        if ((spec.vcpu ?? 0) >= 16) {
+          onDemandRate = 1.08;
+        } else if (spec.compute === 'cpu-large' || (spec.vcpu ?? 0) >= 8) {
+          onDemandRate = 0.54;
+        } else if ((spec.vcpu ?? 0) >= 4) {
+          onDemandRate = 0.36;
+        } else {
+          onDemandRate = 0.18;
+        }
+      } else {
+        // Real AWS us-east-2 c7i Linux On-Demand rates
+        if ((spec.vcpu ?? 0) >= 16) {
+          onDemandRate = 0.714; // c7i.4xlarge
+        } else if (spec.compute === 'cpu-large' || (spec.vcpu ?? 0) >= 8) {
+          onDemandRate = 0.357; // c7i.2xlarge
+        } else if ((spec.vcpu ?? 0) >= 4) {
+          onDemandRate = 0.1785; // c7i.xlarge
+        } else {
+          onDemandRate = 0.0893; // c7i.large
+        }
+      }
       break;
+    }
   }
   const effective =
     spec.pricing === 'spot' ? onDemandRate * 0.4 : onDemandRate;
@@ -280,6 +325,43 @@ export function buildWindowsUserDataBase64(params: {
   return Buffer.from(lines.join('\r\n'), 'utf8').toString('base64');
 }
 
+/**
+ * Builds EC2 Linux cloud-init bash UserData writing `/etc/exorig/worker.env`
+ * and launching `exorig-worker.service` (or `/usr/local/bin/exorig-linux-worker-boot.sh`).
+ */
+export function buildLinuxUserDataBase64(params: {
+  imageId: string;
+  sidecarAuthToken: string;
+  sidecarPort: number;
+  region: string;
+  tenantId: string;
+  workerId?: string;
+}): string {
+  const envLines = [
+    `EXORIG_IMAGE_ID=${params.imageId}`,
+    `EXORIG_SIDECAR_TOKEN=${params.sidecarAuthToken}`,
+    `EXORIG_SIDECAR_PORT=${params.sidecarPort}`,
+    `EXORIG_ECR_REGION=${params.region}`,
+    `EXORIG_TENANT_ID=${params.tenantId}`,
+    ...(params.workerId ? [`EXORIG_WORKER_ID=${params.workerId}`] : []),
+  ];
+  const script = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'mkdir -p /etc/exorig',
+    "cat <<'EXORIG_ENV_EOF' > /etc/exorig/worker.env",
+    ...envLines,
+    'EXORIG_ENV_EOF',
+    'chmod 600 /etc/exorig/worker.env',
+    'if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q exorig-worker.service; then',
+    '  systemctl enable --now exorig-worker.service',
+    'elif [ -x /usr/local/bin/exorig-linux-worker-boot.sh ]; then',
+    '  /usr/local/bin/exorig-linux-worker-boot.sh',
+    'fi',
+  ].join('\n');
+  return Buffer.from(script, 'utf8').toString('base64');
+}
+
 export class AwsEc2MachineProvider implements MachineProvider {
   readonly driverName = 'aws-ec2';
   private readonly ec2: Pick<EC2Client, 'send'>;
@@ -319,7 +401,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const fallback =
       spec.os === 'windows'
         ? this.config.defaultWindowsAmiId?.trim()
-        : this.config.defaultLinuxAmiId?.trim();
+        : (this.config.defaultLinuxAmiId ?? this.config.linuxAmiId)?.trim();
     if (fallback && fallback.length > 0) {
       return fallback;
     }
@@ -328,6 +410,17 @@ export class AwsEc2MachineProvider implements MachineProvider {
     }
     throw new Error(
       `No AWS EC2 AMI configured for os="${spec.os}" (set ${spec.os === 'windows' ? 'EXORIG_WINDOWS_AMI_ID' : 'EXORIG_LINUX_AMI_ID'})`,
+    );
+  }
+
+  private resolveLinuxContainerImage(spec: MachineSpec): string {
+    const explicit = (spec.imageId ?? '').trim();
+    if (explicit && !explicit.startsWith('ami-')) {
+      return explicit;
+    }
+    return (
+      this.config.defaultLinuxContainerImage?.trim() ||
+      'debian:bookworm-slim'
     );
   }
 
@@ -355,16 +448,14 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const effectivePricing = spec.pricing ?? 'on-demand';
     const sidecarPort = this.config.sidecarPort ?? 9443;
 
-    const sidecarAuthToken = isWindowsStateful
-      ? crypto.randomBytes(32).toString('hex')
-      : undefined;
+    const sidecarAuthToken = crypto.randomBytes(32).toString('hex');
     const desktopUser = spec.os === 'windows' ? 'Administrator' : undefined;
     const desktopPassword =
       spec.os === 'windows' ? generateWindowsDesktopPassword() : undefined;
 
     const userDataBase64 =
       spec.userDataBase64 ??
-      (spec.os === 'windows' && sidecarAuthToken && desktopPassword
+      (spec.os === 'windows' && desktopPassword
         ? buildWindowsUserDataBase64({
             sidecarAuthToken,
             desktopPassword,
@@ -374,7 +465,16 @@ export class AwsEc2MachineProvider implements MachineProvider {
             rootDiskGb: resolvedRootDiskGb,
             dataDiskGb: resolvedDataDisk?.sizeGb,
           })
-        : undefined);
+        : spec.os === 'linux'
+          ? buildLinuxUserDataBase64({
+              imageId: this.resolveLinuxContainerImage(spec),
+              sidecarAuthToken,
+              sidecarPort,
+              region: this.config.region,
+              tenantId,
+              workerId: spec.workerId,
+            })
+          : undefined);
 
     const tags = [
       { Key: 'Project', Value: 'exorig' },
@@ -451,7 +551,23 @@ export class AwsEc2MachineProvider implements MachineProvider {
       ],
     };
 
-    const output = await this.ec2.send(new RunInstancesCommand(input));
+    let actualPricing = effectivePricing;
+    let output;
+    try {
+      output = await this.ec2.send(new RunInstancesCommand(input));
+    } catch (err) {
+      if (effectivePricing === 'spot' && isSpotCapacityError(err)) {
+        // Automatic Spot -> On-Demand fallback when Spot capacity is unavailable
+        actualPricing = 'on-demand';
+        const onDemandInput: RunInstancesCommandInput = {
+          ...input,
+          InstanceMarketOptions: undefined,
+        };
+        output = await this.ec2.send(new RunInstancesCommand(onDemandInput));
+      } else {
+        throw err;
+      }
+    }
     const instance = output.Instances?.[0];
     if (!instance?.InstanceId) {
       throw new Error('EC2 RunInstances did not return an InstanceId');
@@ -515,6 +631,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
       tenantId,
       spec: {
         ...spec,
+        pricing: actualPricing,
         imageId: amiId,
         ...(isWindowsStateful ? { rootDiskGb: resolvedRootDiskGb } : {}),
         ...(resolvedDataDisk
@@ -779,6 +896,32 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const handle = this.handles.get(machineId);
     if (handle) {
       handle.status = 'terminated';
+    }
+  }
+
+  async status(machineId: string): Promise<MachineHandle['status']> {
+    try {
+      const desc = await this.ec2.send(
+        new DescribeInstancesCommand({ InstanceIds: [machineId] }),
+      );
+      const stateName =
+        desc.Reservations?.[0]?.Instances?.[0]?.State?.Name ?? '';
+      if (stateName === 'running' || stateName === 'pending') {
+        return 'running';
+      }
+      if (stateName === 'stopped' || stateName === 'stopping') {
+        return 'stopped';
+      }
+      if (stateName === 'terminated' || stateName === 'shutting-down') {
+        return 'terminated';
+      }
+      return this.handles.get(machineId)?.status ?? 'running';
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('InvalidInstanceID.NotFound')) {
+        return 'terminated';
+      }
+      return this.handles.get(machineId)?.status ?? 'running';
     }
   }
 

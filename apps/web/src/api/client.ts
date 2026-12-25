@@ -27,6 +27,7 @@ import type {
   PullWorkerArtifactsDirResponse,
   PushWorkerInput,
   PushWorkerResult,
+  SyncWorkerResult,
   RedeemInviteResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
@@ -443,10 +444,12 @@ export class ExoRigApiClient {
           ? String(raw.errorMessage)
           : undefined,
       machine_id: raw.machineId ? String(raw.machineId) : raw.machine_id ? String(raw.machine_id) : undefined,
-      instance_type: String(raw.instance_type ?? (compute.startsWith('gpu') ? 'g6.2xlarge' : 'c7i.xlarge')),
+      instance_type: String(
+        raw.instance_type ?? raw.instanceType ?? (compute.startsWith('gpu') ? 'g6.2xlarge' : 'c7i.xlarge'),
+      ),
       hourly_rate_usd:
         state === 'running' || state === 'snapshotting' || state === 'booting'
-          ? Number(raw.hourly_rate_usd ?? rateMap[compute] ?? 0.18)
+          ? Number(raw.hourly_rate_usd ?? raw.hourlyRateUsd ?? rateMap[compute] ?? 0.18)
           : 0,
       spec: {
         os: String(specRaw.os ?? 'linux') as WorkerRecord['spec']['os'],
@@ -519,6 +522,10 @@ export class ExoRigApiClient {
       auto_push_committed_only: Boolean(
         raw.auto_push_committed_only ?? raw.autoPushCommittedOnly ?? false,
       ),
+      auto_push_interval_minutes:
+        raw.auto_push_interval_minutes !== undefined || raw.autoPushIntervalMinutes !== undefined
+          ? Number(raw.auto_push_interval_minutes ?? raw.autoPushIntervalMinutes)
+          : undefined,
       auto_collect_artifacts_dir: raw.auto_collect_artifacts_dir
         ? String(raw.auto_collect_artifacts_dir)
         : raw.autoCollectArtifactsDir
@@ -538,7 +545,7 @@ export class ExoRigApiClient {
           ? `Booting (${String(raw.boot_phase ?? raw.bootPhase ?? 'provisioning_machine').replace(/_/g, ' ')})...`
           : String(raw.objective ?? raw.current_task ?? 'Ready for instructions'),
       uptime_minutes: Number(raw.uptime_minutes ?? 0),
-      gpu_paused: state === 'awaiting_approval' || state === 'stopped',
+      gpu_paused: state === 'awaiting_approval' || state === 'stopped' || state === 'unreachable',
       desktop_available: display === 'virtual-gui' && state === 'running',
       region: String(raw.region ?? 'us-east-2'),
     };
@@ -576,6 +583,12 @@ export class ExoRigApiClient {
           : {}),
         ...(input.auto_push_committed_only
           ? { auto_push_committed_only: true, autoPushCommittedOnly: true }
+          : {}),
+        ...(input.auto_push_interval_minutes !== undefined
+          ? {
+              auto_push_interval_minutes: input.auto_push_interval_minutes,
+              autoPushIntervalMinutes: input.auto_push_interval_minutes,
+            }
           : {}),
         ...(input.auto_collect_artifacts_dir?.trim()
           ? {
@@ -677,6 +690,37 @@ export class ExoRigApiClient {
       pr_url: payload.pr_url ? String(payload.pr_url) : undefined,
       pr_number: payload.pr_number !== undefined ? Number(payload.pr_number) : undefined,
       remote_url: payload.remote_url ? String(payload.remote_url) : undefined,
+    };
+  }
+
+  async syncWorker(workerId: string, alias?: string): Promise<SyncWorkerResult> {
+    const cleanAlias = alias?.trim();
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/sync`,
+      {
+        method: 'POST',
+        body: JSON.stringify(cleanAlias ? { alias: cleanAlias, repo: cleanAlias } : {}),
+      },
+    );
+    const payload = (raw.result as Record<string, unknown> | undefined) ?? raw;
+    const reposRaw = Array.isArray(payload.repos)
+      ? (payload.repos as Array<Record<string, unknown>>)
+      : undefined;
+    return {
+      worker_id: payload.worker_id ? String(payload.worker_id) : workerId,
+      status: payload.status ? String(payload.status) : 'synced',
+      alias: payload.alias ? String(payload.alias) : undefined,
+      branch: payload.branch ? String(payload.branch) : undefined,
+      head_sha: payload.head_sha ? String(payload.head_sha) : undefined,
+      message: payload.message ? String(payload.message) : undefined,
+      repos: reposRaw?.map((r) => ({
+        alias: r.alias ? String(r.alias) : undefined,
+        mount_path: r.mount_path ? String(r.mount_path) : undefined,
+        branch: r.branch ? String(r.branch) : undefined,
+        head_sha: r.head_sha ? String(r.head_sha) : undefined,
+        status: r.status ? String(r.status) : undefined,
+        message: r.message ? String(r.message) : undefined,
+      })),
     };
   }
 

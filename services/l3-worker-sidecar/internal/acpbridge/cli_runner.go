@@ -543,7 +543,7 @@ func (b *Bridge) serveNativeACP(_ context.Context, ws *websocket.Conn) error {
 
 		if replayExisting {
 			for _, ev := range replay {
-				if err := writeRaw(ev); err != nil {
+				if err := writeRaw(tagReplayedFrame(ev)); err != nil {
 					return sub
 				}
 			}
@@ -813,15 +813,19 @@ func (b *Bridge) handleNativePrompt(
 		var errBuf strings.Builder
 
 		emitUpdate := func(streamName, line string) {
+			ts := time.Now().UTC().Format(time.RFC3339Nano)
 			frame, _ := json.Marshal(map[string]any{
-				"jsonrpc": "2.0",
-				"method":  "session/update",
+				"jsonrpc":   "2.0",
+				"method":    "session/update",
+				"timestamp": ts,
 				"params": map[string]any{
 					"sessionId": sess.id,
 					"jobId":     jobID,
+					"timestamp": ts,
 					"update": map[string]any{
 						"sessionUpdate": "agent_message_chunk",
 						"stream":        streamName,
+						"timestamp":     ts,
 						"content": map[string]any{
 							"type": "text",
 							"text": line,
@@ -1151,6 +1155,25 @@ func newJobID() string {
 	var buf [6]byte
 	_, _ = rand.Read(buf[:])
 	return "job-" + hex.EncodeToString(buf[:])
+}
+
+func tagReplayedFrame(raw json.RawMessage) json.RawMessage {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw
+	}
+	obj["replayed"] = true
+	if params, ok := obj["params"].(map[string]any); ok {
+		params["replayed"] = true
+		if upd, ok := params["update"].(map[string]any); ok {
+			upd["replayed"] = true
+		}
+	}
+	tagged, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return tagged
 }
 
 func firstNonEmpty(vals ...string) string {

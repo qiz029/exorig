@@ -16,6 +16,7 @@ export type WorkerState =
   | 'running'
   | 'awaiting_approval'
   | 'snapshotting'
+  | 'unreachable'
   | 'stopped';
 
 export type LargeFilePolicy = 'inline' | 'git-lfs' | 'manifest-pointer';
@@ -121,6 +122,7 @@ export interface WorkerRecord {
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
   auto_push_committed_only?: boolean;
+  auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
   prompt_queue?: QueuedPromptItem[];
   credential_id?: string;
@@ -432,6 +434,7 @@ export interface SpawnWorkerInput {
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
   auto_push_committed_only?: boolean;
+  auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
   credential_id?: string;
   preset: MachinePreset;
@@ -471,6 +474,25 @@ export interface PushWorkerResult {
   pr_url?: string;
   pr_number?: number;
   remote_url?: string;
+}
+
+export interface SyncWorkerRepoResult {
+  alias?: string;
+  mount_path?: string;
+  branch?: string;
+  head_sha?: string;
+  status?: string;
+  message?: string;
+}
+
+export interface SyncWorkerResult {
+  worker_id?: string;
+  status?: string;
+  alias?: string;
+  branch?: string;
+  head_sha?: string;
+  message?: string;
+  repos?: SyncWorkerRepoResult[];
 }
 
 export interface WorkerLogEntry {
