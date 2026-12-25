@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1865,5 +1866,156 @@ func TestCLIWave22DesktopPersistentDiskFlags(t *testing.T) {
 	}
 	if decoded.Spec.RootDiskGB != 500 || decoded.Spec.DataDiskGB != 1000 || decoded.Spec.DataDiskType != "st1" {
 		t.Fatalf("expected worker spec disk fields preserved, got %+v", decoded.Spec)
+	}
+}
+
+func TestCLIWave24ArtifactUploadDirPullArtifactsAndAutoDir(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	localDir := t.TempDir()
+
+	// Create valid files + skipped files (.hidden, .git/, node_modules/, unmatched .tmp)
+	mustWrite := func(rel string, data []byte) {
+		t.Helper()
+		full := filepath.Join(localDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("preview.png", []byte("png-bytes"))
+	mustWrite("turntable.mp4", []byte("mp4-bytes"))
+	mustWrite("model.glb", []byte("glb-bytes"))
+	mustWrite("qa-report.json", []byte(`{"status":"pass"}`))
+	mustWrite("notes.tmp", []byte("skip-me"))
+	mustWrite(".hidden.png", []byte("skip-hidden"))
+	mustWrite(filepath.Join(".git", "HEAD"), []byte("skip-git"))
+	mustWrite(filepath.Join("node_modules", "pkg.json"), []byte("skip-nm"))
+
+	presignedTypes := map[string]string{}
+	uploadedFiles := map[string]int{}
+	var pullDirBody map[string]any
+	var spawnBody map[string]any
+	var resumeBody map[string]any
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w24/artifacts/presign":
+			var req api.PresignArtifactRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			presignedTypes[req.Filename] = req.ContentType
+			_ = json.NewEncoder(w).Encode(api.PresignArtifactResponse{
+				WorkerID:         "wrk-w24",
+				Key:              "tenants/t1/workers/wrk-w24/" + req.Filename,
+				Filename:         req.Filename,
+				ContentType:      req.ContentType,
+				UploadURL:        srv.URL + "/upload/" + req.Filename,
+				ExpiresInSeconds: 900,
+			})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload/"):
+			name := strings.TrimPrefix(r.URL.Path, "/upload/")
+			body, _ := io.ReadAll(r.Body)
+			uploadedFiles[name] = len(body)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w24/artifacts/pull-dir":
+			_ = json.NewDecoder(r.Body).Decode(&pullDirBody)
+			_ = json.NewEncoder(w).Encode(api.PullArtifactsDirResponse{
+				WorkerID: "wrk-w24",
+				Dir:      "/workspace/out",
+				Uploaded: []api.PullArtifactsDirItem{
+					{
+						Key:         "tenants/t1/workers/wrk-w24/mesh.glb",
+						Filename:    "mesh.glb",
+						SizeBytes:   2048,
+						ContentType: "model/gltf-binary",
+						PreviewURL:  "https://s3.example/mesh.glb",
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-w24",
+					"agentProfile":            "claude-code",
+					"state":                   "running",
+					"autoCollectArtifactsDir": spawnBody["auto_collect_artifacts_dir"],
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w24/resume":
+			_ = json.NewDecoder(r.Body).Decode(&resumeBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-w24",
+					"agentProfile":            "claude-code",
+					"state":                   "running",
+					"autoCollectArtifactsDir": resumeBody["auto_collect_artifacts_dir"],
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w24",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-w24",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessionPath,
+			HTTPClient:  srv.Client(),
+			Getenv:      func(string) string { return "" },
+		})
+		return out.String(), err
+	}
+
+	// 1. artifact upload-dir filters extensions, skips .git/node_modules/.hidden, and detects rich MIME types
+	uploadOut, err := run("artifact", "upload-dir", localDir, "--worker", "wrk-w24", "--ext", ".png,.mp4,.glb,.json", "--json")
+	if err != nil {
+		t.Fatalf("artifact upload-dir failed: %v", err)
+	}
+	if len(uploadedFiles) != 4 {
+		t.Fatalf("expected 4 uploaded files, got %v (out=%s)", uploadedFiles, uploadOut)
+	}
+	if presignedTypes["model.glb"] != "model/gltf-binary" || presignedTypes["turntable.mp4"] != "video/mp4" || presignedTypes["preview.png"] != "image/png" || presignedTypes["qa-report.json"] != "application/json" {
+		t.Fatalf("unexpected MIME types: %+v", presignedTypes)
+	}
+
+	// 2. worker pull-artifacts hits POST /api/v1/workers/{id}/artifacts/pull-dir
+	pullOut, err := run("worker", "pull-artifacts", "wrk-w24", "--dir", "/workspace/out", "--ext", ".glb,.png", "--max-files", "25", "--json")
+	if err != nil {
+		t.Fatalf("worker pull-artifacts failed: %v", err)
+	}
+	if pullDirBody["dir"] != "/workspace/out" || pullDirBody["max_files"] != float64(25) || !strings.Contains(pullOut, "mesh.glb") {
+		t.Fatalf("unexpected pull-artifacts result: body=%+v out=%s", pullDirBody, pullOut)
+	}
+
+	// 3. --auto-artifacts-dir on worker spawn & resume
+	spawnOut, err := run("worker", "spawn", "--preset", "gpu-render", "--auto-artifacts-dir", "/workspace/qa-out", "--no-wait", "--json")
+	if err != nil {
+		t.Fatalf("worker spawn --auto-artifacts-dir failed: %v", err)
+	}
+	if spawnBody["auto_collect_artifacts_dir"] != "/workspace/qa-out" || spawnBody["autoCollectArtifactsDir"] != "/workspace/qa-out" || !strings.Contains(spawnOut, "/workspace/qa-out") {
+		t.Fatalf("unexpected spawn auto_collect_artifacts_dir: body=%+v out=%s", spawnBody, spawnOut)
+	}
+
+	if _, err := run("worker", "resume", "wrk-w24", "--auto-artifacts-dir", "/workspace/qa-out-2", "--no-wait", "--json"); err != nil {
+		t.Fatalf("worker resume --auto-artifacts-dir failed: %v", err)
+	}
+	if resumeBody["auto_collect_artifacts_dir"] != "/workspace/qa-out-2" || resumeBody["autoCollectArtifactsDir"] != "/workspace/qa-out-2" {
+		t.Fatalf("unexpected resume auto_collect_artifacts_dir: body=%+v", resumeBody)
 	}
 }

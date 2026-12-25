@@ -106,9 +106,10 @@ claude mcp add exorig -- exorig mcp
 - \`exorig project list --json\` / \`exorig project create "<name>" --default-image <tag>\` / \`exorig project update <id> --default-image <tag>\`
 - \`exorig worker spawn --project <id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work\`
 - \`exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1\` — Persistent Windows GPU with expandable C: SSD and large D: HDD/SSD data disk
+- \`exorig worker spawn --preset gpu-render --auto-artifacts-dir /workspace/output\` — Automatically collect images, videos, 3D models, and reports after every completed turn
 - \`exorig worker prompt <worker-id> --prompt "<instruction>" [--model <id>] [--effort <level>]\` / \`exorig worker queue add|list|clear <worker-id>\`
 - \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\`
-- \`exorig worker logs <worker-id> --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig artifact upload <file> --worker <id>\`
+- \`exorig worker logs <worker-id> --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
 - \`exorig worker list --json\` / \`exorig worker stop <worker-id>\` / \`exorig worker resume <worker-id>\` / \`exorig worker delete <worker-id>\`
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
@@ -144,6 +145,7 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_delete_worker', purpose: 'Permanently remove a stopped worker record' },
   { name: 'exorig_list_artifacts', purpose: 'List S3 artifacts and presigned preview URLs for a worker' },
   { name: 'exorig_pull_artifact', purpose: 'Pull a file from worker /workspace or /scratch into S3 artifacts for instant preview' },
+  { name: 'exorig_pull_artifacts_dir', purpose: 'Pull all matching files (images, MP4/WebM videos, .glb/.gltf 3D models, JSON reports) from a worker directory into S3 artifacts' },
   { name: 'exorig_list_checkpoints', purpose: 'List verified semantic checkpoints for a project' },
   { name: 'exorig_export_checkpoint', purpose: 'Export a checkpoint to a dedicated exorig/cp-* GitHub Pull Request branch' },
 ];
@@ -164,8 +166,8 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig worker queue add|list|clear <id>', description: 'Enqueue, inspect, or clear autonomous server-side prompt queues' },
   { cmd: 'exorig worker push <id> [--committed-only] [--no-pr]', description: 'Commit & push (or push committed-only) worker changes to GitHub and open a Pull Request' },
   { cmd: 'exorig worker logs <id> --follow', description: 'Stream live boot, agent, and snapshot logs with automatic token refresh' },
-  { cmd: 'exorig worker artifacts / pull-artifact <id>', description: 'List S3 preview artifacts or pull files directly from a running worker' },
-  { cmd: 'exorig artifact upload <file> --worker <id>', description: 'Upload a local file via presigned URL into a worker artifact gallery' },
+  { cmd: 'exorig worker artifacts / pull-artifacts <id> --dir <dir>', description: 'List preview artifacts or pull single files / entire folders directly from a running worker' },
+  { cmd: 'exorig artifact upload-dir <dir> --worker <id> [--ext ...]', description: 'Batch-upload matching local files (PNG, MP4, GLB, JSON reports) via presigned URLs' },
   { cmd: 'exorig worker list / stop / resume / delete', description: 'Inspect, snapshot-stop, async-resume, and delete cloud agent machines' },
   { cmd: 'exorig desktop open <id> [--no-browser]', description: 'Open an interactive Windows GPU remote desktop session in your browser (alias: dcv open)' },
   { cmd: 'exorig checkpoint list / export', description: 'Inspect checkpoints and open GitHub Pull Requests on exorig/cp-* branches' },

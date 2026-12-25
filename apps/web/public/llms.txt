@@ -71,6 +71,7 @@ claude mcp add exorig -- exorig mcp
 - `exorig_delete_worker` — Permanently delete a stopped worker record
 - `exorig_list_artifacts` — List S3 artifacts with preview URLs for a worker
 - `exorig_pull_artifact` — Pull a file from a worker container into S3 artifacts
+- `exorig_pull_artifacts_dir` — Pull all matching files from a directory inside a worker container into S3 artifacts
 - `exorig_list_checkpoints` — List verified workspace checkpoints
 - `exorig_export_checkpoint` — Export a checkpoint to a dedicated `exorig/cp-*` GitHub Pull Request branch
 
@@ -108,7 +109,7 @@ exorig project repo add <project-id> --alias app --url https://github.com/org/ap
 
 # Cloud agents, multi-core CPU, live logs, artifacts, branch push/PR & checkpoints
 exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-committed-only
-exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1
+exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1 --auto-artifacts-dir /workspace/output
 exorig worker prompt <worker-id> --prompt "Run test suite and fix failures" --model claude-opus-4-7 --effort high
 exorig worker queue add <worker-id> --prompt "Step 1: implement" --prompt "Step 2: test & commit"
 exorig worker queue list <worker-id> --json
@@ -116,7 +117,9 @@ exorig worker queue clear <worker-id>
 exorig worker logs <worker-id> --follow
 exorig worker artifacts <worker-id> --json
 exorig worker pull-artifact <worker-id> --path /workspace/output/preview.png
+exorig worker pull-artifacts <worker-id> --dir /workspace/output --ext ".png,.mp4,.glb,.json"
 exorig artifact upload ./preview.png --worker <worker-id>
+exorig artifact upload-dir ./out --worker <worker-id> --ext ".png,.mp4,.glb,.json"
 exorig worker push <worker-id> --branch exorig/feature-work --committed-only --message "Implement changes"
 exorig worker list --json
 exorig worker stop <worker-id>

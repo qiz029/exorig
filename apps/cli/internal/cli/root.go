@@ -809,6 +809,8 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerArtifacts(ctx, args[1:], deps)
 	case "pull-artifact":
 		return runWorkerPullArtifact(ctx, args[1:], deps)
+	case "pull-artifacts":
+		return runWorkerPullArtifacts(ctx, args[1:], deps)
 	case "stop":
 		return runWorkerStop(ctx, args[1:], deps)
 	case "resume":
@@ -816,7 +818,7 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	case "delete":
 		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, queue, push, logs, artifacts, pull-artifact, stop, resume, or delete)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, prompt, queue, push, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
 	}
 }
 
@@ -834,6 +836,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	effort := fs.String("effort", "", "Optional reasoning effort: low|medium|high|max|xhigh")
 	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
 	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
+	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
@@ -984,8 +987,9 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Objective:             strings.TrimSpace(*objective),
 		Model:                 strings.TrimSpace(*model),
 		Effort:                strings.TrimSpace(*effort),
-		AutoPushBranch:        strings.TrimSpace(*autoPushBranch),
-		AutoPushCommittedOnly: *autoPushCommittedOnly,
+		AutoPushBranch:          strings.TrimSpace(*autoPushBranch),
+		AutoPushCommittedOnly:   *autoPushCommittedOnly,
+		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
 		Async:                 true,
 		OS:             resolvedOS,
 		Compute:        resolvedCompute,
@@ -1479,6 +1483,7 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	effort := fs.String("effort", "", "Optional reasoning effort on resume: low|medium|high|max|xhigh")
 	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
 	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
+	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
 	noWait := fs.Bool("no-wait", false, "Return immediately while worker resumes asynchronously")
 	waitTimeout := fs.Duration("wait-timeout", 5*time.Minute, "Maximum time to wait for an async resuming worker to reach running state")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
@@ -1510,8 +1515,9 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 		Agent:                 *agent,
 		Model:                 strings.TrimSpace(*model),
 		Effort:                strings.TrimSpace(*effort),
-		AutoPushBranch:        strings.TrimSpace(*autoPushBranch),
-		AutoPushCommittedOnly: *autoPushCommittedOnly,
+		AutoPushBranch:          strings.TrimSpace(*autoPushBranch),
+		AutoPushCommittedOnly:   *autoPushCommittedOnly,
+		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
 	})
 	if err != nil {
 		return err
@@ -1665,15 +1671,161 @@ func runWorkerPullArtifact(ctx context.Context, args []string, deps Dependencies
 	return nil
 }
 
+func parseExtensionsList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		ext := strings.ToLower(strings.TrimSpace(p))
+		if ext == "" {
+			continue
+		}
+		if !strings.HasPrefix(ext, ".") {
+			ext = "." + ext
+		}
+		if !slices.Contains(out, ext) {
+			out = append(out, ext)
+		}
+	}
+	return out
+}
+
+func detectArtifactContentType(filename string) string {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".glb":
+		return "model/gltf-binary"
+	case ".gltf":
+		return "model/gltf+json"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json"
+	case ".txt", ".log":
+		return "text/plain; charset=utf-8"
+	case ".md":
+		return "text/markdown; charset=utf-8"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	}
+	if ct := mime.TypeByExtension(filepath.Ext(filename)); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
+}
+
+func sanitizeRelativeArtifactName(rel string) string {
+	flat := strings.ReplaceAll(filepath.ToSlash(rel), "/", "__")
+	var b strings.Builder
+	for i, r := range flat {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-'
+		if !ok {
+			b.WriteByte('_')
+			continue
+		}
+		if i == 0 && (r == '.' || r == '_' || r == '-') {
+			b.WriteString("a")
+		}
+		b.WriteRune(r)
+	}
+	out := b.String()
+	if out == "" {
+		return "artifact.bin"
+	}
+	if len(out) > 200 {
+		ext := filepath.Ext(out)
+		maxBase := 200 - len(ext)
+		if maxBase < 1 {
+			out = out[:200]
+		} else {
+			out = out[:maxBase] + ext
+		}
+	}
+	return out
+}
+
+func runWorkerPullArtifacts(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker pull-artifacts", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	containerDir := fs.String("dir", "", "Directory path inside worker /workspace or /scratch (required)")
+	extCSV := fs.String("ext", "", "Optional comma-separated file extensions (e.g. \".png,.mp4,.glb,.json\")")
+	maxFiles := fs.Int("max-files", 50, "Maximum number of files to pull (1..100)")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	cleanDir := strings.TrimSpace(*containerDir)
+	if workerID == "" || cleanDir == "" {
+		return errors.New(`usage: exorig worker pull-artifacts <worker-id> --dir <container-dir> [--ext ".png,.mp4,.glb,.json"] [--max-files 50] [--json]`)
+	}
+	if *maxFiles < 1 || *maxFiles > 100 {
+		return fmt.Errorf("invalid value %d for --max-files (allowed range: 1..100)", *maxFiles)
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.PullWorkerArtifactsDir(ctx, workerID, api.PullArtifactsDirRequest{
+		Dir:        cleanDir,
+		Extensions: parseExtensionsList(*extCSV),
+		MaxFiles:   *maxFiles,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Pulled %d artifact(s) from %s on worker %s", len(res.Uploaded), res.Dir, res.WorkerID)
+	if len(res.Errors) > 0 {
+		fmt.Fprintf(deps.Out, " (%d error(s))", len(res.Errors))
+	}
+	fmt.Fprintln(deps.Out)
+	if len(res.Uploaded) > 0 {
+		tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "FILENAME\tTYPE\tSIZE\tPREVIEW_URL")
+		for _, a := range res.Uploaded {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", a.Filename, fallbackStr(a.ContentType, "application/octet-stream"), a.SizeBytes, a.PreviewURL)
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func runArtifact(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("artifact requires a subcommand: upload")
+		return errors.New("artifact requires a subcommand: upload | upload-dir")
 	}
 	switch args[0] {
 	case "upload":
 		return runArtifactUpload(ctx, args[1:], deps)
+	case "upload-dir":
+		return runArtifactUploadDir(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown artifact subcommand %q (expected upload)", args[0])
+		return fmt.Errorf("unknown artifact subcommand %q (expected upload or upload-dir)", args[0])
 	}
 }
 
@@ -1707,7 +1859,7 @@ func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) er
 		return fmt.Errorf("stat local artifact %s: %w", localFile, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("%s is a directory; pass a file path", localFile)
+		return fmt.Errorf("%s is a directory; use `exorig artifact upload-dir` instead", localFile)
 	}
 
 	targetName := strings.TrimSpace(*name)
@@ -1716,10 +1868,7 @@ func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) er
 	}
 	ct := strings.TrimSpace(*contentType)
 	if ct == "" {
-		ct = mime.TypeByExtension(filepath.Ext(targetName))
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
+		ct = detectArtifactContentType(targetName)
 	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
@@ -1753,6 +1902,166 @@ func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) er
 		return writeJSON(deps.Out, out)
 	}
 	fmt.Fprintf(deps.Out, "Uploaded %s (%d bytes) to worker %s (key=%s)\n", presigned.Filename, info.Size(), wid, presigned.Key)
+	return nil
+}
+
+func runArtifactUploadDir(ctx context.Context, args []string, deps Dependencies) error {
+	const maxArtifactFileBytes = 200 * 1024 * 1024 // 200 MiB
+	localDir, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("artifact upload-dir", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	workerID := fs.String("worker", "", "Target worker ID (required)")
+	extCSV := fs.String("ext", "", "Optional comma-separated file extensions (e.g. \".png,.mp4,.glb,.json\")")
+	maxFiles := fs.Int("max-files", 100, "Maximum number of files to upload (1..200)")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if localDir == "" && fs.NArg() > 0 {
+		localDir = fs.Arg(0)
+	}
+	localDir = strings.TrimSpace(localDir)
+	wid := strings.TrimSpace(*workerID)
+	if localDir == "" || wid == "" {
+		return errors.New(`usage: exorig artifact upload-dir <local-dir> --worker <worker-id> [--ext ".png,.mp4,.glb,.json"] [--json]`)
+	}
+	if *maxFiles < 1 || *maxFiles > 200 {
+		return fmt.Errorf("invalid value %d for --max-files (allowed range: 1..200)", *maxFiles)
+	}
+
+	absDir, err := filepath.Abs(localDir)
+	if err != nil {
+		return fmt.Errorf("resolve directory %s: %w", localDir, err)
+	}
+	dirInfo, err := os.Stat(absDir)
+	if err != nil {
+		return fmt.Errorf("stat directory %s: %w", localDir, err)
+	}
+	if !dirInfo.IsDir() {
+		return fmt.Errorf("%s is not a directory; use `exorig artifact upload` for single files", localDir)
+	}
+
+	allowedExts := parseExtensionsList(*extCSV)
+	type candidate struct {
+		fullPath string
+		filename string
+		size     int64
+		ct       string
+	}
+	var candidates []candidate
+	walkErr := filepath.WalkDir(absDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == absDir {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".") || name == ".git" || name == "node_modules" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 || !d.Type().IsRegular() {
+			return nil
+		}
+		if len(allowedExts) > 0 {
+			ext := strings.ToLower(filepath.Ext(name))
+			if !slices.Contains(allowedExts, ext) {
+				return nil
+			}
+		}
+		info, ierr := d.Info()
+		if ierr != nil || info.Size() > maxArtifactFileBytes {
+			return nil
+		}
+		if len(candidates) >= *maxFiles {
+			return nil
+		}
+		rel, rerr := filepath.Rel(absDir, path)
+		if rerr != nil {
+			rel = name
+		}
+		targetName := sanitizeRelativeArtifactName(rel)
+		candidates = append(candidates, candidate{
+			fullPath: path,
+			filename: targetName,
+			size:     info.Size(),
+			ct:       detectArtifactContentType(targetName),
+		})
+		return nil
+	})
+	if walkErr != nil {
+		return fmt.Errorf("scan directory %s: %w", localDir, walkErr)
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+
+	uploaded := make([]map[string]any, 0, len(candidates))
+	uploadErrs := make([]map[string]string, 0)
+	for _, item := range candidates {
+		f, oerr := os.Open(item.fullPath)
+		if oerr != nil {
+			uploadErrs = append(uploadErrs, map[string]string{"path": item.fullPath, "error": oerr.Error()})
+			continue
+		}
+		presigned, perr := client.PresignWorkerArtifact(ctx, wid, api.PresignArtifactRequest{
+			Filename:    item.filename,
+			ContentType: item.ct,
+		})
+		if perr != nil {
+			_ = f.Close()
+			uploadErrs = append(uploadErrs, map[string]string{"path": item.fullPath, "error": perr.Error()})
+			continue
+		}
+		uploadCT := presigned.ContentType
+		if uploadCT == "" {
+			uploadCT = item.ct
+		}
+		uerr := client.UploadToPresignedURL(ctx, presigned.UploadURL, uploadCT, f, item.size)
+		_ = f.Close()
+		if uerr != nil {
+			uploadErrs = append(uploadErrs, map[string]string{"path": item.fullPath, "error": uerr.Error()})
+			continue
+		}
+		uploaded = append(uploaded, map[string]any{
+			"key":          presigned.Key,
+			"filename":     presigned.Filename,
+			"content_type": uploadCT,
+			"size_bytes":   item.size,
+		})
+	}
+
+	out := map[string]any{
+		"worker_id": wid,
+		"dir":       localDir,
+		"uploaded":  uploaded,
+		"errors":    uploadErrs,
+	}
+	if *asJSON {
+		if err := writeJSON(deps.Out, out); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(deps.Out, "Uploaded %d artifact(s) from %s to worker %s", len(uploaded), localDir, wid)
+		if len(uploadErrs) > 0 {
+			fmt.Fprintf(deps.Out, " (%d error(s))", len(uploadErrs))
+		}
+		fmt.Fprintln(deps.Out)
+		for _, u := range uploaded {
+			fmt.Fprintf(deps.Out, "  - %s (%v bytes, %v)\n", u["filename"], u["size_bytes"], u["content_type"])
+		}
+	}
+	if len(uploadErrs) > 0 && len(uploaded) == 0 {
+		return fmt.Errorf("all %d artifact upload(s) failed", len(uploadErrs))
+	}
 	return nil
 }
 

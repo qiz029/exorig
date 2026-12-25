@@ -181,6 +181,8 @@ export interface WorkerRecord {
   auto_push_branch?: string;
   autoPushCommittedOnly?: boolean;
   auto_push_committed_only?: boolean;
+  autoCollectArtifactsDir?: string;
+  auto_collect_artifacts_dir?: string;
   promptQueue?: QueuedPromptItem[];
   prompt_queue?: QueuedPromptItem[];
   machineSpec: MachineSpec;

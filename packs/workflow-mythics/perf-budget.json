@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "pack_id": "workflow-mythics",
+  "description": "Configurable performance and regression budgets enforced by perf-sentinel.py.",
+  "budgets": {
+    "min_fps": {
+      "limit": 60.0,
+      "warn_threshold": 65.0,
+      "direction": "gte",
+      "unit": "fps"
+    },
+    "max_frame_ms_p99": {
+      "limit": 16.67,
+      "warn_threshold": 15.0,
+      "direction": "lte",
+      "unit": "ms"
+    },
+    "max_memory_mb": {
+      "limit": 1024.0,
+      "warn_threshold": 850.0,
+      "direction": "lte",
+      "unit": "MB"
+    },
+    "max_draw_calls": {
+      "limit": 1500,
+      "warn_threshold": 1200,
+      "direction": "lte",
+      "unit": "calls"
+    },
+    "max_triangles": {
+      "limit": 500000,
+      "warn_threshold": 400000,
+      "direction": "lte",
+      "unit": "tris"
+    },
+    "max_backend_test_sec": {
+      "limit": 120.0,
+      "warn_threshold": 90.0,
+      "direction": "lte",
+      "unit": "s"
+    },
+    "max_logic_test_sec": {
+      "limit": 180.0,
+      "warn_threshold": 140.0,
+      "direction": "lte",
+      "unit": "s"
+    }
+  },
+  "default_suites": {
+    "backend": {
+      "command": "bash scripts/test_backend.sh",
+      "budget_key": "max_backend_test_sec"
+    },
+    "logic": {
+      "command": "python3 scripts/test.py -j 4",
+      "budget_key": "max_logic_test_sec"
+    }
+  }
+}

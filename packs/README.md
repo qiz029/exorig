@@ -14,7 +14,8 @@ L0–L3 (`packages/`, `infra/`, `services/`, `apps/`) remain strictly domain-agn
 | :--- | :--- | :--- |
 | [`env-godot-blender-linux/`](./env-godot-blender-linux/) | Environment Pack | Fast-boot Linux `amd64` GPU (`gpu-l4`) container overlay on `exorig/worker-linux:latest` for Modal / cloud sandboxes, installing Godot 4.8-stable (+ export templates), Blender 5.2.1, Go, PostgreSQL (`initdb`/`pg_ctl`), Python (`numpy`/`pillow`), `ffmpeg`, Vulkan/Mesa, and `mythics-xvfb`. |
 | [`env-godot-blender-win/`](./env-godot-blender-win/) | Environment Pack | Windows GPU `virtual-gui` Packer overlay on top of L1's `exorig-*windows-virtual-gui-*` base AMI with Godot 4.8, Blender 5.2, Python 3.12 (`numpy`), and `ffmpeg`/`ffprobe`, plus a Session 1 GUI smoke check. |
-| [`workflow-mythics/`](./workflow-mythics/) | Workflow Pack | 1 Coordinator + 4 specialized Workers (`gameplay-worker`, `art-blender-worker`, `net-lab-worker`, `qa-capture-worker`) for the `mythics` Godot/Blender game project, supporting both the Modal Linux L4 GPU fast-path and Windows Desktop GPU, with L2 binary lease rules, external Git bridge policy, role prompts, and graphical capture wrapper. |
+| [`asset-pipeline/`](./asset-pipeline/) | Pipeline Pack | Pluggable 2D-to-3D generator hook (`EXORIG_ASSET_API_KEY` env-only) + headless Blender 5.2.1 normalization & QA (triangle decimation, meter-scale/ground-pivot, UV/material/texture audit, `.glb` export, 6-angle CUDA turntable) + structured `asset-report.json`. |
+| [`workflow-mythics/`](./workflow-mythics/) | Workflow Pack | 1 Coordinator + 4 specialized Workers (`gameplay-worker`, `art-blender-worker`, `net-lab-worker`, `qa-capture-worker`) for the `mythics` Godot/Blender game project, supporting both the Modal Linux L4 GPU fast-path and Windows Desktop GPU, with L2 binary lease rules, external Git bridge policy, visual QA loop (`visual-qa.py`), perf sentinel (`perf-sentinel.py`), role prompts, and graphical capture wrapper. |
 
 ## Usage
 

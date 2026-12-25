@@ -204,3 +204,136 @@ func TestArtifactUploaderPathValidationSymlinkEscapeTooLargeAndURLRedaction(t *t
 		t.Fatalf("SECURITY VIOLATION: presigned query leaked in transport error: %v", err)
 	}
 }
+
+func TestArtifactRichMediaMIMETypesAndListDir(t *testing.T) {
+	wsDir := t.TempDir()
+	scratchDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	outDir := filepath.Join(wsDir, "out")
+	for _, sub := range []string{
+		outDir,
+		filepath.Join(outDir, "nested"),
+		filepath.Join(outDir, ".git"),
+		filepath.Join(outDir, "node_modules", "pkg"),
+		outsideDir,
+	} {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Rich media & structured report files.
+	sampleFiles := map[string]string{
+		"model.glb":               "model/gltf-binary",
+		"scene.gltf":              "model/gltf+json",
+		"capture.mp4":             "video/mp4",
+		"clip.webm":               "video/webm",
+		"preview.mov":             "video/quicktime",
+		"icon.svg":                "image/svg+xml",
+		"metrics.csv":             "text/csv; charset=utf-8",
+		"nested/report.json":      "application/json",
+		"nested/contactsheet.png": "image/png",
+	}
+	for rel, wantCT := range sampleFiles {
+		full := filepath.Join(outDir, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte("sample-"+rel), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotCT, err := detectArtifactContentType(full, f)
+		_ = f.Close()
+		if err != nil || gotCT != wantCT {
+			t.Fatalf("detectArtifactContentType(%s) = %q (err=%v), want %q", rel, gotCT, err, wantCT)
+		}
+	}
+
+	// Ignored directories (.git, node_modules) & oversized file (> MaxBytes) must be skipped.
+	if err := os.WriteFile(filepath.Join(outDir, ".git", "HEAD"), []byte("ref: refs/heads/main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "node_modules", "pkg", "index.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "oversized.mp4"), bytes.Repeat([]byte("Z"), 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "scratch.webm"), []byte("webm-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	uploader := NewArtifactUploader(wsDir, scratchDir, nil)
+	uploader.MaxBytes = 1024
+
+	// 1. Full listing skips .git, node_modules, and oversized.mp4.
+	res, err := uploader.ListDir("out", nil, 0)
+	if err != nil {
+		t.Fatalf("ListDir(out) failed: %v", err)
+	}
+	if len(res.Files) != len(sampleFiles) {
+		t.Fatalf("expected %d files, got %d: %+v", len(sampleFiles), len(res.Files), res.Files)
+	}
+	gotByName := map[string]ArtifactFileEntry{}
+	for _, entry := range res.Files {
+		gotByName[entry.Filename] = entry
+	}
+	if gotByName["model.glb"].ContentType != "model/gltf-binary" {
+		t.Fatalf("expected model/gltf-binary for model.glb, got %+v", gotByName["model.glb"])
+	}
+	if gotByName["capture.mp4"].ContentType != "video/mp4" {
+		t.Fatalf("expected video/mp4 for capture.mp4, got %+v", gotByName["capture.mp4"])
+	}
+
+	// 2. Extension filtering (supports both ".glb" and "mp4").
+	filtered, err := uploader.ListDir("out", []string{".glb", "mp4"}, 0)
+	if err != nil {
+		t.Fatalf("ListDir filtered failed: %v", err)
+	}
+	if len(filtered.Files) != 2 {
+		t.Fatalf("expected 2 filtered files (.glb, .mp4), got %d: %+v", len(filtered.Files), filtered.Files)
+	}
+
+	// 3. MaxFiles cap enforced cleanly.
+	capped, err := uploader.ListDir("out", nil, 3)
+	if err != nil {
+		t.Fatalf("ListDir capped failed: %v", err)
+	}
+	if len(capped.Files) != 3 {
+		t.Fatalf("expected maxFiles=3 cap, got %d", len(capped.Files))
+	}
+
+	// 4. Scratch directory listing works.
+	scratchRes, err := uploader.ListDir(scratchDir, []string{".webm"}, 10)
+	if err != nil || len(scratchRes.Files) != 1 || scratchRes.Files[0].ContentType != "video/webm" {
+		t.Fatalf("unexpected scratch ListDir: %+v err=%v", scratchRes, err)
+	}
+
+	// 5. Security: traversal, outside path, symlink escape, missing dir, non-dir file.
+	if _, err := uploader.ListDir("../escape", nil, 10); !errors.Is(err, ErrArtifactPathEscape) {
+		t.Fatalf("expected ErrArtifactPathEscape for traversal, got %v", err)
+	}
+	if _, err := uploader.ListDir(outsideDir, nil, 10); !errors.Is(err, ErrArtifactPathEscape) {
+		t.Fatalf("expected ErrArtifactPathEscape for outside dir, got %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		symDir := filepath.Join(wsDir, "bad-dir-link")
+		if err := os.Symlink(outsideDir, symDir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := uploader.ListDir("bad-dir-link", nil, 10); !errors.Is(err, ErrArtifactPathEscape) {
+			t.Fatalf("expected ErrArtifactPathEscape for symlink dir escape, got %v", err)
+		}
+	}
+	if _, err := uploader.ListDir("no-such-dir", nil, 10); !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("expected ErrArtifactNotFound for missing dir, got %v", err)
+	}
+	if _, err := uploader.ListDir("out/model.glb", nil, 10); !errors.Is(err, ErrInvalidArtifactRequest) {
+		t.Fatalf("expected ErrInvalidArtifactRequest for file path, got %v", err)
+	}
+}

@@ -121,6 +121,7 @@ export interface WorkerRecord {
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
   auto_push_committed_only?: boolean;
+  auto_collect_artifacts_dir?: string;
   prompt_queue?: QueuedPromptItem[];
   credential_id?: string;
   credential_label?: string;
@@ -431,6 +432,7 @@ export interface SpawnWorkerInput {
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
   auto_push_committed_only?: boolean;
+  auto_collect_artifacts_dir?: string;
   credential_id?: string;
   preset: MachinePreset;
   provider: MachineProviderKind;
@@ -511,4 +513,25 @@ export interface PullWorkerArtifactResponse {
   size_bytes: number;
   content_type: string;
   preview_url?: string;
+}
+
+export interface PullWorkerArtifactsDirInput {
+  dir: string;
+  extensions?: string[];
+  max_files?: number;
+}
+
+export interface PullWorkerArtifactsDirItem {
+  key: string;
+  filename: string;
+  size_bytes: number;
+  content_type: string;
+  preview_url?: string;
+}
+
+export interface PullWorkerArtifactsDirResponse {
+  worker_id: string;
+  dir: string;
+  uploaded: PullWorkerArtifactsDirItem[];
+  errors?: Array<{ path?: string; error: string }>;
 }

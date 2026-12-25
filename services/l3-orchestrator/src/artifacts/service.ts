@@ -53,6 +53,8 @@ export interface ArtifactServiceConfig {
 }
 
 const EXTENSION_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -61,6 +63,7 @@ const EXTENSION_CONTENT_TYPES: Readonly<Record<string, string>> = {
   '.svg': 'image/svg+xml',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
   '.json': 'application/json',
   '.txt': 'text/plain; charset=utf-8',
   '.log': 'text/plain; charset=utf-8',
@@ -76,6 +79,8 @@ export function inferArtifactContentType(filename: string): string {
   const ext = path.posix.extname(filename).toLowerCase();
   return EXTENSION_CONTENT_TYPES[ext] ?? 'application/octet-stream';
 }
+
+export const inferContentType = inferArtifactContentType;
 
 /**
  * Validates and sanitizes an artifact filename strictly to prevent path

@@ -461,6 +461,13 @@ async function main(): Promise<void> {
       ),
   });
 
+  const artifactsBucket = process.env.EXORIG_ARTIFACTS_BUCKET;
+  const artifactService = new ArtifactService({
+    bucket: artifactsBucket,
+    region,
+  });
+
+  coordinator.setArtifactService(artifactService);
   const hydratedWorkers = await coordinator.hydrate();
   coordinator.startBackgroundLoops();
 
@@ -480,12 +487,6 @@ async function main(): Promise<void> {
       (process.env.EXORIG_WEB_URL ?? 'https://app.exorig.dev').trim() ||
       'https://app.exorig.dev',
   };
-
-  const artifactsBucket = process.env.EXORIG_ARTIFACTS_BUCKET;
-  const artifactService = new ArtifactService({
-    bucket: artifactsBucket,
-    region,
-  });
 
   const corsAllowedOrigins = parseCsvEnv(process.env.EXORIG_CORS_ORIGINS);
   const server = new ControlPlaneServer({

@@ -23,6 +23,8 @@ import type {
   Project,
   ProjectRepoMount,
   PullWorkerArtifactResponse,
+  PullWorkerArtifactsDirInput,
+  PullWorkerArtifactsDirResponse,
   PushWorkerInput,
   PushWorkerResult,
   RedeemInviteResult,
@@ -517,6 +519,11 @@ export class ExoRigApiClient {
       auto_push_committed_only: Boolean(
         raw.auto_push_committed_only ?? raw.autoPushCommittedOnly ?? false,
       ),
+      auto_collect_artifacts_dir: raw.auto_collect_artifacts_dir
+        ? String(raw.auto_collect_artifacts_dir)
+        : raw.autoCollectArtifactsDir
+          ? String(raw.autoCollectArtifactsDir)
+          : undefined,
       prompt_queue: Array.isArray(raw.prompt_queue ?? raw.promptQueue)
         ? ((raw.prompt_queue ?? raw.promptQueue) as Array<Record<string, unknown>>).map((it) => ({
             id: String(it.id ?? ''),
@@ -569,6 +576,12 @@ export class ExoRigApiClient {
           : {}),
         ...(input.auto_push_committed_only
           ? { auto_push_committed_only: true, autoPushCommittedOnly: true }
+          : {}),
+        ...(input.auto_collect_artifacts_dir?.trim()
+          ? {
+              auto_collect_artifacts_dir: input.auto_collect_artifacts_dir.trim(),
+              autoCollectArtifactsDir: input.auto_collect_artifacts_dir.trim(),
+            }
           : {}),
         provider: input.provider,
         ...(input.credential_id ? { credential_id: input.credential_id } : {}),
@@ -773,6 +786,40 @@ export class ExoRigApiClient {
       size_bytes: Number(raw.size_bytes ?? 0),
       content_type: String(raw.content_type ?? 'application/octet-stream'),
       preview_url: raw.preview_url ? String(raw.preview_url) : undefined,
+    };
+  }
+
+  async pullWorkerArtifactsDir(
+    workerId: string,
+    input: PullWorkerArtifactsDirInput,
+  ): Promise<PullWorkerArtifactsDirResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/artifacts/pull-dir`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          dir: input.dir,
+          ...(input.extensions && input.extensions.length > 0 ? { extensions: input.extensions } : {}),
+          ...(input.max_files && input.max_files > 0 ? { max_files: input.max_files } : {}),
+        }),
+      },
+    );
+    const uploadedRaw = Array.isArray(raw.uploaded) ? (raw.uploaded as Array<Record<string, unknown>>) : [];
+    const errorsRaw = Array.isArray(raw.errors) ? (raw.errors as Array<Record<string, unknown>>) : [];
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      dir: String(raw.dir ?? input.dir),
+      uploaded: uploadedRaw.map((item) => ({
+        key: String(item.key ?? ''),
+        filename: String(item.filename ?? ''),
+        size_bytes: Number(item.size_bytes ?? 0),
+        content_type: String(item.content_type ?? 'application/octet-stream'),
+        preview_url: item.preview_url ? String(item.preview_url) : undefined,
+      })),
+      errors: errorsRaw.map((errItem) => ({
+        path: errItem.path ? String(errItem.path) : undefined,
+        error: String(errItem.error ?? 'Unknown artifact error'),
+      })),
     };
   }
 

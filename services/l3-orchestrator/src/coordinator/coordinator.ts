@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import nodePath from 'node:path';
 import {
   AcpClient,
   defaultAdapterRegistry,
@@ -11,6 +12,7 @@ import {
   type AdapterRegistry,
   type McpServerConfig,
 } from '../acp/index.js';
+import { ArtifactError, type ArtifactService } from '../artifacts/index.js';
 import {
   awsEc2HourlyRateUsd,
   ebsMonthlyStorageUsd,
@@ -60,6 +62,7 @@ export interface CreateWorkerInput {
   effort?: string;
   autoPushBranch?: string;
   autoPushCommittedOnly?: boolean;
+  autoCollectArtifactsDir?: string;
   machineSpec: MachineSpec;
   objective: string;
   cwd?: string;
@@ -81,6 +84,7 @@ export interface ResumeWorkerInput {
   effort?: string;
   autoPushBranch?: string;
   autoPushCommittedOnly?: boolean;
+  autoCollectArtifactsDir?: string;
   machineSpec?: MachineSpec;
   cwd?: string;
   mcpServers?: McpServerConfig[];
@@ -145,10 +149,32 @@ export interface WorkerPushTarget {
   authToken?: string;
 }
 
+export interface WorkerArtifactUploadItem {
+  key: string;
+  filename: string;
+  size_bytes: number;
+  content_type: string;
+  preview_url: string;
+}
+
+export interface WorkerArtifactPullDirInput {
+  dir: string;
+  extensions?: string[];
+  maxFiles?: number;
+}
+
+export interface WorkerArtifactPullDirResult {
+  worker_id: string;
+  dir: string;
+  uploaded: WorkerArtifactUploadItem[];
+  errors: Array<{ path?: string; filename?: string; error: string }>;
+}
+
 export interface CoordinatorConfig {
   machineProvider: MachineProvider;
   snapshotStore: SnapshotIndexStore;
   workerStore?: WorkerStore;
+  artifactService?: ArtifactService;
   adapterRegistry?: AdapterRegistry;
   snapshotBucket?: string;
   stopGpuOnApproval?: boolean;
@@ -538,6 +564,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly machineProvider: MachineProvider;
   private readonly snapshotStore: SnapshotIndexStore;
   private readonly workerStore: WorkerStore;
+  private artifactService?: ArtifactService;
   private readonly adapterRegistry: AdapterRegistry;
   private readonly snapshotBucket: string;
   private readonly stopGpuOnApproval: boolean;
@@ -569,6 +596,7 @@ export class CoordinatorEngine extends EventEmitter {
     this.machineProvider = config.machineProvider;
     this.snapshotStore = config.snapshotStore;
     this.workerStore = config.workerStore ?? new InMemoryWorkerStore();
+    this.artifactService = config.artifactService;
     this.adapterRegistry = config.adapterRegistry ?? defaultAdapterRegistry;
     this.snapshotBucket = config.snapshotBucket ?? 'exorig-state';
     this.stopGpuOnApproval = config.stopGpuOnApproval ?? true;
@@ -590,6 +618,10 @@ export class CoordinatorEngine extends EventEmitter {
     this.markCredentialRateLimited = config.markCredentialRateLimited;
     this.selectFailoverCredential = config.selectFailoverCredential;
     this.fetchFn = config.fetchFn ?? fetch;
+  }
+
+  setArtifactService(service: ArtifactService): void {
+    this.artifactService = service;
   }
 
   /**
@@ -952,6 +984,8 @@ export class CoordinatorEngine extends EventEmitter {
     const trimmedModel = input.model?.trim() || undefined;
     const trimmedEffort = input.effort?.trim() || undefined;
     const trimmedAutoPushBranch = input.autoPushBranch?.trim() || undefined;
+    const trimmedAutoCollectDir =
+      input.autoCollectArtifactsDir?.trim() || undefined;
     const record: WorkerRecord = {
       workerId,
       tenantId: input.tenantId,
@@ -978,6 +1012,12 @@ export class CoordinatorEngine extends EventEmitter {
         ? {
             autoPushCommittedOnly: Boolean(input.autoPushCommittedOnly),
             auto_push_committed_only: Boolean(input.autoPushCommittedOnly),
+          }
+        : {}),
+      ...(trimmedAutoCollectDir
+        ? {
+            autoCollectArtifactsDir: trimmedAutoCollectDir,
+            auto_collect_artifacts_dir: trimmedAutoCollectDir,
           }
         : {}),
       promptQueue: [],
@@ -1106,6 +1146,11 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.autoPushCommittedOnly = Boolean(input.autoPushCommittedOnly);
       rt.record.auto_push_committed_only = Boolean(input.autoPushCommittedOnly);
     }
+    if (input.autoCollectArtifactsDir !== undefined) {
+      const dir = input.autoCollectArtifactsDir.trim() || undefined;
+      rt.record.autoCollectArtifactsDir = dir;
+      rt.record.auto_collect_artifacts_dir = dir;
+    }
     if (input.machineSpec) {
       rt.record.machineSpec = { ...input.machineSpec };
     }
@@ -1167,6 +1212,7 @@ export class CoordinatorEngine extends EventEmitter {
       rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
       await this.captureSnapshot(rt, 'turn_completed');
       await this.maybeAutoPushAfterTurn(rt, res);
+      await this.maybeAutoCollectArtifactsAfterTurn(rt, res);
       return res;
     } catch (err) {
       const probe = await this.probeSidecarSession(rt);
@@ -1363,9 +1409,49 @@ export class CoordinatorEngine extends EventEmitter {
         }
 
         await this.maybeAutoPushAfterTurn(rt, res);
+        await this.maybeAutoCollectArtifactsAfterTurn(rt, res);
       }
     } finally {
       rt.drainingQueue = false;
+    }
+  }
+
+  private async maybeAutoCollectArtifactsAfterTurn(
+    rt: WorkerRuntime,
+    res: AcpSessionPromptResult,
+  ): Promise<void> {
+    const failedTurn =
+      res.stopReason === 'error' ||
+      (typeof res.exitCode === 'number' && res.exitCode !== 0);
+    if (failedTurn) return;
+    const autoDir = (
+      rt.record.autoCollectArtifactsDir ?? rt.record.auto_collect_artifacts_dir
+    )?.trim();
+    if (!autoDir || !rt.sidecarHttpUrl || !this.artifactService) return;
+
+    try {
+      const result = await this.pullWorkerArtifactsDir(
+        rt.record.tenantId,
+        rt.record.workerId,
+        { dir: autoDir },
+      );
+      if (result.uploaded.length > 0 || result.errors.length > 0) {
+        this.appendLog(
+          rt,
+          'hub',
+          'info',
+          `Auto-collected ${result.uploaded.length} artifact(s) from ${result.dir}${result.errors.length > 0 ? ` (${result.errors.length} error(s))` : ''}`,
+        );
+        await this.persistWorker(rt).catch(() => undefined);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.appendLog(
+        rt,
+        'hub',
+        'info',
+        `Auto-collect artifacts skipped for ${autoDir}: ${msg}`,
+      );
     }
   }
 
@@ -1579,6 +1665,127 @@ export class CoordinatorEngine extends EventEmitter {
       path: resp.path ?? opts.path,
       size_bytes: sizeBytes,
       content_type: contentType,
+    };
+  }
+
+  /**
+   * Lists matching files under a validated workspace/scratch directory via
+   * sidecar `POST /artifacts/list-dir`, then mints presigned PUT URLs and
+   * uploads each file via `POST /artifacts/upload`.
+   */
+  async pullWorkerArtifactsDir(
+    tenantId: string,
+    workerId: string,
+    input: WorkerArtifactPullDirInput,
+    artifactServiceOverride?: ArtifactService,
+  ): Promise<WorkerArtifactPullDirResult> {
+    const svc = artifactServiceOverride ?? this.artifactService;
+    if (!svc) {
+      throw new ArtifactError('ArtifactService is not configured', 500);
+    }
+    const dir = (input.dir ?? '').trim();
+    if (!dir) {
+      throw new ArtifactError('dir is required', 400);
+    }
+    if (dir.includes('\0') || dir.split(/[\\/]/).includes('..')) {
+      throw new ArtifactError(
+        `Invalid container directory "${dir}": path traversal is forbidden`,
+        400,
+      );
+    }
+
+    const rt = this.requireWorker(tenantId, workerId);
+    if (!rt.sidecarHttpUrl) {
+      throw new Error(
+        `Worker "${workerId}" does not have an active sidecar HTTP endpoint for artifact pull`,
+      );
+    }
+
+    const payload: Record<string, unknown> = { dir };
+    if (Array.isArray(input.extensions) && input.extensions.length > 0) {
+      payload.extensions = input.extensions
+        .map((e) => e.trim())
+        .filter((e) => e.length > 0);
+    }
+    if (
+      typeof input.maxFiles === 'number' &&
+      Number.isFinite(input.maxFiles) &&
+      input.maxFiles > 0
+    ) {
+      payload.max_files = Math.min(100, Math.max(1, Math.floor(input.maxFiles)));
+    }
+
+    const listResp = await this.postSidecarJsonResponse<{
+      dir?: string;
+      files?: Array<{
+        path?: string;
+        filename?: string;
+        size_bytes?: number;
+        content_type?: string;
+      }>;
+    }>(rt.sidecarHttpUrl, '/artifacts/list-dir', rt.sidecarAuthToken, payload);
+
+    const files = Array.isArray(listResp.files) ? listResp.files : [];
+    const uploaded: WorkerArtifactUploadItem[] = [];
+    const errors: Array<{ path?: string; filename?: string; error: string }> = [];
+
+    for (const file of files) {
+      const containerPath = (file.path ?? '').trim();
+      if (!containerPath) continue;
+      const rawName =
+        (file.filename ?? '').trim() ||
+        nodePath.posix.basename(containerPath.replaceAll('\\', '/'));
+      const flatName = rawName
+        .replaceAll('\\', '/')
+        .replace(/^\/+/, '')
+        .replaceAll('/', '_')
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+      const safeName =
+        flatName.length > 0 && !flatName.startsWith('.')
+          ? flatName
+          : `artifact_${flatName.replace(/^\.+/, '') || 'file'}`;
+
+      try {
+        const presigned = await svc.presignUpload(
+          tenantId,
+          workerId,
+          safeName,
+          file.content_type?.trim() || undefined,
+        );
+        const up = await this.pullWorkerArtifact(tenantId, workerId, {
+          path: containerPath,
+          uploadUrl: presigned.upload_url,
+          contentType: presigned.content_type,
+        });
+        const finalContentType = up.content_type || presigned.content_type;
+        svc.recordUploadedArtifact({
+          key: presigned.key,
+          filename: presigned.filename,
+          content_type: finalContentType,
+          size_bytes: up.size_bytes,
+        });
+        const previewUrl = await svc.presignPreview(presigned.key);
+        uploaded.push({
+          key: presigned.key,
+          filename: presigned.filename,
+          size_bytes: up.size_bytes,
+          content_type: finalContentType,
+          preview_url: previewUrl,
+        });
+      } catch (err) {
+        errors.push({
+          path: containerPath,
+          filename: rawName,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      worker_id: workerId,
+      dir: listResp.dir || dir,
+      uploaded,
+      errors,
     };
   }
 
@@ -2369,6 +2576,7 @@ export class CoordinatorEngine extends EventEmitter {
         );
         await this.captureSnapshot(rt, 'turn_completed');
         await this.maybeAutoPushAfterTurn(rt, res);
+        await this.maybeAutoCollectArtifactsAfterTurn(rt, res);
         objectiveSucceeded =
           res.stopReason !== 'error' &&
           !(typeof res.exitCode === 'number' && res.exitCode !== 0);

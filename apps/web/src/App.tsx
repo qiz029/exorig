@@ -56,6 +56,7 @@ import type {
   Project,
   ProjectRepoMount,
   PullWorkerArtifactResponse,
+  PullWorkerArtifactsDirResponse,
   PushWorkerResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
@@ -1005,6 +1006,30 @@ export const ConsoleShell: React.FC = () => {
     return pulled;
   };
 
+  const handlePullWorkerArtifactsDir = async (
+    workerId: string,
+    dir: string,
+    options?: { extensions?: string[]; max_files?: number },
+  ): Promise<PullWorkerArtifactsDirResponse> => {
+    if (apiClient) {
+      const pulled = await apiClient.pullWorkerArtifactsDir(workerId, {
+        dir,
+        extensions: options?.extensions,
+        max_files: options?.max_files,
+      });
+      notify(`Pulled ${pulled.uploaded.length} artifact(s) from ${pulled.dir} on ${workerId}.`);
+      return pulled;
+    }
+    const pulled: PullWorkerArtifactsDirResponse = {
+      worker_id: workerId,
+      dir,
+      uploaded: [],
+      errors: [],
+    };
+    notify(`Pulled folder ${dir} from ${workerId}.`);
+    return pulled;
+  };
+
   const handleEmergencyStopAll = () => {
     setWorkers((prev) =>
       prev.map((w) => ({
@@ -1578,6 +1603,7 @@ export const ConsoleShell: React.FC = () => {
                     onClearQueue={handleClearWorkerQueue}
                     onListArtifacts={handleListWorkerArtifacts}
                     onPullArtifact={handlePullWorkerArtifact}
+                    onPullArtifactsDir={handlePullWorkerArtifactsDir}
                     onStopWorker={handleStopWorker}
                     onResumeWorker={handleResumeWorker}
                     onDeleteWorker={handleDeleteWorker}

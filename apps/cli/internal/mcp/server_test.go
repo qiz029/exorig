@@ -829,3 +829,116 @@ func TestMCPWave21ModelEffortQueueAndCommittedPush(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave24PullArtifactsDirAndAutoCollectDir(t *testing.T) {
+	var spawnBody map[string]any
+	var pullDirBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId":                "wrk-mcp-w24",
+					"state":                   "running",
+					"autoCollectArtifactsDir": spawnBody["auto_collect_artifacts_dir"],
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w24/artifacts/pull-dir":
+			_ = json.NewDecoder(r.Body).Decode(&pullDirBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id": "wrk-mcp-w24",
+				"dir":       "/workspace/qa-out",
+				"uploaded": []map[string]any{
+					{
+						"key":          "tenants/t/workers/wrk-mcp-w24/turntable.mp4",
+						"filename":     "turntable.mp4",
+						"size_bytes":   4096,
+						"content_type": "video/mp4",
+						"preview_url":  "https://s3.example/turntable.mp4",
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w24",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w24",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	if !strings.Contains(toolsResp, "exorig_pull_artifacts_dir") {
+		t.Fatalf("expected exorig_pull_artifacts_dir in tools/list, got: %s", toolsResp)
+	}
+
+	spawnResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"agent":                      "claude-code",
+				"preset":                     "gpu-render",
+				"auto_collect_artifacts_dir": "/workspace/qa-out",
+				"wait":                       false,
+			},
+		},
+	})
+	if strings.Contains(spawnResp, `"isError":true`) || spawnBody["auto_collect_artifacts_dir"] != "/workspace/qa-out" {
+		t.Fatalf("unexpected exorig_spawn_worker auto_collect_artifacts_dir: resp=%s body=%+v", spawnResp, spawnBody)
+	}
+
+	pullResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_pull_artifacts_dir",
+			"arguments": map[string]any{
+				"worker_id":  "wrk-mcp-w24",
+				"dir":        "/workspace/qa-out",
+				"extensions": []string{".mp4", ".glb"},
+				"max_files":  20,
+			},
+		},
+	})
+	if strings.Contains(pullResp, `"isError":true`) || pullDirBody["dir"] != "/workspace/qa-out" || pullDirBody["max_files"] != float64(20) || !strings.Contains(pullResp, "turntable.mp4") {
+		t.Fatalf("unexpected exorig_pull_artifacts_dir result: resp=%s body=%+v", pullResp, pullDirBody)
+	}
+
+	_ = inW.Close()
+}

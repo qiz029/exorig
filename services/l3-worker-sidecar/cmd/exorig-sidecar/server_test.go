@@ -106,7 +106,7 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 	resp.Body.Close()
 
 	// 2. All protected endpoints MUST return 401 without valid Bearer token.
-	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/workspace/push", "/artifacts/upload", "/snapshot/upload", "/snapshot/restore"} {
+	for _, ep := range []string{"/credentials", "/workspace/bootstrap", "/workspace/push", "/artifacts/upload", "/artifacts/list-dir", "/snapshot/upload", "/snapshot/restore"} {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+ep, strings.NewReader(`{}`))
 		r, err := srv.Client().Do(req)
 		if err != nil || r.StatusCode != http.StatusUnauthorized {
@@ -716,5 +716,67 @@ func TestSidecarArtifactsUploadHTTP(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "NEVER_LEAK_THIS_SIG") {
 		t.Fatalf("SECURITY VIOLATION: presigned signature leaked in HTTP error response: %s", string(raw))
+	}
+
+	// 8. POST /artifacts/list-dir: 401 unauth, 400 escape/symlink, 404 missing, 200 filtered & capped.
+	doListDir := func(withAuth bool, payload map[string]any) (*http.Response, []byte) {
+		t.Helper()
+		b, _ := json.Marshal(payload)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/artifacts/list-dir", bytes.NewReader(b))
+		if withAuth {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	if err := os.WriteFile(filepath.Join(wsDir, "adir", "mesh.glb"), []byte("glb-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "adir", "demo.mp4"), []byte("mp4-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "adir", "report.json"), []byte(`{"status":"pass"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	r, _ = doListDir(false, map[string]any{"dir": "adir"})
+	if r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauth /artifacts/list-dir, got %d", r.StatusCode)
+	}
+	r, _ = doListDir(true, map[string]any{"dir": "../outside"})
+	if r.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on traversal /artifacts/list-dir, got %d", r.StatusCode)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(outsideDir, filepath.Join(wsDir, "escape-dir")); err != nil {
+			t.Fatal(err)
+		}
+		r, _ = doListDir(true, map[string]any{"dir": "escape-dir"})
+		if r.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on symlink escape /artifacts/list-dir, got %d", r.StatusCode)
+		}
+	}
+	r, _ = doListDir(true, map[string]any{"dir": "no-such-dir"})
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on missing /artifacts/list-dir, got %d", r.StatusCode)
+	}
+
+	r, raw = doListDir(true, map[string]any{
+		"dir":        "adir",
+		"extensions": []string{".glb", ".mp4"},
+		"max_files":  10,
+	})
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /artifacts/list-dir, got %d %s", r.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"model/gltf-binary"`) || !strings.Contains(string(raw), `"video/mp4"`) || strings.Contains(string(raw), "report.json") {
+		t.Fatalf("unexpected /artifacts/list-dir body: %s", string(raw))
 	}
 }

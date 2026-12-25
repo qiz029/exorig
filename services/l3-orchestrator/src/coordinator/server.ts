@@ -270,6 +270,7 @@ export class ControlPlaneServer {
     this.projectService = config.projectService;
     this.githubService = config.githubService;
     this.artifactService = config.artifactService ?? new ArtifactService();
+    this.coordinator.setArtifactService(this.artifactService);
     this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.publicApiBaseUrl =
@@ -909,6 +910,8 @@ export class ControlPlaneServer {
           auto_push_branch?: string;
           autoPushCommittedOnly?: boolean;
           auto_push_committed_only?: boolean;
+          autoCollectArtifactsDir?: string;
+          auto_collect_artifacts_dir?: string;
           async?: boolean;
           agentProfile: AgentProfileId;
           machineSpec: RawMachineSpecInput;
@@ -1002,6 +1005,8 @@ export class ControlPlaneServer {
           autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
           autoPushCommittedOnly:
             body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+          autoCollectArtifactsDir:
+            body.auto_collect_artifacts_dir ?? body.autoCollectArtifactsDir,
           machineSpec: mergedSpec,
           objective: body.objective ?? '',
           cwd: body.cwd,
@@ -1148,6 +1153,8 @@ export class ControlPlaneServer {
             auto_push_branch?: string;
             autoPushCommittedOnly?: boolean;
             auto_push_committed_only?: boolean;
+            autoCollectArtifactsDir?: string;
+            auto_collect_artifacts_dir?: string;
             machineSpec?: RawMachineSpecInput;
             async?: boolean;
           }>(req);
@@ -1201,6 +1208,8 @@ export class ControlPlaneServer {
             autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
             autoPushCommittedOnly:
               body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+            autoCollectArtifactsDir:
+              body.auto_collect_artifacts_dir ?? body.autoCollectArtifactsDir,
             machineSpec: body.machineSpec
               ? normalizeMachineSpec(body.machineSpec)
               : undefined,
@@ -1242,6 +1251,32 @@ export class ControlPlaneServer {
             body.content_type ?? body.contentType,
           );
           sendJson(res, 200, presigned, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/artifacts/pull-dir') {
+          const worker = this.coordinator.getWorker(tenantId, workerId);
+          if (!worker) {
+            sendJson(res, 404, { error: 'Worker not found' }, cors);
+            return;
+          }
+          const body = await readJsonBody<{
+            dir?: string;
+            extensions?: string[];
+            max_files?: number;
+            maxFiles?: number;
+          }>(req);
+          const result = await this.coordinator.pullWorkerArtifactsDir(
+            tenantId,
+            workerId,
+            {
+              dir: body.dir ?? '',
+              extensions: body.extensions,
+              maxFiles: body.max_files ?? body.maxFiles,
+            },
+            this.artifactService,
+          );
+          sendJson(res, 200, result, cors);
           return;
         }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Camera,
   Check,
   ChevronDown,
@@ -10,7 +11,10 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  FileJson,
   FileText,
+  Film,
+  FolderOpen,
   GitPullRequest,
   HardDrive,
   Image as ImageIcon,
@@ -26,6 +30,7 @@ import {
   ScrollText,
   Send,
   Server,
+  SplitSquareHorizontal,
   Square,
   Terminal,
   Trash2,
@@ -45,6 +50,7 @@ import type {
   MachineProviderKind,
   PricingMode,
   PullWorkerArtifactResponse,
+  PullWorkerArtifactsDirResponse,
   PushWorkerResult,
   SpawnWorkerInput,
   WorkerArtifact,
@@ -58,6 +64,9 @@ import {
   normalizeIntegerDraftOnBlur,
   sanitizeIntegerDraft,
 } from '../utils/numericInput';
+import { ArtifactMediaLightbox } from './artifacts/ArtifactMediaLightbox';
+import { ImageCompareModal } from './artifacts/ImageCompareModal';
+import { artifactExtensionBadge, classifyArtifact } from './artifacts/mediaType';
 
 interface WorkersGridPanelProps {
   workers: WorkerRecord[];
@@ -82,6 +91,11 @@ interface WorkersGridPanelProps {
   onFetchWorkerLogs?: (workerId: string, since: number, tail?: number) => Promise<WorkerLogsResponse>;
   onListArtifacts?: (workerId: string) => Promise<ListWorkerArtifactsResponse>;
   onPullArtifact?: (workerId: string, path: string, filename?: string) => Promise<PullWorkerArtifactResponse>;
+  onPullArtifactsDir?: (
+    workerId: string,
+    dir: string,
+    options?: { extensions?: string[]; max_files?: number },
+  ) => Promise<PullWorkerArtifactsDirResponse>;
   onDeleteWorker?: (workerId: string) => Promise<void>;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
@@ -299,6 +313,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onFetchWorkerLogs,
   onListArtifacts,
   onPullArtifact,
+  onPullArtifactsDir,
   onDeleteWorker,
   onStopWorker,
   onResumeWorker,
@@ -341,9 +356,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [artifactsByWorker, setArtifactsByWorker] = useState<Record<string, WorkerArtifact[]>>({});
   const [artifactsLoading, setArtifactsLoading] = useState(false);
   const [artifactsError, setArtifactsError] = useState<string | null>(null);
+  const [pullMode, setPullMode] = useState<'file' | 'folder'>('file');
   const [pullPathDraft, setPullPathDraft] = useState('');
   const [pullingArtifact, setPullingArtifact] = useState(false);
   const [lightboxArtifact, setLightboxArtifact] = useState<WorkerArtifact | null>(null);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareSelectedKeys, setCompareSelectedKeys] = useState<string[]>([]);
+  const [comparePair, setComparePair] = useState<[WorkerArtifact, WorkerArtifact] | null>(null);
 
   const initialPreset = PRESET_CARDS.find((p) => p.id === defaultPreset) ?? PRESET_CARDS[0];
   const [spawnForm, setSpawnForm] = useState<SpawnWorkerInput>({
@@ -354,6 +373,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     effort: '',
     auto_push_branch: '',
     auto_push_committed_only: false,
+    auto_collect_artifacts_dir: '',
     credential_id: 'auto',
     preset: initialPreset.id,
     provider: 'auto',
@@ -591,7 +611,42 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const handlePullArtifactSubmit = async (e: React.FormEvent, workerId: string) => {
     e.preventDefault();
     const cleanPath = pullPathDraft.trim();
-    if (!cleanPath || !onPullArtifact) return;
+    if (!cleanPath) return;
+    if (pullMode === 'folder') {
+      if (!onPullArtifactsDir) return;
+      setPullingArtifact(true);
+      setArtifactsError(null);
+      try {
+        const pulledDir = await onPullArtifactsDir(workerId, cleanPath);
+        setArtifactsByWorker((prev) => {
+          const list = prev[workerId] ?? [];
+          const incoming: WorkerArtifact[] = pulledDir.uploaded.map((item) => ({
+            key: item.key,
+            filename: item.filename,
+            content_type: item.content_type,
+            size_bytes: item.size_bytes,
+            preview_url: item.preview_url,
+            last_modified: new Date().toISOString(),
+          }));
+          const incomingKeys = new Set(incoming.map((i) => i.key));
+          return {
+            ...prev,
+            [workerId]: [...incoming, ...list.filter((a) => !incomingKeys.has(a.key))],
+          };
+        });
+        if (pulledDir.errors && pulledDir.errors.length > 0 && pulledDir.uploaded.length === 0) {
+          setArtifactsError(pulledDir.errors[0].error);
+        }
+        setPullPathDraft('');
+      } catch (err: unknown) {
+        setArtifactsError(err instanceof Error ? err.message : 'Failed to pull folder from machine');
+      } finally {
+        setPullingArtifact(false);
+      }
+      return;
+    }
+
+    if (!onPullArtifact) return;
     setPullingArtifact(true);
     setArtifactsError(null);
     try {
@@ -619,6 +674,24 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     }
   };
 
+  const handleToggleCompareImage = (art: WorkerArtifact, allArtifacts: WorkerArtifact[]) => {
+    setCompareSelectedKeys((prev) => {
+      if (prev.includes(art.key)) {
+        return prev.filter((k) => k !== art.key);
+      }
+      const next = [...prev, art.key];
+      if (next.length === 2) {
+        const first = allArtifacts.find((a) => a.key === next[0]);
+        const second = allArtifacts.find((a) => a.key === next[1]);
+        if (first && second) {
+          setComparePair([first, second]);
+        }
+        return next;
+      }
+      return next.slice(-2);
+    });
+  };
+
   const handleCopyLogs = async (entries: WorkerLogEntry[]) => {
     const text = entries.map((e) => `[${e.timestamp}] [${e.source}] ${e.message}`).join('\n');
     try {
@@ -644,6 +717,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         : spawnModelChoice.trim() || spawnForm.model?.trim() || undefined;
     const resolvedEffort = spawnForm.effort?.trim() || undefined;
     const resolvedAutoPushBranch = spawnForm.auto_push_branch?.trim() || undefined;
+    const resolvedAutoArtifactsDir = spawnForm.auto_collect_artifacts_dir?.trim() || undefined;
     const isDesktop = spawnForm.preset === 'desktop-gpu';
     const resolvedRootDiskGb = isDesktop ? Math.min(2000, Math.max(150, spawnForm.root_disk_gb ?? 150)) : undefined;
     const resolvedDataDiskGb = isDesktop && (spawnForm.data_disk_gb ?? 0) > 0 ? spawnForm.data_disk_gb : undefined;
@@ -654,6 +728,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       effort: resolvedEffort,
       auto_push_branch: resolvedAutoPushBranch,
       auto_push_committed_only: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_committed_only) : false,
+      auto_collect_artifacts_dir: resolvedAutoArtifactsDir,
       root_disk_gb: resolvedRootDiskGb,
       data_disk_gb: resolvedDataDiskGb,
       data_disk_type: resolvedDataDiskType,
@@ -1287,105 +1362,268 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </div>
                 )}
 
-                {openArtifactsWorkerId === worker.worker_id && (
-                  <div
-                    data-testid={`worker-artifacts-drawer-${worker.worker_id}`}
-                    className="exorig-well rounded-md overflow-hidden"
-                  >
-                    <div className="px-3 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
-                      <span className="flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
-                        Artifacts · {worker.worker_id}
-                      </span>
-                      <span className="text-slate-500 tabular-nums">
-                        {artifactsLoading ? 'Loading...' : `${workerArtifacts.length} files`}
-                      </span>
-                    </div>
+                {openArtifactsWorkerId === worker.worker_id && (() => {
+                  const imageArtifacts = workerArtifacts.filter(
+                    (a) => classifyArtifact(a) === 'image' && Boolean(a.preview_url),
+                  );
+                  const canCompare = imageArtifacts.length >= 2;
+                  const canPull =
+                    worker.state !== 'stopped' && (Boolean(onPullArtifact) || Boolean(onPullArtifactsDir));
 
-                    <div className="p-3 space-y-3">
-                      {onPullArtifact && worker.state !== 'stopped' && (
-                        <form
-                          onSubmit={(e) => void handlePullArtifactSubmit(e, worker.worker_id)}
-                          className="flex items-center gap-2"
-                        >
-                          <input
-                            type="text"
-                            aria-label={`Pull file from ${worker.name}`}
-                            value={pullPathDraft}
-                            onChange={(e) => setPullPathDraft(e.target.value)}
-                            placeholder="Pull file from machine (e.g. /workspace/output/preview.png)"
-                            className="flex-1 px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
-                          />
-                          <button
-                            type="submit"
-                            disabled={pullingArtifact || !pullPathDraft.trim()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] disabled:opacity-40 text-slate-200 text-[11px] font-medium cursor-pointer shrink-0"
-                          >
-                            {pullingArtifact ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-                            {pullingArtifact ? 'Pulling...' : 'Pull'}
-                          </button>
-                        </form>
-                      )}
-
-                      {artifactsError && <div className="text-xs text-rose-300">{artifactsError}</div>}
-
-                      {workerArtifacts.length === 0 && !artifactsLoading ? (
-                        <div className="text-[11px] text-slate-500 py-2 text-center">
-                          No artifacts uploaded yet.
+                  return (
+                    <div
+                      data-testid={`worker-artifacts-drawer-${worker.worker_id}`}
+                      className="exorig-well rounded-md overflow-hidden"
+                    >
+                      <div className="px-3 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
+                        <span className="flex items-center gap-1.5">
+                          <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
+                          Artifacts · {worker.worker_id}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {canCompare && (
+                            <button
+                              type="button"
+                              aria-pressed={compareMode}
+                              onClick={() => {
+                                setCompareMode((v) => !v);
+                                setCompareSelectedKeys([]);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] transition cursor-pointer ${
+                                compareMode
+                                  ? 'bg-cyan-400/[0.12] border-cyan-400/70 text-cyan-200'
+                                  : 'bg-white/[0.03] border-white/[0.09] text-slate-300 hover:border-white/[0.16]'
+                              }`}
+                            >
+                              <SplitSquareHorizontal className="w-3 h-3" />
+                              {compareMode ? `Compare (${compareSelectedKeys.length}/2)` : 'Compare'}
+                            </button>
+                          )}
+                          <span className="text-slate-500 tabular-nums">
+                            {artifactsLoading ? 'Loading...' : `${workerArtifacts.length} files`}
+                          </span>
                         </div>
-                      ) : (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                          {workerArtifacts.map((art) => {
-                            const isImage = art.content_type.startsWith('image/');
-                            return (
-                              <div
-                                key={art.key}
-                                className="rounded-md border border-white/[0.08] bg-[#0B0E14] overflow-hidden flex flex-col hover:border-white/[0.16] transition"
+                      </div>
+
+                      <div className="p-3 space-y-3">
+                        {compareMode && canCompare && (
+                          <div className="rounded-md border border-cyan-400/25 bg-cyan-400/[0.05] px-2.5 py-1.5 text-[11px] text-cyan-200 flex items-center justify-between gap-2">
+                            <span>Select any 2 image artifacts to open Before / After compare slider.</span>
+                            {compareSelectedKeys.length === 2 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const first = workerArtifacts.find((a) => a.key === compareSelectedKeys[0]);
+                                  const second = workerArtifacts.find((a) => a.key === compareSelectedKeys[1]);
+                                  if (first && second) setComparePair([first, second]);
+                                }}
+                                className="px-2 py-0.5 rounded bg-cyan-400 text-slate-950 font-medium text-[10px] cursor-pointer shrink-0"
                               >
-                                {isImage && art.preview_url ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setLightboxArtifact(art)}
-                                    className="h-24 bg-[#07090D] overflow-hidden flex items-center justify-center cursor-pointer hover:opacity-90 transition"
-                                  >
-                                    <img
-                                      src={art.preview_url}
-                                      alt={art.filename}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  </button>
-                                ) : (
-                                  <div className="h-20 bg-[#07090D] flex items-center justify-center text-slate-500">
-                                    <FileText className="w-5 h-5" />
-                                  </div>
-                                )}
-                                <div className="p-2 flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums border-t border-white/[0.06]">
-                                  <div className="min-w-0">
-                                    <div className="text-slate-200 truncate" title={art.filename}>
-                                      {art.filename}
-                                    </div>
-                                    <div className="text-slate-500">{formatArtifactBytes(art.size_bytes)}</div>
-                                  </div>
-                                  {art.preview_url && (
-                                    <a
-                                      href={art.preview_url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      title="Download / Open"
-                                      className="p-1 rounded hover:bg-white/[0.06] text-cyan-400 shrink-0"
-                                    >
-                                      <Download className="w-3 h-3" />
-                                    </a>
-                                  )}
-                                </div>
+                                Open Compare
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {canPull && (
+                          <form
+                            onSubmit={(e) => void handlePullArtifactSubmit(e, worker.worker_id)}
+                            className="flex flex-wrap items-center gap-2"
+                          >
+                            {onPullArtifactsDir && (
+                              <div className="inline-flex items-center rounded-md bg-[#080A0F] border border-white/[0.09] p-0.5 text-[10px] font-mono shrink-0">
+                                <button
+                                  type="button"
+                                  aria-pressed={pullMode === 'file'}
+                                  onClick={() => setPullMode('file')}
+                                  className={`px-2 py-1 rounded transition cursor-pointer ${
+                                    pullMode === 'file'
+                                      ? 'bg-white/[0.1] text-white'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  File
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={pullMode === 'folder'}
+                                  onClick={() => setPullMode('folder')}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded transition cursor-pointer ${
+                                    pullMode === 'folder'
+                                      ? 'bg-white/[0.1] text-white'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  <FolderOpen className="w-2.5 h-2.5" />
+                                  Folder
+                                </button>
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                            )}
+                            <input
+                              type="text"
+                              aria-label={
+                                pullMode === 'folder'
+                                  ? `Pull folder from ${worker.name}`
+                                  : `Pull file from ${worker.name}`
+                              }
+                              value={pullPathDraft}
+                              onChange={(e) => setPullPathDraft(e.target.value)}
+                              placeholder={
+                                pullMode === 'folder'
+                                  ? 'Pull folder from machine (e.g. /workspace/output)'
+                                  : 'Pull file from machine (e.g. /workspace/output/preview.png)'
+                              }
+                              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
+                            />
+                            <button
+                              type="submit"
+                              disabled={pullingArtifact || !pullPathDraft.trim()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.1] disabled:opacity-40 text-slate-200 text-[11px] font-medium cursor-pointer shrink-0"
+                            >
+                              {pullingArtifact ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Download className="w-3 h-3" />
+                              )}
+                              {pullingArtifact
+                                ? 'Pulling...'
+                                : pullMode === 'folder'
+                                  ? 'Pull Folder'
+                                  : 'Pull'}
+                            </button>
+                          </form>
+                        )}
+
+                        {artifactsError && <div className="text-xs text-rose-300">{artifactsError}</div>}
+
+                        {workerArtifacts.length === 0 && !artifactsLoading ? (
+                          <div className="text-[11px] text-slate-500 py-2 text-center">
+                            No artifacts uploaded yet.
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {workerArtifacts.map((art) => {
+                              const kind = classifyArtifact(art);
+                              const extBadge = artifactExtensionBadge(art.filename);
+                              const compareIndex = compareSelectedKeys.indexOf(art.key);
+                              const isSelectedForCompare = compareIndex >= 0;
+
+                              return (
+                                <div
+                                  key={art.key}
+                                  data-testid={`artifact-card-${art.filename}`}
+                                  className={`rounded-md border bg-[#0B0E14] overflow-hidden flex flex-col transition ${
+                                    isSelectedForCompare
+                                      ? 'border-cyan-400/80 ring-1 ring-cyan-400/40'
+                                      : 'border-white/[0.08] hover:border-white/[0.16]'
+                                  }`}
+                                >
+                                  {kind === 'image' && art.preview_url ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        compareMode
+                                          ? handleToggleCompareImage(art, workerArtifacts)
+                                          : setLightboxArtifact(art)
+                                      }
+                                      className="relative h-24 bg-[#07090D] overflow-hidden flex items-center justify-center cursor-pointer hover:opacity-90 transition"
+                                    >
+                                      <img
+                                        src={art.preview_url}
+                                        alt={art.filename}
+                                        className="w-full h-full object-cover"
+                                      />
+                                      {compareMode && (
+                                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 border border-cyan-400/60 text-[9px] font-mono text-cyan-200">
+                                          {compareIndex === 0
+                                            ? 'Before'
+                                            : compareIndex === 1
+                                              ? 'After'
+                                              : 'Pick'}
+                                        </span>
+                                      )}
+                                    </button>
+                                  ) : kind === 'video' && art.preview_url ? (
+                                    <button
+                                      type="button"
+                                      aria-label={`Play video ${art.filename}`}
+                                      onClick={() => setLightboxArtifact(art)}
+                                      className="relative h-24 bg-[#07090D] overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-[#0B0E14] transition group"
+                                    >
+                                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-white/[0.07] border border-white/[0.12] text-[9px] font-mono text-cyan-300">
+                                        {extBadge}
+                                      </span>
+                                      <div className="h-8 w-8 rounded-full bg-cyan-400/15 border border-cyan-400/50 flex items-center justify-center text-cyan-300 group-hover:bg-cyan-400/25 transition">
+                                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                                      </div>
+                                      <span className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
+                                        <Film className="w-2.5 h-2.5" />
+                                        Play Video
+                                      </span>
+                                    </button>
+                                  ) : kind === 'model3d' && art.preview_url ? (
+                                    <button
+                                      type="button"
+                                      aria-label={`Inspect 3D ${art.filename}`}
+                                      onClick={() => setLightboxArtifact(art)}
+                                      className="relative h-24 bg-[#07090D] overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-[#0B0E14] transition group"
+                                    >
+                                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-white/[0.07] border border-white/[0.12] text-[9px] font-mono text-violet-300">
+                                        .{extBadge.toLowerCase()}
+                                      </span>
+                                      <Box className="w-6 h-6 text-cyan-400 group-hover:scale-105 transition" />
+                                      <span className="px-2 py-0.5 rounded bg-cyan-400/[0.1] border border-cyan-400/35 text-[10px] font-mono text-cyan-200">
+                                        Inspect 3D
+                                      </span>
+                                    </button>
+                                  ) : kind === 'report' && art.preview_url ? (
+                                    <button
+                                      type="button"
+                                      aria-label={`View Report ${art.filename}`}
+                                      onClick={() => setLightboxArtifact(art)}
+                                      className="relative h-24 bg-[#07090D] overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-[#0B0E14] transition group"
+                                    >
+                                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-[9px] font-mono text-emerald-300">
+                                        Report
+                                      </span>
+                                      <FileJson className="w-6 h-6 text-emerald-400 group-hover:scale-105 transition" />
+                                      <span className="px-2 py-0.5 rounded bg-white/[0.05] border border-white/[0.1] text-[10px] font-mono text-slate-200">
+                                        View Report
+                                      </span>
+                                    </button>
+                                  ) : (
+                                    <div className="h-20 bg-[#07090D] flex items-center justify-center text-slate-500">
+                                      <FileText className="w-5 h-5" />
+                                    </div>
+                                  )}
+                                  <div className="p-2 flex items-center justify-between gap-1.5 text-[10px] font-mono tabular-nums border-t border-white/[0.06]">
+                                    <div className="min-w-0">
+                                      <div className="text-slate-200 truncate" title={art.filename}>
+                                        {art.filename}
+                                      </div>
+                                      <div className="text-slate-500">{formatArtifactBytes(art.size_bytes)}</div>
+                                    </div>
+                                    {art.preview_url && (
+                                      <a
+                                        href={art.preview_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title="Download / Open"
+                                        className="p-1 rounded hover:bg-white/[0.06] text-cyan-400 shrink-0"
+                                      >
+                                        <Download className="w-3 h-3" />
+                                      </a>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             );
           })
@@ -1936,6 +2174,21 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       />
                       Committed changes only
                     </label>
+
+                    <label className="space-y-1 col-span-2 sm:col-span-5">
+                      <span className="text-slate-400">Auto-Collect Artifacts Dir (optional)</span>
+                      <input
+                        type="text"
+                        aria-label="Auto-Collect Artifacts Dir"
+                        value={spawnForm.auto_collect_artifacts_dir ?? ''}
+                        onChange={(e) =>
+                          setSpawnForm({ ...spawnForm, auto_collect_artifacts_dir: e.target.value })
+                        }
+                        placeholder="e.g. /workspace/output"
+                        spellCheck={false}
+                        className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                      />
+                    </label>
                   </div>
                 )}
               </div>
@@ -1959,48 +2212,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           </div>
         </div>
       )}
-      {/* Lightbox Modal for Artifact Image Preview */}
+      {/* Unified Rich Media & 3D Lightbox */}
       {lightboxArtifact && lightboxArtifact.preview_url && (
-        <div
-          data-testid="artifact-lightbox"
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-6"
-          onClick={() => setLightboxArtifact(null)}
-        >
-          <div
-            className="max-w-4xl w-full exorig-modal rounded-lg overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02] text-xs font-mono">
-              <span className="text-white truncate">{lightboxArtifact.filename}</span>
-              <div className="flex items-center gap-2">
-                <a
-                  href={lightboxArtifact.preview_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download
-                </a>
-                <button
-                  type="button"
-                  aria-label="Close lightbox"
-                  onClick={() => setLightboxArtifact(null)}
-                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="p-4 bg-[#07090D] flex items-center justify-center max-h-[75vh] overflow-auto">
-              <img
-                src={lightboxArtifact.preview_url}
-                alt={lightboxArtifact.filename}
-                className="max-w-full max-h-[70vh] object-contain rounded"
-              />
-            </div>
-          </div>
+        <div data-testid="artifact-lightbox">
+          <ArtifactMediaLightbox
+            artifact={lightboxArtifact}
+            onClose={() => setLightboxArtifact(null)}
+          />
         </div>
+      )}
+
+      {/* Before / After Image Compare Modal */}
+      {comparePair && (
+        <ImageCompareModal
+          before={comparePair[0]}
+          after={comparePair[1]}
+          onClose={() => setComparePair(null)}
+        />
       )}
     </section>
   );

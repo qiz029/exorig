@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0.0",
+  "id": "asset-pipeline",
+  "pack_id": "asset-pipeline",
+  "kind": "pipeline",
+  "version": "0.1.0",
+  "layer": "L4",
+  "description": "Pluggable AI 3D asset generation, Blender 5.2.1 headless normalization & QA (triangle decimation, meter-scale & ground-pivot normalization, UV/material/texture audit, GLB export, 6-angle CUDA turntable), and Wave 24 structured asset-report.json publisher.",
+  "base_env_packs": [
+    "env-godot-blender-linux",
+    "env-godot-blender-win"
+  ],
+  "supported_mesh_formats": [
+    ".glb",
+    ".gltf",
+    ".fbx",
+    ".obj",
+    ".blend"
+  ],
+  "supported_reference_image_formats": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp"
+  ],
+  "generator_hooks": {
+    "api_key_env": "EXORIG_ASSET_API_KEY",
+    "endpoint_env": "EXORIG_ASSET_GENERATOR_URL",
+    "adapters": [
+      "http",
+      "command"
+    ]
+  },
+  "default_budgets": {
+    "max_tris": 50000,
+    "warn_tris": 40000,
+    "max_materials": 8,
+    "require_uv": true,
+    "max_missing_textures": 0,
+    "ground_pivot_tolerance_m": 0.01
+  },
+  "entrypoint": {
+    "command": "python3",
+    "script": "scripts/asset-pipeline.py",
+    "report_file": "asset-report.json",
+    "report_schema_version": "1.0"
+  }
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +17,10 @@ import (
 const (
 	// MaxArtifactUploadBytes is the maximum file size allowed for POST /artifacts/upload (200 MiB).
 	MaxArtifactUploadBytes int64 = 200 << 20
+	// DefaultListDirMaxFiles is the default maximum number of files returned by POST /artifacts/list-dir.
+	DefaultListDirMaxFiles = 50
+	// MaxListDirFiles is the hard upper bound on files returned by POST /artifacts/list-dir.
+	MaxListDirFiles = 100
 )
 
 var (
@@ -39,6 +44,27 @@ type ArtifactUploadResult struct {
 	Path        string `json:"path"`
 	SizeBytes   int64  `json:"size_bytes"`
 	ContentType string `json:"content_type"`
+}
+
+// ArtifactListDirRequest configures listing uploadable regular files under a container directory.
+type ArtifactListDirRequest struct {
+	Dir        string   `json:"dir"`
+	Extensions []string `json:"extensions,omitempty"`
+	MaxFiles   int      `json:"max_files,omitempty"`
+}
+
+// ArtifactFileEntry describes one regular file discovered inside a validated container directory.
+type ArtifactFileEntry struct {
+	Path        string `json:"path"`
+	Filename    string `json:"filename"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ContentType string `json:"content_type"`
+}
+
+// ArtifactListDirResult is returned by POST /artifacts/list-dir.
+type ArtifactListDirResult struct {
+	Dir   string              `json:"dir"`
+	Files []ArtifactFileEntry `json:"files"`
 }
 
 // ArtifactUploader validates and streams files inside WorkspaceRoot or ScratchRoot to presigned PUT URLs.
@@ -258,26 +284,215 @@ func (u *ArtifactUploader) resolveAndValidatePath(rawPath string) (string, os.Fi
 	return realPath, info, nil
 }
 
-func detectArtifactContentType(filePath string, f *os.File) (string, error) {
+// ListDir returns metadata for regular files inside dirPath (strictly contained within
+// WorkspaceRoot or ScratchRoot after symlink resolution), skipping .git, node_modules,
+// symlinks, and files exceeding MaxBytes (default 200 MiB).
+func (u *ArtifactUploader) ListDir(dirPath string, allowedExts []string, maxFiles int) (*ArtifactListDirResult, error) {
+	rawDir := strings.TrimSpace(dirPath)
+	if rawDir == "" || strings.ContainsRune(rawDir, 0) {
+		return nil, fmt.Errorf("%w: dir is required", ErrInvalidArtifactRequest)
+	}
+
+	realDir, err := u.resolveAndValidateDir(rawDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if maxFiles <= 0 {
+		maxFiles = DefaultListDirMaxFiles
+	}
+	if maxFiles > MaxListDirFiles {
+		maxFiles = MaxListDirFiles
+	}
+	maxBytes := u.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxArtifactUploadBytes
+	}
+
+	extSet := make(map[string]struct{}, len(allowedExts))
+	for _, rawExt := range allowedExts {
+		e := strings.ToLower(strings.TrimSpace(rawExt))
+		if e == "" {
+			continue
+		}
+		if !strings.HasPrefix(e, ".") {
+			e = "." + e
+		}
+		extSet[e] = struct{}{}
+	}
+
+	files := make([]ArtifactFileEntry, 0)
+	walkErr := filepath.WalkDir(realDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+				return nil
+			}
+			return err
+		}
+		if p == realDir {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// Skip symlinks, sockets, FIFOs, and non-regular files to guarantee containment.
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		if len(extSet) > 0 {
+			if _, ok := extSet[strings.ToLower(filepath.Ext(d.Name()))]; !ok {
+				return nil
+			}
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		if info.Size() > maxBytes {
+			return nil
+		}
+
+		ct := contentTypeByExtension(p)
+		if ct == "" {
+			if f, openErr := os.Open(p); openErr == nil {
+				ct, _ = detectArtifactContentType(p, f)
+				_ = f.Close()
+			}
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+		}
+
+		files = append(files, ArtifactFileEntry{
+			Path:        p,
+			Filename:    d.Name(),
+			SizeBytes:   info.Size(),
+			ContentType: ct,
+		})
+		if len(files) >= maxFiles {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, fmt.Errorf("workspace: list artifact dir: %w", walkErr)
+	}
+
+	return &ArtifactListDirResult{
+		Dir:   realDir,
+		Files: files,
+	}, nil
+}
+
+func (u *ArtifactUploader) resolveAndValidateDir(rawDir string) (string, error) {
+	roots, err := u.allowedRoots()
+	if err != nil {
+		return "", err
+	}
+
+	var candidate string
+	if filepath.IsAbs(rawDir) {
+		candidate = filepath.Clean(rawDir)
+	} else {
+		if strings.TrimSpace(u.WorkspaceRoot) == "" {
+			return "", fmt.Errorf("%w: workspace root not configured for relative dir", ErrInvalidArtifactRequest)
+		}
+		candidate = filepath.Clean(filepath.Join(roots[0].abs, filepath.FromSlash(rawDir)))
+	}
+
+	lexicalOK := false
+	for _, root := range roots {
+		if candidate == root.abs || candidate == root.real || pathWithinRoot(candidate, root.abs) || pathWithinRoot(candidate, root.real) {
+			lexicalOK = true
+			break
+		}
+	}
+	if !lexicalOK {
+		return "", ErrArtifactPathEscape
+	}
+
+	if _, err := os.Lstat(candidate); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrArtifactNotFound
+		}
+		return "", fmt.Errorf("workspace: stat artifact dir: %w", err)
+	}
+
+	realDir, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrArtifactNotFound
+		}
+		return "", fmt.Errorf("workspace: resolve artifact dir symlinks: %w", err)
+	}
+	realDir = filepath.Clean(realDir)
+
+	canonicalOK := false
+	for _, root := range roots {
+		if realDir == root.real || realDir == root.abs || pathWithinRoot(realDir, root.real) || pathWithinRoot(realDir, root.abs) {
+			canonicalOK = true
+			break
+		}
+	}
+	if !canonicalOK {
+		return "", ErrArtifactPathEscape
+	}
+
+	info, err := os.Stat(realDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrArtifactNotFound
+		}
+		return "", fmt.Errorf("workspace: stat resolved artifact dir: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: path is not a directory", ErrInvalidArtifactRequest)
+	}
+	return realDir, nil
+}
+
+func contentTypeByExtension(filePath string) string {
 	switch strings.ToLower(filepath.Ext(filePath)) {
-	case ".png":
-		return "image/png", nil
-	case ".jpg", ".jpeg":
-		return "image/jpeg", nil
-	case ".webp":
-		return "image/webp", nil
-	case ".gif":
-		return "image/gif", nil
+	case ".glb":
+		return "model/gltf-binary"
+	case ".gltf":
+		return "model/gltf+json"
 	case ".mp4":
-		return "video/mp4", nil
+		return "video/mp4"
 	case ".webm":
-		return "video/webm", nil
+		return "video/webm"
+	case ".mov":
+		return "video/quicktime"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".svg":
+		return "image/svg+xml"
 	case ".json":
-		return "application/json", nil
+		return "application/json"
 	case ".txt", ".log":
-		return "text/plain; charset=utf-8", nil
+		return "text/plain; charset=utf-8"
 	case ".md":
-		return "text/markdown; charset=utf-8", nil
+		return "text/markdown; charset=utf-8"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	default:
+		return ""
+	}
+}
+
+func detectArtifactContentType(filePath string, f *os.File) (string, error) {
+	if ct := contentTypeByExtension(filePath); ct != "" {
+		return ct, nil
 	}
 
 	var buf [512]byte

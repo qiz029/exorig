@@ -123,6 +123,27 @@ describe('ExorigL0SubstrateStack', () => {
     }
   });
 
+  it('configures S3 CORS on exorig-artifacts bucket for Web Console rich media previews and uploads', () => {
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      BucketName: 'exorig-artifacts-908244052941-us-east-2',
+      CorsConfiguration: {
+        CorsRules: Match.arrayWith([
+          Match.objectLike({
+            AllowedMethods: ['GET', 'HEAD', 'PUT'],
+            AllowedOrigins: [
+              'https://app.exorig.dev',
+              'http://localhost:5173',
+              'http://127.0.0.1:5173',
+            ],
+            AllowedHeaders: ['*'],
+            ExposedHeaders: ['ETag', 'Content-Length', 'Content-Type'],
+            MaxAge: 3600,
+          }),
+        ]),
+      },
+    });
+  });
+
   it('provisions all 5 PAY_PER_REQUEST DynamoDB tables and enables TTL on exorig-leases', () => {
     const expectedTables = [
       'exorig-tenants',

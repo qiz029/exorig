@@ -26,4 +26,7 @@ exorig worker spawn \
 - [`lock-rules.yaml`](./lock-rules.yaml) — L2 hard TTL lease lock globs protecting binary/scene files (`*.blend`, `*.glb`, `*.png`, `*.wav`, `*.tscn`, `*.tres`, `art/**`).
 - [`git-bridge.yaml`](./git-bridge.yaml) — L2 Lore ↔ External Git export policy (`manifest-pointer`, PR-only `exorig/cp-*`, 6-step acceptance checklist).
 - [`prompts/`](./prompts/) — Concise role prompts for Coordinator and all 4 Workers.
+- [`perf-budget.json`](./perf-budget.json) — Configurable FPS, p99 frame time, memory, draw-call, triangle, and regression duration budgets.
+- [`scripts/visual-qa.py`](./scripts/visual-qa.py) — Visual QA Loop (`turntable` 6-angle Blender CUDA/CPU contact sheet + `.glb`, `capture` Godot Xvfb + H.264 `+faststart` MP4 + keyframes, optional `--upload --worker <id>`).
+- [`scripts/perf-sentinel.py`](./scripts/perf-sentinel.py) — Playtest & Perf Sentinel running regression suites + telemetry budget gates + baseline delta diffs into `perf-report.json`.
 - [`scripts/run-capture-check.ps1`](./scripts/run-capture-check.ps1) — Windows Session 1 graphical capture and L2 `SemanticCheckpoint` publisher.

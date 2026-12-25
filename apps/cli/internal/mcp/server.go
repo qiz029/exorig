@@ -349,9 +349,10 @@ func (s *Server) listTools() []toolDefinition {
 					"objective":                map[string]any{"type": "string", "description": "Optional initial task prompt for the worker"},
 					"model":                    map[string]any{"type": "string", "description": "Optional model override for the agent"},
 					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
-					"auto_push_branch":         map[string]any{"type": "string", "description": "Optional Git branch to auto-push after each completed turn"},
-					"auto_push_committed_only": map[string]any{"type": "boolean", "description": "When auto-pushing, push only committed changes"},
-					"wait":                     map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
+					"auto_push_branch":           map[string]any{"type": "string", "description": "Optional Git branch to auto-push after each completed turn"},
+					"auto_push_committed_only":   map[string]any{"type": "boolean", "description": "When auto-pushing, push only committed changes"},
+					"auto_collect_artifacts_dir": map[string]any{"type": "string", "description": "Optional container directory to automatically collect artifacts from after each completed turn"},
+					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
 			},
 		},
@@ -441,9 +442,10 @@ func (s *Server) listTools() []toolDefinition {
 					"agent":                    map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
 					"model":                    map[string]any{"type": "string"},
 					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
-					"auto_push_branch":         map[string]any{"type": "string"},
-					"auto_push_committed_only": map[string]any{"type": "boolean"},
-					"wait":                     map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
+					"auto_push_branch":           map[string]any{"type": "string"},
+					"auto_push_committed_only":   map[string]any{"type": "boolean"},
+					"auto_collect_artifacts_dir": map[string]any{"type": "string"},
+					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
 			},
 		},
@@ -479,6 +481,24 @@ func (s *Server) listTools() []toolDefinition {
 					"worker_id": map[string]any{"type": "string"},
 					"path":      map[string]any{"type": "string"},
 					"filename":  map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_pull_artifacts_dir",
+			Description: "Pull all matching files from a directory inside a running worker's /workspace or /scratch into S3 artifacts and return their preview URLs.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id", "dir"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"dir":       map[string]any{"type": "string", "description": "Directory path inside /workspace or /scratch"},
+					"extensions": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional list of file extensions to include (e.g. [\".png\", \".mp4\", \".glb\", \".json\"])",
+					},
+					"max_files": map[string]any{"type": "integer", "description": "Optional maximum number of files to pull (default 50, max 100)"},
 				},
 			},
 		},
@@ -780,8 +800,9 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Objective:             strArg(args, "objective", ""),
 			Model:                 strArg(args, "model", ""),
 			Effort:                strArg(args, "effort", ""),
-			AutoPushBranch:        strArg(args, "auto_push_branch", ""),
-			AutoPushCommittedOnly: boolArg(args, "auto_push_committed_only", false),
+			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
+			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
+			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 			Async:                 true,
 			OS:                    osName,
 			Compute:               compute,
@@ -914,8 +935,9 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Agent:                 strArg(args, "agent", ""),
 			Model:                 strArg(args, "model", ""),
 			Effort:                strArg(args, "effort", ""),
-			AutoPushBranch:        strArg(args, "auto_push_branch", ""),
-			AutoPushCommittedOnly: boolArg(args, "auto_push_committed_only", false),
+			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
+			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
+			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 		})
 		if err != nil {
 			return nil, err
@@ -983,6 +1005,26 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		return client.PullWorkerArtifact(ctx, workerID, api.PullArtifactRequest{
 			Path:     containerPath,
 			Filename: strArg(args, "filename", ""),
+		})
+
+	case "exorig_pull_artifacts_dir":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		dir := strings.TrimSpace(strArg(args, "dir", ""))
+		if workerID == "" || dir == "" {
+			return nil, errors.New("worker_id and dir are required")
+		}
+		var extensions []string
+		if rawExts, ok := args["extensions"].([]any); ok {
+			for _, item := range rawExts {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					extensions = append(extensions, strings.TrimSpace(s))
+				}
+			}
+		}
+		return client.PullWorkerArtifactsDir(ctx, workerID, api.PullArtifactsDirRequest{
+			Dir:        dir,
+			Extensions: extensions,
+			MaxFiles:   intArg(args, "max_files", 0),
 		})
 
 	case "exorig_list_checkpoints":

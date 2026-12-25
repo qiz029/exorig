@@ -177,6 +177,7 @@ func (s *sidecarServer) registerRoutes() {
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
 	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
 	s.mux.Handle("/artifacts/upload", s.requireBearer(http.HandlerFunc(s.handleArtifactsUpload), false))
+	s.mux.Handle("/artifacts/list-dir", s.requireBearer(http.HandlerFunc(s.handleArtifactsListDir), false))
 	s.mux.Handle("/snapshot/upload", s.requireBearer(http.HandlerFunc(s.handleSnapshotUpload), false))
 	s.mux.Handle("/snapshot/restore", s.requireBearer(http.HandlerFunc(s.handleSnapshotRestore), false))
 }
@@ -332,6 +333,33 @@ func (s *sidecarServer) handleArtifactsUpload(w http.ResponseWriter, r *http.Req
 			status = http.StatusRequestEntityTooLarge
 		case errors.Is(err, workspace.ErrArtifactPathEscape),
 			errors.Is(err, workspace.ErrArtifactIsDirectory),
+			errors.Is(err, workspace.ErrInvalidArtifactRequest):
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, res)
+}
+
+func (s *sidecarServer) handleArtifactsListDir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req workspace.ArtifactListDirRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	res, err := s.artifactUploader.ListDir(req.Dir, req.Extensions, req.MaxFiles)
+	if err != nil {
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, workspace.ErrArtifactNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, workspace.ErrArtifactPathEscape),
 			errors.Is(err, workspace.ErrInvalidArtifactRequest):
 			status = http.StatusBadRequest
 		}

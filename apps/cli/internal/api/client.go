@@ -128,9 +128,10 @@ type Worker struct {
 	LastPRURL             string         `json:"last_pr_url,omitempty"`
 	Model                 string         `json:"model,omitempty"`
 	Effort                string         `json:"effort,omitempty"`
-	AutoPushBranch        string         `json:"auto_push_branch,omitempty"`
-	AutoPushCommittedOnly bool           `json:"auto_push_committed_only,omitempty"`
-	PromptQueue           []QueuedPrompt `json:"prompt_queue,omitempty"`
+	AutoPushBranch          string         `json:"auto_push_branch,omitempty"`
+	AutoPushCommittedOnly   bool           `json:"auto_push_committed_only,omitempty"`
+	AutoCollectArtifactsDir string         `json:"auto_collect_artifacts_dir,omitempty"`
+	PromptQueue             []QueuedPrompt `json:"prompt_queue,omitempty"`
 	GPUPaused             bool           `json:"gpu_paused"`
 }
 
@@ -212,6 +213,32 @@ type PullArtifactResponse struct {
 	PreviewURL  string `json:"preview_url,omitempty"`
 }
 
+type PullArtifactsDirRequest struct {
+	Dir        string   `json:"dir"`
+	Extensions []string `json:"extensions,omitempty"`
+	MaxFiles   int      `json:"max_files,omitempty"`
+}
+
+type PullArtifactsDirItem struct {
+	Key         string `json:"key"`
+	Filename    string `json:"filename"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ContentType string `json:"content_type"`
+	PreviewURL  string `json:"preview_url,omitempty"`
+}
+
+type PullArtifactsDirError struct {
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error"`
+}
+
+type PullArtifactsDirResponse struct {
+	WorkerID string                  `json:"worker_id"`
+	Dir      string                  `json:"dir"`
+	Uploaded []PullArtifactsDirItem  `json:"uploaded"`
+	Errors   []PullArtifactsDirError `json:"errors,omitempty"`
+}
+
 type WorkerLogEntry struct {
 	Seq       int    `json:"seq"`
 	Timestamp string `json:"timestamp"`
@@ -247,9 +274,10 @@ type SpawnWorkerRequest struct {
 	Objective             string `json:"objective,omitempty"`
 	Model                 string `json:"model,omitempty"`
 	Effort                string `json:"effort,omitempty"`
-	AutoPushBranch        string `json:"auto_push_branch,omitempty"`
-	AutoPushCommittedOnly bool   `json:"auto_push_committed_only,omitempty"`
-	Async                 bool   `json:"async,omitempty"`
+	AutoPushBranch          string `json:"auto_push_branch,omitempty"`
+	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
+	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
+	Async                   bool   `json:"async,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
 	Display        string `json:"display"`
@@ -303,11 +331,12 @@ type PromptWorkerResult struct {
 }
 
 type ResumeWorkerRequest struct {
-	Agent                 string `json:"agent,omitempty"`
-	Model                 string `json:"model,omitempty"`
-	Effort                string `json:"effort,omitempty"`
-	AutoPushBranch        string `json:"auto_push_branch,omitempty"`
-	AutoPushCommittedOnly bool   `json:"auto_push_committed_only,omitempty"`
+	Agent                   string `json:"agent,omitempty"`
+	Model                   string `json:"model,omitempty"`
+	Effort                  string `json:"effort,omitempty"`
+	AutoPushBranch          string `json:"auto_push_branch,omitempty"`
+	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
+	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
 }
 
 type DCVStreamTicket struct {
@@ -695,8 +724,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		EstimatedCostUSD      float64 `json:"estimatedCostUsd"`
 		LastPushedBranch      string  `json:"lastPushedBranch"`
 		LastPRURL             string  `json:"lastPrUrl"`
-		AutoPushBranch        string  `json:"autoPushBranch"`
-		AutoPushCommittedOnly bool    `json:"autoPushCommittedOnly"`
+		AutoPushBranch          string  `json:"autoPushBranch"`
+		AutoPushCommittedOnly   bool    `json:"autoPushCommittedOnly"`
+		AutoCollectArtifactsDir string  `json:"autoCollectArtifactsDir"`
 		PromptQueue           []struct {
 			ID            string `json:"id"`
 			Prompt        string `json:"prompt"`
@@ -798,6 +828,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if !w.AutoPushCommittedOnly && camel.AutoPushCommittedOnly {
 			w.AutoPushCommittedOnly = true
+		}
+		if w.AutoCollectArtifactsDir == "" && camel.AutoCollectArtifactsDir != "" {
+			w.AutoCollectArtifactsDir = camel.AutoCollectArtifactsDir
 		}
 		if len(w.PromptQueue) == 0 && len(camel.PromptQueue) > 0 {
 			w.PromptQueue = make([]QueuedPrompt, 0, len(camel.PromptQueue))
@@ -997,6 +1030,10 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	if req.AutoPushCommittedOnly {
 		payload["auto_push_committed_only"] = true
 		payload["autoPushCommittedOnly"] = true
+	}
+	if dir := strings.TrimSpace(req.AutoCollectArtifactsDir); dir != "" {
+		payload["auto_collect_artifacts_dir"] = dir
+		payload["autoCollectArtifactsDir"] = dir
 	}
 
 	var raw json.RawMessage
@@ -1234,6 +1271,10 @@ func (c *Client) ResumeWorkerWithOptions(ctx context.Context, workerID string, r
 		body["auto_push_committed_only"] = true
 		body["autoPushCommittedOnly"] = true
 	}
+	if dir := strings.TrimSpace(req.AutoCollectArtifactsDir); dir != "" {
+		body["auto_collect_artifacts_dir"] = dir
+		body["autoCollectArtifactsDir"] = dir
+	}
 	apiPath := fmt.Sprintf("/api/v1/workers/%s/resume", url.PathEscape(workerID))
 	err := c.doJSON(ctx, http.MethodPost, apiPath, body, &raw)
 	if isHTTPStatus(err, http.StatusNotFound) {
@@ -1384,6 +1425,22 @@ func (c *Client) PullWorkerArtifact(ctx context.Context, workerID string, req Pu
 	longClient := c.httpClientWithMinTimeout(5 * time.Minute)
 	if err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, req, &resp); err != nil {
 		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *Client) PullWorkerArtifactsDir(ctx context.Context, workerID string, req PullArtifactsDirRequest) (*PullArtifactsDirResponse, error) {
+	var resp PullArtifactsDirResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/artifacts/pull-dir", url.PathEscape(workerID))
+	longClient := c.httpClientWithMinTimeout(5 * time.Minute)
+	if err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, req, &resp); err != nil {
+		return nil, err
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	if resp.Dir == "" {
+		resp.Dir = req.Dir
 	}
 	return &resp, nil
 }

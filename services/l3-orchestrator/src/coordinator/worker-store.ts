@@ -145,6 +145,8 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
   const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
   const autoPushCommittedOnly =
     record.autoPushCommittedOnly ?? record.auto_push_committed_only;
+  const autoCollectArtifactsDir =
+    record.autoCollectArtifactsDir ?? record.auto_collect_artifacts_dir;
   const rawQueue = record.promptQueue ?? record.prompt_queue;
   const normalizedQueue = Array.isArray(rawQueue)
     ? rawQueue.map((item) => ({
@@ -180,6 +182,12 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           autoPushCommittedOnly,
           auto_push_committed_only: autoPushCommittedOnly,
+        }
+      : {}),
+    ...(autoCollectArtifactsDir
+      ? {
+          autoCollectArtifactsDir,
+          auto_collect_artifacts_dir: autoCollectArtifactsDir,
         }
       : {}),
     promptQueue: normalizedQueue,
