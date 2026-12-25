@@ -71,9 +71,39 @@ export class InMemoryBudgetGate implements L0BudgetGate {
   }
 }
 
+export interface AllocatedMachineInfo {
+  machineId: string;
+  actualProvider: 'aws-ec2' | 'modal';
+  routingReason?: string;
+  privateIp?: string;
+  sidecarHttpUrl?: string;
+  sidecarWsUrl?: string;
+  sidecarAuthToken?: string;
+  desktopUser?: string;
+  desktopPassword?: string;
+}
+
+export interface SpawnHooks {
+  onAllocated?: (partial: AllocatedMachineInfo) => Promise<void> | void;
+}
+
+export interface WaitUntilReadyOptions {
+  tenantId?: string;
+  spec?: MachineSpec;
+  privateIp?: string;
+  sidecarHttpUrl?: string;
+  sidecarAuthToken?: string;
+  desktopUser?: string;
+  desktopPassword?: string;
+}
+
 export interface MachineProvider {
   readonly driverName: string;
-  spawn(tenantId: string, spec: MachineSpec): Promise<MachineHandle>;
+  spawn(
+    tenantId: string,
+    spec: MachineSpec,
+    hooks?: SpawnHooks,
+  ): Promise<MachineHandle>;
   exec(
     machineId: string,
     cmd: string,
@@ -88,6 +118,10 @@ export interface MachineProvider {
   stop(machineId: string): Promise<void>;
   start?(machineId: string): Promise<MachineHandle>;
   destroy(machineId: string): Promise<void>;
+  waitUntilReady?(
+    machineId: string,
+    options?: WaitUntilReadyOptions,
+  ): Promise<MachineHandle>;
   registerHydratedMachine?(
     machineId: string,
     provider: 'aws-ec2' | 'modal',

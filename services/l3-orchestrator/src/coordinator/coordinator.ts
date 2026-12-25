@@ -15,6 +15,7 @@ import {
   awsEc2HourlyRateUsd,
   ebsMonthlyStorageUsd,
   modalHourlyRateUsd,
+  type AllocatedMachineInfo,
   type MachineProvider,
 } from '../machines/index.js';
 import {
@@ -601,6 +602,8 @@ export class CoordinatorEngine extends EventEmitter {
     const persisted = await this.workerStore.listAllWorkers();
     let loaded = 0;
     const toProbe: WorkerRuntime[] = [];
+    const toRecoverBoot: WorkerRuntime[] = [];
+    const toFailInterruptedBoot: WorkerRuntime[] = [];
 
     for (const item of persisted) {
       if (this.workers.has(item.record.workerId)) continue;
@@ -668,12 +671,40 @@ export class CoordinatorEngine extends EventEmitter {
         }
       }
 
-      if (
+      if (record.state === 'booting') {
+        if (record.machineId) {
+          toRecoverBoot.push(rt);
+        } else {
+          toFailInterruptedBoot.push(rt);
+        }
+      } else if (
         (record.state === 'running' || record.state === 'awaiting_approval') &&
         rt.sidecarHttpUrl
       ) {
         toProbe.push(rt);
       }
+    }
+
+    // Case B: Persisted 'booting' worker without an allocated machineId -> fail cleanly immediately
+    for (const rt of toFailInterruptedBoot) {
+      const msg =
+        'Boot interrupted before cloud machine allocation; please launch a new agent.';
+      rt.record.errorMessage = msg;
+      rt.record.error_message = msg;
+      this.appendLog(rt, 'hub', 'error', msg);
+      this.transition(rt, 'stopped', 'boot_interrupted_before_allocation');
+      await this.persistWorker(rt).catch(() => undefined);
+    }
+
+    // Case A: Persisted 'booting' worker WITH an allocated machineId -> resume boot in background!
+    for (const rt of toRecoverBoot) {
+      this.appendLog(
+        rt,
+        'hub',
+        'info',
+        `Resuming interrupted boot for allocated machine ${rt.record.machineId} after Hub restart`,
+      );
+      void this.resumeInterruptedBoot(rt).catch(() => undefined);
     }
 
     for (const rt of toProbe) {
@@ -1860,10 +1891,94 @@ export class CoordinatorEngine extends EventEmitter {
     return { tenantId, stoppedWorkerIds };
   }
 
+  private async resumeInterruptedBoot(rt: WorkerRuntime): Promise<void> {
+    const machineId = rt.record.machineId;
+    if (!machineId) return;
+
+    await this.bootAndAttachSession(rt, {
+      spawnNewMachine: false,
+      recoverAllocatedMachine: true,
+      dispatchInitialObjective:
+        rt.completedSteps.length === 0 &&
+        !rt.record.acpSessionId &&
+        rt.record.objective.trim().length > 0,
+      keepBootingState: true,
+    });
+  }
+
+  private async waitForSidecarHealthFallback(
+    sidecarHttpUrl: string,
+    timeoutMs = 300_000,
+    pollIntervalMs = 2_000,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    const healthUrl = `${sidecarHttpUrl.replace(/\/+$/, '')}/healthz`;
+    let lastError = 'no response';
+    while (Date.now() <= deadline) {
+      try {
+        const res = await this.fetchFn(healthUrl, {
+          method: 'GET',
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (res.status === 200) return;
+        lastError = `HTTP ${res.status}`;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((r) =>
+        setTimeout(r, Math.min(pollIntervalMs, remaining)),
+      );
+    }
+    throw new Error(
+      `Timed out waiting for hydrated sidecar readiness at ${healthUrl} (last: ${lastError})`,
+    );
+  }
+
+  private async applyAllocatedMachineInfo(
+    rt: WorkerRuntime,
+    partial: AllocatedMachineInfo,
+  ): Promise<void> {
+    rt.record.machineId = partial.machineId;
+    rt.record.actualProvider = partial.actualProvider;
+    rt.record.actual_provider = partial.actualProvider;
+    if (partial.routingReason) {
+      rt.record.routingReason = partial.routingReason;
+      rt.record.routing_reason = partial.routingReason;
+    }
+    if (partial.privateIp) {
+      rt.privateIp = partial.privateIp;
+    }
+    if (partial.sidecarHttpUrl) {
+      rt.sidecarHttpUrl = partial.sidecarHttpUrl;
+    }
+    if (partial.sidecarWsUrl) {
+      rt.sidecarWsUrl = partial.sidecarWsUrl;
+    } else if (partial.sidecarHttpUrl && !rt.sidecarWsUrl) {
+      rt.sidecarWsUrl = deriveSidecarWsUrl(partial.sidecarHttpUrl);
+    }
+    if (partial.sidecarAuthToken) {
+      rt.sidecarAuthToken = partial.sidecarAuthToken;
+    }
+    if (partial.desktopUser) {
+      rt.desktopUser = partial.desktopUser;
+    }
+    if (partial.desktopPassword) {
+      rt.desktopPassword = partial.desktopPassword;
+    }
+    if (isMeteredCloudProvider(partial.actualProvider)) {
+      rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
+    }
+    rt.record.updatedAt = new Date().toISOString();
+    await this.persistWorker(rt).catch(() => undefined);
+  }
+
   private async bootAndAttachSession(
     rt: WorkerRuntime,
     opts: {
       spawnNewMachine: boolean;
+      recoverAllocatedMachine?: boolean;
       dispatchInitialObjective?: boolean;
       keepBootingState?: boolean;
     },
@@ -1881,9 +1996,52 @@ export class CoordinatorEngine extends EventEmitter {
       this.transition(rt, 'provisioning', 'boot_machine');
     }
 
+    const spawnHooks = {
+      onAllocated: async (partial: AllocatedMachineInfo) => {
+        await this.applyAllocatedMachineInfo(rt, partial);
+      },
+    };
+
     try {
       let handle;
-      if (
+      if (opts.recoverAllocatedMachine && rt.record.machineId) {
+        if (this.machineProvider.waitUntilReady) {
+          handle = await this.machineProvider.waitUntilReady(
+            rt.record.machineId,
+            {
+              tenantId: rt.record.tenantId,
+              spec: rt.record.machineSpec,
+              privateIp: rt.privateIp,
+              sidecarHttpUrl: rt.sidecarHttpUrl,
+              sidecarAuthToken: rt.sidecarAuthToken,
+              desktopUser: rt.desktopUser,
+              desktopPassword: rt.desktopPassword,
+            },
+          );
+        } else if (rt.sidecarHttpUrl) {
+          await this.waitForSidecarHealthFallback(rt.sidecarHttpUrl, 60_000, 50);
+          handle = {
+            machineId: rt.record.machineId,
+            tenantId: rt.record.tenantId,
+            spec: rt.record.machineSpec,
+            status: 'running' as const,
+            actualProvider: rt.record.actualProvider,
+            actual_provider: rt.record.actual_provider,
+            privateIp: rt.privateIp,
+            sidecarHttpUrl: rt.sidecarHttpUrl,
+            sidecarWsUrl:
+              rt.sidecarWsUrl ?? deriveSidecarWsUrl(rt.sidecarHttpUrl),
+            sidecarAuthToken: rt.sidecarAuthToken,
+            desktopUser: rt.desktopUser,
+            desktopPassword: rt.desktopPassword,
+            createdAt: rt.record.createdAt,
+          };
+        } else {
+          throw new Error(
+            `Cannot recover booting machine "${rt.record.machineId}": no waitUntilReady driver or persisted sidecarHttpUrl`,
+          );
+        }
+      } else if (
         !opts.spawnNewMachine &&
         rt.record.machineId &&
         this.machineProvider.start
@@ -1896,19 +2054,27 @@ export class CoordinatorEngine extends EventEmitter {
               'modal' ||
             rt.record.machineId.startsWith('sb-')
           ) {
-            handle = await this.machineProvider.spawn(rt.record.tenantId, {
-              ...rt.record.machineSpec,
-              workerId: rt.record.workerId,
-            });
+            handle = await this.machineProvider.spawn(
+              rt.record.tenantId,
+              {
+                ...rt.record.machineSpec,
+                workerId: rt.record.workerId,
+              },
+              spawnHooks,
+            );
           } else {
             throw err;
           }
         }
       } else {
-        handle = await this.machineProvider.spawn(rt.record.tenantId, {
-          ...rt.record.machineSpec,
-          workerId: rt.record.workerId,
-        });
+        handle = await this.machineProvider.spawn(
+          rt.record.tenantId,
+          {
+            ...rt.record.machineSpec,
+            workerId: rt.record.workerId,
+          },
+          spawnHooks,
+        );
       }
 
       if (rt.bootCancelled || !this.workers.has(rt.record.workerId)) {

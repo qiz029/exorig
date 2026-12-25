@@ -8,7 +8,11 @@ import type {
   MachineHandle,
   MachineSpec,
 } from '../types.js';
-import type { MachineProvider } from './provider.js';
+import type {
+  MachineProvider,
+  SpawnHooks,
+  WaitUntilReadyOptions,
+} from './provider.js';
 
 export interface HybridMachineRouterConfig {
   awsProvider?: MachineProvider;
@@ -275,15 +279,47 @@ export class HybridMachineRouter implements MachineProvider {
     return { target: 'aws-ec2', reason: 'long_running_prefer_aws_ec2' };
   }
 
-  async spawn(tenantId: string, spec: MachineSpec): Promise<MachineHandle> {
+  async spawn(
+    tenantId: string,
+    spec: MachineSpec,
+    hooks?: SpawnHooks,
+  ): Promise<MachineHandle> {
     const decision = this.decideRoute(spec);
     const requested = spec.provider ?? 'auto';
     let target: 'aws-ec2' | 'modal' = decision.target;
     let reason = decision.reason;
 
+    const wrapHooks = (
+      activeTarget: 'aws-ec2' | 'modal',
+      activeReason: string,
+    ): SpawnHooks | undefined => {
+      if (!hooks?.onAllocated) return undefined;
+      return {
+        onAllocated: async (partial) => {
+          this.tracked.set(partial.machineId, {
+            machineId: partial.machineId,
+            provider: activeTarget,
+            spec: { ...spec },
+            active: true,
+            gpuVcpus: gpuVcpusForSpec(spec),
+            isGpu: isGpuSpec(spec),
+          });
+          await hooks.onAllocated!({
+            ...partial,
+            actualProvider: activeTarget,
+            routingReason: partial.routingReason ?? activeReason,
+          });
+        },
+      };
+    };
+
     let handle: MachineHandle;
     try {
-      handle = await this.getDriver(target).spawn(tenantId, spec);
+      handle = await this.getDriver(target).spawn(
+        tenantId,
+        spec,
+        wrapHooks(target, reason),
+      );
     } catch (err) {
       // Capacity/quota spillover from AWS EC2 -> Modal in 'auto' mode for Linux workloads
       const canSpillover =
@@ -301,7 +337,11 @@ export class HybridMachineRouter implements MachineProvider {
 
       target = 'modal';
       reason = 'aws_capacity_error_spillover_modal';
-      handle = await this.modalProvider!.spawn(tenantId, spec);
+      handle = await this.modalProvider!.spawn(
+        tenantId,
+        spec,
+        wrapHooks(target, reason),
+      );
     }
 
     const actualProvider: ActualMachineProvider = target;
@@ -377,6 +417,29 @@ export class HybridMachineRouter implements MachineProvider {
           active: true,
         });
       }
+      return {
+        ...handle,
+        actualProvider: entry.provider,
+        actual_provider: entry.provider,
+      };
+    }
+    return handle;
+  }
+
+  async waitUntilReady(
+    machineId: string,
+    options?: WaitUntilReadyOptions,
+  ): Promise<MachineHandle> {
+    const entry = this.tracked.get(machineId);
+    const driver = this.resolveDriver(machineId);
+    if (!driver.waitUntilReady) {
+      throw new Error(
+        `Machine provider "${driver.driverName}" does not support waitUntilReady()`,
+      );
+    }
+    const handle = await driver.waitUntilReady(machineId, options);
+    if (entry) {
+      entry.active = true;
       return {
         ...handle,
         actualProvider: entry.provider,

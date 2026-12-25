@@ -20,7 +20,12 @@ import type {
   MachineHandle,
   MachineSpec,
 } from '../types.js';
-import type { L0BudgetGate, MachineProvider } from './provider.js';
+import type {
+  L0BudgetGate,
+  MachineProvider,
+  SpawnHooks,
+  WaitUntilReadyOptions,
+} from './provider.js';
 
 export interface ModalComputeProfile {
   cpu: number;
@@ -420,7 +425,11 @@ export class ModalMachineProvider implements MachineProvider {
     return this.client;
   }
 
-  async spawn(tenantId: string, spec: MachineSpec): Promise<MachineHandle> {
+  async spawn(
+    tenantId: string,
+    spec: MachineSpec,
+    hooks?: SpawnHooks,
+  ): Promise<MachineHandle> {
     if (!tenantId || tenantId.trim().length === 0) {
       throw new Error('tenantId is required to spawn a Modal Sandbox');
     }
@@ -540,6 +549,14 @@ export class ModalMachineProvider implements MachineProvider {
       );
     }
 
+    if (hooks?.onAllocated) {
+      await hooks.onAllocated({
+        machineId: sandbox.sandboxId,
+        actualProvider: 'modal',
+        sidecarAuthToken,
+      });
+    }
+
     let sidecarHttpUrl: string | undefined;
     let sidecarWsUrl: string | undefined;
     try {
@@ -553,6 +570,16 @@ export class ModalMachineProvider implements MachineProvider {
       }
     } catch {
       // Tunnel resolution may be unavailable in raw non-sidecar mode
+    }
+
+    if (sidecarHttpUrl && hooks?.onAllocated) {
+      await hooks.onAllocated({
+        machineId: sandbox.sandboxId,
+        actualProvider: 'modal',
+        sidecarHttpUrl,
+        sidecarWsUrl,
+        sidecarAuthToken,
+      });
     }
 
     if (this.bootSidecar) {
@@ -592,6 +619,69 @@ export class ModalMachineProvider implements MachineProvider {
 
     this.sandboxes.set(sandbox.sandboxId, sandbox);
     this.handles.set(sandbox.sandboxId, handle);
+    return { ...handle };
+  }
+
+  async waitUntilReady(
+    machineId: string,
+    options?: WaitUntilReadyOptions,
+  ): Promise<MachineHandle> {
+    const existing = this.handles.get(machineId);
+    let sidecarHttpUrl = options?.sidecarHttpUrl ?? existing?.sidecarHttpUrl;
+    let sidecarWsUrl = sidecarHttpUrl
+      ? `${sidecarHttpUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`
+      : existing?.sidecarWsUrl;
+
+    if (!sidecarHttpUrl) {
+      const client = await this.getClient();
+      const sb = await client.sandboxes.fromId(machineId);
+      const exitCode = sb.poll ? await sb.poll().catch(() => null) : null;
+      if (exitCode !== null) {
+        throw new Error(
+          `Modal Sandbox "${machineId}" already exited (code=${exitCode})`,
+        );
+      }
+      const tunnels = await sb.tunnels(Math.min(30_000, this.healthzTimeoutMs));
+      const tunnel = tunnels[this.sidecarPort];
+      if (tunnel?.url) {
+        sidecarHttpUrl = tunnel.url.replace(/\/+$/, '');
+        sidecarWsUrl = `${sidecarHttpUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`;
+      }
+      this.sandboxes.set(machineId, sb);
+    }
+
+    if (this.bootSidecar) {
+      if (!sidecarHttpUrl) {
+        throw new Error(
+          `Modal Sandbox "${machineId}" did not expose sidecar tunnel URL`,
+        );
+      }
+      await this.waitForSidecarHealth(sidecarHttpUrl);
+    }
+
+    const handle: MachineHandle = {
+      machineId,
+      tenantId: options?.tenantId ?? existing?.tenantId ?? 'unknown',
+      spec: options?.spec ??
+        existing?.spec ?? {
+          os: 'linux',
+          compute: 'cpu-small',
+          display: 'headless',
+          scratchNvme: false,
+          pricing: 'on-demand',
+          imageId: '',
+          ttlIdleMinutes: 20,
+          ttlMaxMinutes: 240,
+        },
+      status: 'running',
+      actualProvider: 'modal',
+      actual_provider: 'modal',
+      sidecarHttpUrl,
+      sidecarWsUrl,
+      sidecarAuthToken: options?.sidecarAuthToken ?? existing?.sidecarAuthToken,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    };
+    this.handles.set(machineId, handle);
     return { ...handle };
   }
 

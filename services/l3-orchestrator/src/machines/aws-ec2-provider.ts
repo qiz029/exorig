@@ -24,7 +24,12 @@ import type {
   MachineHandle,
   MachineSpec,
 } from '../types.js';
-import type { L0BudgetGate, MachineProvider } from './provider.js';
+import type {
+  L0BudgetGate,
+  MachineProvider,
+  SpawnHooks,
+  WaitUntilReadyOptions,
+} from './provider.js';
 
 export interface AwsEc2MachineProviderConfig {
   region: string;
@@ -326,7 +331,11 @@ export class AwsEc2MachineProvider implements MachineProvider {
     );
   }
 
-  async spawn(tenantId: string, spec: MachineSpec): Promise<MachineHandle> {
+  async spawn(
+    tenantId: string,
+    spec: MachineSpec,
+    hooks?: SpawnHooks,
+  ): Promise<MachineHandle> {
     if (!tenantId || tenantId.trim().length === 0) {
       throw new Error('tenantId is required to spawn an EC2 machine');
     }
@@ -449,11 +458,45 @@ export class AwsEc2MachineProvider implements MachineProvider {
     }
 
     let privateIp = instance.PrivateIpAddress;
+    const initialHttpUrl = privateIp
+      ? `http://${privateIp}:${sidecarPort}`
+      : undefined;
+    const initialWsUrl = privateIp
+      ? `ws://${privateIp}:${sidecarPort}/acp`
+      : undefined;
+
+    // Persist machineId, sidecar token, and desktop credentials IMMEDIATELY after RunInstances
+    // (before multi-minute IP/healthz polling) so a Hub restart never orphans this EC2 instance.
+    if (hooks?.onAllocated) {
+      await hooks.onAllocated({
+        machineId: instance.InstanceId,
+        actualProvider: 'aws-ec2',
+        privateIp,
+        sidecarHttpUrl: initialHttpUrl,
+        sidecarWsUrl: initialWsUrl,
+        sidecarAuthToken,
+        desktopUser,
+        desktopPassword,
+      });
+    }
+
     if (!privateIp) {
       privateIp = await this.waitForPrivateIp(
         instance.InstanceId,
         this.spawnHealthzTimeoutMs,
       );
+      if (privateIp && hooks?.onAllocated) {
+        await hooks.onAllocated({
+          machineId: instance.InstanceId,
+          actualProvider: 'aws-ec2',
+          privateIp,
+          sidecarHttpUrl: `http://${privateIp}:${sidecarPort}`,
+          sidecarWsUrl: `ws://${privateIp}:${sidecarPort}/acp`,
+          sidecarAuthToken,
+          desktopUser,
+          desktopPassword,
+        });
+      }
     }
 
     const sidecarHttpUrl = privateIp
@@ -676,6 +719,59 @@ export class AwsEc2MachineProvider implements MachineProvider {
     return { ...updated };
   }
 
+  async waitUntilReady(
+    machineId: string,
+    options?: WaitUntilReadyOptions,
+  ): Promise<MachineHandle> {
+    const existing = this.handles.get(machineId);
+    const sidecarPort = this.config.sidecarPort ?? 9443;
+
+    const { privateIp, imageId } = await this.waitForRunningInstance(
+      machineId,
+      this.spawnHealthzTimeoutMs,
+      options?.privateIp ?? existing?.privateIp,
+    );
+
+    const sidecarHttpUrl = privateIp
+      ? `http://${privateIp}:${sidecarPort}`
+      : (options?.sidecarHttpUrl ?? existing?.sidecarHttpUrl);
+    const sidecarWsUrl = sidecarHttpUrl
+      ? `${sidecarHttpUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://')}/acp`
+      : existing?.sidecarWsUrl;
+
+    if (this.waitForSidecarHealth && sidecarHttpUrl) {
+      await this.waitForHealthz(sidecarHttpUrl, this.spawnHealthzTimeoutMs);
+    }
+
+    const handle: MachineHandle = {
+      machineId,
+      tenantId: options?.tenantId ?? existing?.tenantId ?? 'unknown',
+      spec: options?.spec ??
+        existing?.spec ?? {
+          os: 'windows',
+          compute: 'gpu-l4',
+          display: 'virtual-gui',
+          scratchNvme: false,
+          pricing: 'on-demand',
+          imageId: imageId ?? '',
+          ttlIdleMinutes: 20,
+          ttlMaxMinutes: 240,
+        },
+      status: 'running',
+      actualProvider: 'aws-ec2',
+      actual_provider: 'aws-ec2',
+      privateIp,
+      sidecarHttpUrl,
+      sidecarWsUrl,
+      sidecarAuthToken: options?.sidecarAuthToken ?? existing?.sidecarAuthToken,
+      desktopUser: options?.desktopUser ?? existing?.desktopUser,
+      desktopPassword: options?.desktopPassword ?? existing?.desktopPassword,
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    };
+    this.handles.set(machineId, handle);
+    return { ...handle };
+  }
+
   async destroy(machineId: string): Promise<void> {
     await this.ec2.send(
       new TerminateInstancesCommand({ InstanceIds: [machineId] }),
@@ -730,6 +826,16 @@ export class AwsEc2MachineProvider implements MachineProvider {
       if (inst?.PrivateIpAddress) lastIp = inst.PrivateIpAddress;
 
       const stateName = inst?.State?.Name;
+      if (
+        stateName === 'terminated' ||
+        stateName === 'shutting-down' ||
+        stateName === 'stopped' ||
+        stateName === 'stopping'
+      ) {
+        throw new Error(
+          `EC2 instance "${instanceId}" is in non-running state "${stateName}"`,
+        );
+      }
       if ((!stateName || stateName === 'running') && lastIp) {
         return { privateIp: lastIp, imageId: lastImageId };
       }
