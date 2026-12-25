@@ -58,7 +58,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
       setError(budgetCheck.error);
       return;
     }
-    const machinesCheck = validateIntegerDraft(maxMachinesDraft, 'Max Concurrent Machines', 1, 32);
+    const machinesCheck = validateIntegerDraft(maxMachinesDraft, 'Max Concurrent Machines', 1, 100);
     if (!machinesCheck.ok) {
       setError(machinesCheck.error);
       return;
@@ -226,7 +226,7 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
                     required
                     value={maxMachinesDraft}
                     onChange={(e) => setMaxMachinesDraft(sanitizeIntegerDraft(e.target.value))}
-                    onBlur={() => setMaxMachinesDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 32))}
+                    onBlur={() => setMaxMachinesDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 100))}
                     placeholder="4"
                     className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-sm text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                   />

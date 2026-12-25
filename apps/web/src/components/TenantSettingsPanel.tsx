@@ -284,7 +284,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
       setErrorMsg(budgetCheck.error);
       return;
     }
-    const workersCheck = validateIntegerDraft(maxWorkersDraft, 'Max Concurrent Machines', 1, 32);
+    const workersCheck = validateIntegerDraft(maxWorkersDraft, 'Max Concurrent Machines', 1, 100);
     if (!workersCheck.ok) {
       setErrorMsg(workersCheck.error);
       return;
@@ -317,7 +317,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
       setErrorMsg(budgetCheck.error);
       return;
     }
-    const workersCheck = validateIntegerDraft(inviteMaxWorkersDraft, 'Invite Max Machines', 1, 16);
+    const workersCheck = validateIntegerDraft(inviteMaxWorkersDraft, 'Invite Max Machines', 1, 100);
     if (!workersCheck.ok) {
       setErrorMsg(workersCheck.error);
       return;
@@ -752,7 +752,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               disabled={!isAdmin || savingQuota}
               value={maxWorkersDraft}
               onChange={(e) => setMaxWorkersDraft(sanitizeIntegerDraft(e.target.value))}
-              onBlur={() => setMaxWorkersDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 32))}
+              onBlur={() => setMaxWorkersDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 100))}
               placeholder="4"
               className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-sm text-white disabled:opacity-50 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
             />
@@ -820,7 +820,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                   pattern="[0-9]*"
                   value={inviteMaxWorkersDraft}
                   onChange={(e) => setInviteMaxWorkersDraft(sanitizeIntegerDraft(e.target.value))}
-                  onBlur={() => setInviteMaxWorkersDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 16))}
+                  onBlur={() => setInviteMaxWorkersDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 100))}
                   placeholder="4"
                   className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-xs text-white focus:outline-none focus:border-cyan-400/70"
                 />
