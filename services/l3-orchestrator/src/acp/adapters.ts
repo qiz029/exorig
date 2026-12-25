@@ -20,7 +20,7 @@ const DEFAULT_PROFILES: AcpAdapterProfile[] = [
     stateDirRelative: '.claude',
     supportsLoadSessionByDefault: true,
     requiredEnvKeys: ['ANTHROPIC_API_KEY'],
-    optionalEnvKeys: ['ANTHROPIC_BASE_URL', 'CLAUDE_MODEL'],
+    optionalEnvKeys: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL'],
   },
   {
     id: 'codex',

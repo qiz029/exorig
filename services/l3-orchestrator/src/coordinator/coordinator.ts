@@ -40,7 +40,10 @@ import type {
 import { assertTransition, type StateTransitionEvent } from './state-machine.js';
 import {
   InMemoryWorkerStore,
+  boundCompletedSteps,
+  boundPersistedLogs,
   toPublicWorkerRecord,
+  truncateUtf8,
   type PersistedWorkerState,
   type WorkerStore,
 } from './worker-store.js';
@@ -222,10 +225,101 @@ export interface CredentialFailoverEvent {
 const RATE_LIMIT_PATTERN =
   /\b429\b|rate[_\s-]?limit|too many requests|overloaded_error|usage limit|quota exceeded|hit your limit/i;
 
+const RATE_LIMIT_REJECT_STATUSES = new Set([
+  'rejected',
+  'rate_limited',
+  'denied',
+  'blocked',
+]);
+
+function inspectRateLimitEventObject(
+  ev: Record<string, unknown>,
+): 'rate_limited' | 'benign' | 'unknown' {
+  if (ev.type === 'rate_limit_event') {
+    const info =
+      ev.rate_limit_info && typeof ev.rate_limit_info === 'object'
+        ? (ev.rate_limit_info as Record<string, unknown>)
+        : undefined;
+    const rawStatus = String(info?.status ?? ev.status ?? '')
+      .trim()
+      .toLowerCase();
+    if (RATE_LIMIT_REJECT_STATUSES.has(rawStatus)) {
+      return 'rate_limited';
+    }
+    // Informational rate_limit_event (e.g. status: "allowed") is NEVER an error
+    return 'benign';
+  }
+  return 'unknown';
+}
+
+function hasRateLimitSignalInText(text: string): boolean {
+  if (!text) return false;
+  const lines = text.split(/\r?\n/);
+  const remainingLines: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const ev = parsed as Record<string, unknown>;
+          const verdict = inspectRateLimitEventObject(ev);
+          if (verdict === 'rate_limited') return true;
+          if (verdict === 'benign') continue;
+
+          // If this structured JSON line is an explicit error envelope, inspect its error fields
+          const subtype = String(ev.subtype ?? '').toLowerCase();
+          if (
+            ev.is_error === true ||
+            ev.type === 'error' ||
+            ev.type === 'turn.failed' ||
+            subtype.startsWith('error')
+          ) {
+            const errParts: string[] = [];
+            for (const key of ['error', 'message', 'result', 'detail', 'reason']) {
+              const v = ev[key];
+              if (typeof v === 'string') errParts.push(v);
+              else if (v && typeof v === 'object') errParts.push(JSON.stringify(v));
+            }
+            if (
+              errParts.length > 0 &&
+              RATE_LIMIT_PATTERN.test(errParts.join(' '))
+            ) {
+              return true;
+            }
+            continue;
+          }
+
+          // Strip benign embedded rate_limit_event payloads if nested inside a wrapper JSON object
+          if (
+            trimmed.includes('rate_limit_event') &&
+            /"status"\s*:\s*"allowed"/i.test(trimmed)
+          ) {
+            const stripped = trimmed.replace(
+              /\{[^{}]*"type"\s*:\s*"rate_limit_event"[^{}]*(?:\{[^{}]*"status"\s*:\s*"allowed"[^{}]*\}[^{}]*|"status"\s*:\s*"allowed"[^{}]*)\}/gi,
+              '',
+            );
+            if (stripped.trim()) remainingLines.push(stripped);
+            continue;
+          }
+        }
+      } catch {
+        // Not valid JSON; fall through to line regex check
+      }
+    }
+    remainingLines.push(trimmed);
+  }
+
+  if (remainingLines.length === 0) return false;
+  return RATE_LIMIT_PATTERN.test(remainingLines.join('\n'));
+}
+
 export function isRateLimitError(textOrError: unknown): boolean {
   if (!textOrError) return false;
   if (typeof textOrError === 'string') {
-    return RATE_LIMIT_PATTERN.test(textOrError);
+    return hasRateLimitSignalInText(textOrError);
   }
   if (textOrError instanceof Error) {
     const extra = textOrError as { code?: unknown; data?: unknown };
@@ -234,19 +328,57 @@ export function isRateLimitError(textOrError: unknown): boolean {
       textOrError.name,
       textOrError.message,
       extra.data ? JSON.stringify(extra.data) : '',
-    ].join(' ');
-    return RATE_LIMIT_PATTERN.test(combined);
+    ].join('\n');
+    return hasRateLimitSignalInText(combined);
   }
   if (typeof textOrError === 'object') {
     const obj = textOrError as Record<string, unknown>;
-    if (obj.code === 429 || obj.status === 429) return true;
-    const parts: string[] = [];
-    for (const key of ['error', 'message', 'output', 'stderr', 'summary', 'stopReason', 'reason']) {
-      const val = obj[key];
-      if (typeof val === 'string') parts.push(val);
-      else if (val && typeof val === 'object') parts.push(JSON.stringify(val));
+
+    // A completed AcpSessionPromptResult (stopReason !== 'error' and exitCode 0/undefined)
+    // is NEVER a rate-limit error, even if telemetry output includes benign rate_limit_event lines.
+    const stopReason =
+      typeof obj.stopReason === 'string'
+        ? obj.stopReason
+        : typeof obj.stop_reason === 'string'
+          ? obj.stop_reason
+          : undefined;
+    const exitCode =
+      typeof obj.exitCode === 'number'
+        ? obj.exitCode
+        : typeof obj.exit_code === 'number'
+          ? obj.exit_code
+          : undefined;
+    if (
+      stopReason !== undefined &&
+      stopReason !== 'error' &&
+      (exitCode === undefined || exitCode === 0)
+    ) {
+      return false;
     }
-    return parts.length > 0 && RATE_LIMIT_PATTERN.test(parts.join(' '));
+
+    const eventVerdict = inspectRateLimitEventObject(obj);
+    if (eventVerdict === 'rate_limited') return true;
+    if (eventVerdict === 'benign') return false;
+
+    if (obj.code === 429 || obj.status === 429) return true;
+    for (const key of [
+      'error',
+      'message',
+      'output',
+      'stderr',
+      'summary',
+      'stopReason',
+      'reason',
+      'result',
+    ]) {
+      const val = obj[key];
+      if (typeof val === 'string') {
+        if (hasRateLimitSignalInText(val)) return true;
+      } else if (val && typeof val === 'object') {
+        if (isRateLimitError(val)) return true;
+      }
+    }
+    return false;
   }
   return false;
 }
@@ -277,6 +409,7 @@ interface PendingApprovalDeferred {
 }
 
 const MAX_WORKER_LOG_ENTRIES = 1000;
+const MAX_IN_MEMORY_LOG_MESSAGE_BYTES = 8 * 1024;
 
 interface WorkerRuntime {
   record: WorkerRecord;
@@ -1593,8 +1726,18 @@ export class CoordinatorEngine extends EventEmitter {
       rt.bootCancelled = true;
     }
 
-    // Final exact Modal usage accrual before tearing down compute
-    await this.meterWorkerUsage(rt, Date.now(), true);
+    // Final usage accrual before tearing down compute (never let DB write errors block shutdown!)
+    try {
+      await this.meterWorkerUsage(rt, Date.now(), true);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.appendLog(
+        rt,
+        'hub',
+        'warn',
+        `Final usage metering failed during stop (continuing shutdown): ${errMsg}`,
+      );
+    }
 
     // Cancel any open permission deferreds cleanly
     for (const [id, deferred] of rt.pendingDeferreds.entries()) {
@@ -1654,7 +1797,17 @@ export class CoordinatorEngine extends EventEmitter {
       'info',
       `Worker stopped (${options?.reason ?? 'stopped'}); snapshot_seq=${rt.record.latestSnapshotSeq}, snapshot_saved=${rt.record.lastSnapshotSaved ?? true}${typeof rt.totalCostUsd === 'number' ? `, cost=$${rt.totalCostUsd.toFixed(4)}` : ''}`,
     );
-    await this.persistWorker(rt);
+    try {
+      await this.persistWorker(rt);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.appendLog(
+        rt,
+        'hub',
+        'warn',
+        `Failed to persist stopped worker state (machine already stopped): ${errMsg}`,
+      );
+    }
     return this.toLivePublicWorkerRecord(rt);
   }
 
@@ -1664,7 +1817,14 @@ export class CoordinatorEngine extends EventEmitter {
       reason: 'destroy_requested',
     });
     this.workers.delete(workerId);
-    await this.workerStore.deleteWorker(tenantId, workerId);
+    try {
+      await this.workerStore.deleteWorker(tenantId, workerId);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[l3-orchestrator] workerStore.deleteWorker failed for ${workerId} (machine already destroyed): ${errMsg}`,
+      );
+    }
   }
 
   async getDisplayStreamUrl(
@@ -2604,7 +2764,17 @@ export class CoordinatorEngine extends EventEmitter {
     rt.record.estimatedCostUsd = Number(rt.totalCostUsd.toFixed(4));
     rt.record.estimated_cost_usd = rt.record.estimatedCostUsd;
     const updated = await this.recordUsageUsd(rt.record.tenantId, deltaUsd);
-    await this.persistWorker(rt);
+    try {
+      await this.persistWorker(rt);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.appendLog(
+        rt,
+        'hub',
+        'warn',
+        `Failed to persist worker state after usage metering: ${errMsg}`,
+      );
+    }
 
     if (
       !stopping &&
@@ -2676,13 +2846,14 @@ export class CoordinatorEngine extends EventEmitter {
   }
 
   private async persistWorker(rt: WorkerRuntime): Promise<void> {
+    const boundedLogs = boundPersistedLogs(rt.logs);
     const snapshot: PersistedWorkerState = {
       record: toPublicWorkerRecord(rt.record),
       cwd: rt.cwd,
       explicitCwd: rt.explicitCwd,
       vcsRevision: rt.vcsRevision,
       activeLeases: [...rt.activeLeases],
-      completedSteps: [...rt.completedSteps],
+      completedSteps: boundCompletedSteps(rt.completedSteps),
       artifactUrls: [...rt.artifactUrls],
       ...(rt.sidecarHttpUrl ? { sidecarHttpUrl: rt.sidecarHttpUrl } : {}),
       ...(rt.sidecarWsUrl ? { sidecarWsUrl: rt.sidecarWsUrl } : {}),
@@ -2699,7 +2870,7 @@ export class CoordinatorEngine extends EventEmitter {
       ...(typeof rt.totalCostUsd === 'number'
         ? { estimatedCostUsd: rt.totalCostUsd, totalCostUsd: rt.totalCostUsd }
         : {}),
-      ...(rt.logs.length > 0 ? { logs: rt.logs.slice(-100) } : {}),
+      ...(boundedLogs ? { logs: boundedLogs } : {}),
     };
     await this.workerStore.putWorker(snapshot);
   }
@@ -2710,7 +2881,10 @@ export class CoordinatorEngine extends EventEmitter {
     level: WorkerLogEntry['level'],
     message: string,
   ): void {
-    const trimmed = message.trim();
+    const trimmed = truncateUtf8(
+      message.trim(),
+      MAX_IN_MEMORY_LOG_MESSAGE_BYTES,
+    );
     if (!trimmed) return;
     rt.lastLogSeq += 1;
     rt.logs.push({

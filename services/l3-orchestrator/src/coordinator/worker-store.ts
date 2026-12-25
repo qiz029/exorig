@@ -9,6 +9,82 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import type { WorkerLogEntry, WorkerRecord } from '../types.js';
 
+export const MAX_PERSISTED_LOG_ENTRIES = 20;
+export const MAX_PERSISTED_LOG_MESSAGE_BYTES = 512;
+export const MAX_PERSISTED_LOGS_TOTAL_BYTES = 16 * 1024;
+export const MAX_PERSISTED_COMPLETED_STEPS = 30;
+export const MAX_PERSISTED_STEP_BYTES = 256;
+export const MAX_DYNAMODB_ITEM_BYTES = 128 * 1024;
+
+export function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const ellipsis = '...';
+  const target = Math.max(0, maxBytes - ellipsis.length);
+  const buf = Buffer.from(text, 'utf8');
+  let end = Math.min(buf.length, target);
+  // Avoid splitting a multi-byte UTF-8 sequence (continuation bytes match 10xxxxxx)
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end--;
+  }
+  return `${buf.subarray(0, end).toString('utf8')}${ellipsis}`;
+}
+
+export function boundPersistedLogs(
+  logs?: WorkerLogEntry[],
+): WorkerLogEntry[] | undefined {
+  if (!Array.isArray(logs) || logs.length === 0) return undefined;
+  const tail = logs.slice(-MAX_PERSISTED_LOG_ENTRIES);
+  const keptReversed: WorkerLogEntry[] = [];
+  let totalBytes = 2; // "[]"
+
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const raw = tail[i];
+    const bounded: WorkerLogEntry = {
+      seq: raw.seq,
+      timestamp: raw.timestamp,
+      source: raw.source,
+      level: raw.level,
+      message: truncateUtf8(
+        String(raw.message ?? ''),
+        MAX_PERSISTED_LOG_MESSAGE_BYTES,
+      ),
+    };
+    const entryBytes = Buffer.byteLength(JSON.stringify(bounded), 'utf8') + 1;
+    if (totalBytes + entryBytes > MAX_PERSISTED_LOGS_TOTAL_BYTES) {
+      break;
+    }
+    totalBytes += entryBytes;
+    keptReversed.push(bounded);
+  }
+
+  keptReversed.reverse();
+  return keptReversed.length > 0 ? keptReversed : undefined;
+}
+
+export function boundCompletedSteps(steps?: string[]): string[] {
+  if (!Array.isArray(steps) || steps.length === 0) return [];
+  return steps
+    .slice(-MAX_PERSISTED_COMPLETED_STEPS)
+    .map((s) => truncateUtf8(String(s ?? ''), MAX_PERSISTED_STEP_BYTES));
+}
+
+export function sanitizePersistedWorkerState(
+  state: PersistedWorkerState,
+): PersistedWorkerState {
+  const boundedLogs = boundPersistedLogs(state.logs);
+  const sanitized: PersistedWorkerState = {
+    ...state,
+    record: toPublicWorkerRecord(state.record),
+    completedSteps: boundCompletedSteps(state.completedSteps),
+    ...(boundedLogs ? { logs: boundedLogs } : {}),
+  };
+  if (!boundedLogs) {
+    delete sanitized.logs;
+  }
+  return sanitized;
+}
+
 export interface PersistedWorkerState {
   record: WorkerRecord;
   cwd: string;
@@ -258,7 +334,8 @@ export class DynamoDbWorkerStore implements WorkerStore {
   }
 
   async putWorker(state: PersistedWorkerState): Promise<void> {
-    const pub = toPublicWorkerRecord(state.record);
+    const bounded = sanitizePersistedWorkerState(state);
+    const pub = bounded.record;
     const item: Record<string, unknown> = {
       tenant_id: pub.tenantId,
       worker_id: pub.workerId,
@@ -267,15 +344,15 @@ export class DynamoDbWorkerStore implements WorkerStore {
       updated_at: pub.updatedAt,
       created_at: pub.createdAt,
       record: pub,
-      cwd: state.cwd,
-      explicit_cwd: state.explicitCwd,
-      vcs_revision: state.vcsRevision,
-      active_leases: state.activeLeases,
-      completed_steps: state.completedSteps,
-      artifact_urls: state.artifactUrls,
+      cwd: bounded.cwd,
+      explicit_cwd: bounded.explicitCwd,
+      vcs_revision: bounded.vcsRevision,
+      active_leases: bounded.activeLeases,
+      completed_steps: bounded.completedSteps,
+      artifact_urls: bounded.artifactUrls,
     };
-    if (Array.isArray(state.logs) && state.logs.length > 0) {
-      item.logs = state.logs.slice(-100);
+    if (Array.isArray(bounded.logs) && bounded.logs.length > 0) {
+      item.logs = bounded.logs;
     }
     if (pub.machineId && pub.machineId.trim().length > 0) {
       item.machine_id = pub.machineId;
@@ -283,34 +360,48 @@ export class DynamoDbWorkerStore implements WorkerStore {
     if (pub.acpSessionId) {
       item.acp_session_id = pub.acpSessionId;
     }
-    if (state.sidecarHttpUrl) {
-      item.sidecar_http_url = state.sidecarHttpUrl;
+    if (bounded.sidecarHttpUrl) {
+      item.sidecar_http_url = bounded.sidecarHttpUrl;
     }
-    if (state.sidecarWsUrl) {
-      item.sidecar_ws_url = state.sidecarWsUrl;
+    if (bounded.sidecarWsUrl) {
+      item.sidecar_ws_url = bounded.sidecarWsUrl;
     }
-    if (state.sidecarAuthToken) {
-      item.sidecar_auth_token = state.sidecarAuthToken;
+    if (bounded.sidecarAuthToken) {
+      item.sidecar_auth_token = bounded.sidecarAuthToken;
     }
-    if (state.privateIp) {
-      item.private_ip = state.privateIp;
+    if (bounded.privateIp) {
+      item.private_ip = bounded.privateIp;
     }
-    if (state.desktopUser) {
-      item.desktop_user = state.desktopUser;
+    if (bounded.desktopUser) {
+      item.desktop_user = bounded.desktopUser;
     }
-    if (state.desktopPassword) {
-      item.desktop_password = state.desktopPassword;
+    if (bounded.desktopPassword) {
+      item.desktop_password = bounded.desktopPassword;
     }
-    if (state.lastMeteredAt) {
-      item.last_metered_at = state.lastMeteredAt;
+    if (bounded.lastMeteredAt) {
+      item.last_metered_at = bounded.lastMeteredAt;
     }
-    if (typeof state.totalBilledSeconds === 'number') {
-      item.total_billed_seconds = state.totalBilledSeconds;
+    if (typeof bounded.totalBilledSeconds === 'number') {
+      item.total_billed_seconds = bounded.totalBilledSeconds;
     }
-    const estCost = state.estimatedCostUsd ?? state.totalCostUsd;
+    const estCost = bounded.estimatedCostUsd ?? bounded.totalCostUsd;
     if (typeof estCost === 'number') {
       item.estimated_cost_usd = estCost;
       item.total_cost_usd = estCost;
+    }
+
+    // Defensive DynamoDB size guard: drop logs (and trim secondary arrays if ever needed)
+    // so persisted items can mathematically never exceed DynamoDB's 400 KB limit.
+    if (
+      Buffer.byteLength(JSON.stringify(item), 'utf8') > MAX_DYNAMODB_ITEM_BYTES
+    ) {
+      delete item.logs;
+    }
+    if (
+      Buffer.byteLength(JSON.stringify(item), 'utf8') > MAX_DYNAMODB_ITEM_BYTES
+    ) {
+      item.completed_steps = [];
+      item.artifact_urls = [];
     }
 
     await this.doc.send(
