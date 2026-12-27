@@ -139,6 +139,10 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runBYOK(ctx, args[1:], deps)
 	case "worker":
 		cmdErr = runWorker(ctx, args[1:], deps)
+	case "board":
+		cmdErr = runBoard(ctx, args[1:], deps)
+	case "account":
+		cmdErr = runAccount(ctx, args[1:], deps)
 	case "artifact":
 		cmdErr = runArtifact(ctx, args[1:], deps)
 	case "dcv", "desktop":
@@ -203,6 +207,11 @@ Commands:
   dcv open <worker-id> [flags]         Open remote desktop session in browser (--no-browser, --json)
   checkpoint list                      List semantic checkpoints
   checkpoint export <id> [flags]       Export checkpoint to external Git PR branch
+  board state|read|wait|watch|post     Per-project append-only event board (auto-auths inside workers)
+  board task create|claim|renew|release|submit|review  Atomic leased tasks with VCS revision & lock paths
+  board lock acquire|release [flags]   Exclusive path locks for non-mergeable files
+  board round start|pause|resume|budget  Manage project rounds and per-round USD spend caps
+  account overview [--json]            Read-only global machine cap & cross-project board rollups
   skill install [flags]                Install/sync embedded exorig-setup Skill to agent directories
   skill status                         Check embedded Skill sync status across agent directories
   upgrade [--check] [--version <v>]    Self-upgrade CLI binary (SHA256 verified) and sync Skill
@@ -851,6 +860,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
 	autoPushInterval := fs.Int("auto-push-interval", -1, "Optional periodic auto-push interval in minutes when --auto-push-branch is set (default 15, 0 to disable)")
 	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
+	round := fs.Int("round", 0, "Optional board round number to bind this worker to for round spend tracking")
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
@@ -1009,7 +1019,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		AutoPushCommittedOnly:   *autoPushCommittedOnly,
 		AutoPushIntervalMinutes: resolvedAutoPushInterval,
 		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
-		Async:                 true,
+		Round:                   *round,
+		Async:                   true,
 		OS:             resolvedOS,
 		Compute:        resolvedCompute,
 		Display:        resolvedDisplay,

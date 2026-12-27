@@ -1170,3 +1170,123 @@ func TestMCPWave27InterruptSteerWaitAndSyncModes(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave28BoardToolsAndAccountOverview(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/prj-b/board/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{"project_id": "prj-b", "head_seq": 4, "current_round": 1, "counts": map[string]any{"open": 1}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/prj-b/board/events":
+			_ = json.NewEncoder(w).Encode(map[string]any{"head_seq": 4, "events": []map[string]any{{"seq": 4, "type": "note", "message": "hello"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/prj-b/board/wait":
+			_ = json.NewEncoder(w).Encode(map[string]any{"head_seq": 5, "timed_out": false, "events": []map[string]any{{"seq": 5, "type": "task.created"}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/events":
+			_ = json.NewEncoder(w).Encode(map[string]any{"head_seq": 6, "event": map[string]any{"seq": 6, "type": "note", "message": "posted"}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/tasks":
+			_ = json.NewEncoder(w).Encode(map[string]any{"task": map[string]any{"task_id": "tsk-1", "status": "open"}, "event": map[string]any{"seq": 7}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/tasks/tsk-1/claim":
+			_ = json.NewEncoder(w).Encode(map[string]any{"task": map[string]any{"task_id": "tsk-1", "status": "claimed"}, "lease_token": "lt-1", "lease_expires_at": "2026-12-27T15:00:00Z", "event": map[string]any{"seq": 8}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/tasks/tsk-1/renew":
+			_ = json.NewEncoder(w).Encode(map[string]any{"task": map[string]any{"task_id": "tsk-1", "status": "claimed"}, "lease_token": "lt-1", "lease_expires_at": "2026-12-27T15:10:00Z"})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/tasks/tsk-1/submit":
+			_ = json.NewEncoder(w).Encode(map[string]any{"task": map[string]any{"task_id": "tsk-1", "status": "submitted"}, "event": map[string]any{"seq": 9}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/tasks/tsk-1/review":
+			_ = json.NewEncoder(w).Encode(map[string]any{"task": map[string]any{"task_id": "tsk-1", "status": "approved"}, "event": map[string]any{"seq": 10}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/rounds":
+			_ = json.NewEncoder(w).Encode(map[string]any{"round_state": map[string]any{"round": 2, "paused": true}, "event": map[string]any{"seq": 11}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/locks/acquire":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"acquired_locks": []map[string]any{{"path": "assets/model.bin", "owner_worker_id": "wrk-1"}},
+				"event":          map[string]any{"seq": 12, "type": "lock.acquired"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-b/board/locks/release":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"released_paths": []string{"assets/model.bin"},
+				"released_count": 1,
+				"event":          map[string]any{"seq": 13, "type": "lock.released"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/account/overview":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tenant_id": "t-1", "max_concurrent_machines": 100, "running_machines": 1, "budget_usd_monthly": 500, "spent_usd_monthly": 10, "projects": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w28",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w28",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	for _, want := range []string{
+		"exorig_board_state", "exorig_board_read", "exorig_board_wait", "exorig_board_post",
+		"exorig_board_task_create", "exorig_board_task_claim", "exorig_board_task_renew",
+		"exorig_board_task_submit", "exorig_board_task_review", "exorig_board_lock_acquire",
+		"exorig_board_lock_release", "exorig_board_round", "exorig_account_overview",
+	} {
+		if !strings.Contains(toolsResp, want) {
+			t.Fatalf("expected %s in tools/list", want)
+		}
+	}
+
+	calls := []struct {
+		id   int
+		name string
+		args map[string]any
+		want string
+	}{
+		{2, "exorig_board_state", map[string]any{"project_id": "prj-b"}, "prj-b"},
+		{3, "exorig_board_read", map[string]any{"project_id": "prj-b", "since": 0}, "hello"},
+		{4, "exorig_board_wait", map[string]any{"project_id": "prj-b", "since": 4, "timeout_sec": 10}, "task.created"},
+		{5, "exorig_board_post", map[string]any{"project_id": "prj-b", "message": "posted"}, "posted"},
+		{6, "exorig_board_task_create", map[string]any{"project_id": "prj-b", "title": "T1", "base_revision": "rev-1", "lock_paths": []string{"assets/model.bin"}}, "tsk-1"},
+		{7, "exorig_board_task_claim", map[string]any{"project_id": "prj-b", "task_id": "tsk-1", "lock_paths": []string{"assets/model.bin"}}, "lt-1"},
+		{8, "exorig_board_task_renew", map[string]any{"project_id": "prj-b", "task_id": "tsk-1", "lease_token": "lt-1"}, "15:10:00Z"},
+		{9, "exorig_board_task_submit", map[string]any{"project_id": "prj-b", "task_id": "tsk-1", "lease_token": "lt-1", "summary": "done", "submitted_revision": "rev-2"}, "submitted"},
+		{10, "exorig_board_task_review", map[string]any{"project_id": "prj-b", "task_id": "tsk-1", "decision": "approved"}, "approved"},
+		{11, "exorig_board_lock_acquire", map[string]any{"project_id": "prj-b", "paths": []string{"assets/model.bin"}, "task_id": "tsk-1"}, "assets/model.bin"},
+		{12, "exorig_board_lock_release", map[string]any{"project_id": "prj-b", "paths": []string{"assets/model.bin"}, "task_id": "tsk-1"}, "released_count"},
+		{13, "exorig_board_round", map[string]any{"project_id": "prj-b", "action": "pause"}, "paused"},
+		{14, "exorig_account_overview", map[string]any{}, "100"},
+	}
+	for _, tc := range calls {
+		resp := send(map[string]any{
+			"jsonrpc": "2.0", "id": tc.id, "method": "tools/call",
+			"params": map[string]any{"name": tc.name, "arguments": tc.args},
+		})
+		if strings.Contains(resp, `"isError":true`) || !strings.Contains(resp, tc.want) {
+			t.Fatalf("%s failed: resp=%s", tc.name, resp)
+		}
+	}
+
+	_ = inW.Close()
+}

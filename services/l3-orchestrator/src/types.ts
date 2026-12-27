@@ -204,6 +204,7 @@ export interface WorkerRecord {
   tenantId: string;
   projectId?: string;
   project_id?: string;
+  round?: number;
   credentialId?: string;
   credential_id?: string;
   credential_label?: string;

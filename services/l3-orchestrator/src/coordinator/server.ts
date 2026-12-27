@@ -8,6 +8,12 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { AcpPermissionOutcome } from '../acp/index.js';
 import { ArtifactError, ArtifactService } from '../artifacts/index.js';
 import {
+  BoardError,
+  BoardService,
+  type BoardActor,
+  type BoardEvent,
+} from '../board/index.js';
+import {
   GitHubError,
   type GitHubCallbackRequest,
   type GitHubService,
@@ -73,6 +79,7 @@ export interface ControlPlaneServerConfig {
   projectService?: ProjectService;
   githubService?: GitHubService;
   artifactService?: ArtifactService;
+  boardService?: BoardService;
   authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
   /** Public HTTPS base URL for remote desktop proxy links (env EXORIG_PUBLIC_API_URL). */
@@ -106,6 +113,14 @@ interface SseClientRecord {
   res: ServerResponse;
   tenantId: string;
   workerIdFilter?: string;
+  heartbeat: NodeJS.Timeout;
+}
+
+interface BoardSseClientRecord {
+  res: ServerResponse;
+  tenantId: string;
+  projectId: string;
+  roundFilter?: number;
   heartbeat: NodeJS.Timeout;
 }
 
@@ -272,6 +287,7 @@ export class ControlPlaneServer {
   private readonly projectService?: ProjectService;
   private readonly githubService?: GitHubService;
   private readonly artifactService: ArtifactService;
+  private readonly boardService: BoardService;
   private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
   private readonly publicApiBaseUrl?: string;
@@ -282,6 +298,7 @@ export class ControlPlaneServer {
   private readonly wss: WebSocketServer;
   private readonly clients = new Set<WsClientRecord>();
   private readonly sseClients = new Set<SseClientRecord>();
+  private readonly boardSseClients = new Set<BoardSseClientRecord>();
   private readonly dcvTickets = new Map<string, DcvTicketEntry>();
 
   constructor(config: ControlPlaneServerConfig) {
@@ -292,10 +309,31 @@ export class ControlPlaneServer {
     this.githubService = config.githubService;
     this.artifactService = config.artifactService ?? new ArtifactService();
     this.coordinator.setArtifactService(this.artifactService);
+    this.boardService = config.boardService ?? new BoardService();
     this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.publicApiBaseUrl =
       config.publicApiBaseUrl?.trim().replace(/\/+$/, '') || undefined;
+    this.coordinator.setBoardService(this.boardService, this.publicApiBaseUrl);
+    this.boardService.setHooks({
+      listActiveWorkers: (tId, pId) =>
+        this.coordinator.listProjectActiveWorkersForBoard(tId, pId),
+      isTenantBudgetExceeded: async (tId) => {
+        if (!this.tenantService) return false;
+        try {
+          const tenant = await this.tenantService.getTenant({
+            sub: 'system:exorig',
+            tenantId: tId,
+            role: 'admin',
+          });
+          const pendingUsd = this.coordinator.getPendingModalCostUsd(tId);
+          const spent = (tenant.spent_usd_current_month ?? 0) + pendingUsd;
+          return tenant.budget_usd_monthly > 0 && spent >= tenant.budget_usd_monthly;
+        } catch {
+          return false;
+        }
+      },
+    });
     this.dcvPort = config.dcvPort ?? 8443;
     this.dcvTicketTtlMs = config.dcvTicketTtlMs ?? 30 * 60_000;
     this.corsAllowedOrigins = new Set(
@@ -341,6 +379,11 @@ export class ControlPlaneServer {
       sse.res.end();
     }
     this.sseClients.clear();
+    for (const bsse of this.boardSseClients) {
+      clearInterval(bsse.heartbeat);
+      bsse.res.end();
+    }
+    this.boardSseClients.clear();
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
     await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
   }
@@ -371,6 +414,33 @@ export class ControlPlaneServer {
       this.broadcastToTenant(evt.tenantId, evt);
       this.broadcastSseEvent(evt);
     });
+    this.boardService.on('board_event', (evt: BoardEvent) => {
+      this.broadcastBoardSseEvent(evt);
+    });
+  }
+
+  private broadcastBoardSseEvent(evt: BoardEvent): void {
+    const payload = `id: ${evt.seq}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`;
+    for (const client of this.boardSseClients) {
+      if (
+        client.tenantId !== evt.tenant_id ||
+        client.projectId !== evt.project_id
+      ) {
+        continue;
+      }
+      if (
+        client.roundFilter !== undefined &&
+        evt.round !== client.roundFilter
+      ) {
+        continue;
+      }
+      if (client.res.writableEnded || client.res.destroyed) {
+        clearInterval(client.heartbeat);
+        this.boardSseClients.delete(client);
+        continue;
+      }
+      client.res.write(payload);
+    }
   }
 
   private broadcastSseEvent(evt: WorkerLifecycleEvent): void {
@@ -540,6 +610,51 @@ export class ControlPlaneServer {
           return;
         }
         await this.proxyDcvHttp(req, res, entry, ticket, rest + url.search);
+        return;
+      }
+
+      // --- Worker-scoped opaque board token authentication (`Authorization: Bearer exb_...`) ---
+      const rawBearer = extractBearerToken(req);
+      if (rawBearer && rawBearer.startsWith('exb_')) {
+        const bound = this.coordinator.resolveBoardToken(rawBearer);
+        if (!bound) {
+          throw new AuthError('Invalid or revoked worker board token', 401);
+        }
+        const workerBoardMatch = path.match(
+          /^\/api\/v1\/projects\/([^/]+)\/board(\/.*)?$/,
+        );
+        if (!workerBoardMatch) {
+          sendJson(
+            res,
+            403,
+            {
+              error:
+                'Worker board tokens may only access their bound project board',
+              code: 'forbidden',
+            },
+            cors,
+          );
+          return;
+        }
+        const reqProjectId = decodeURIComponent(workerBoardMatch[1]);
+        const boardSubPath = workerBoardMatch[2] ?? '';
+        const workerActor: BoardActor = {
+          actorId: `worker:${bound.workerId}`,
+          actorRole: 'worker',
+          tenantId: bound.tenantId,
+          boundProjectId: bound.projectId,
+          workerId: bound.workerId,
+        };
+        await this.handleBoardRoute(
+          req,
+          res,
+          url,
+          method,
+          reqProjectId,
+          boardSubPath,
+          workerActor,
+          cors,
+        );
         return;
       }
 
@@ -771,6 +886,12 @@ export class ControlPlaneServer {
         return;
       }
 
+      if (method === 'GET' && path === '/api/v1/account/overview') {
+        const overview = await this.buildAccountOverview(claims, tenantId);
+        sendJson(res, 200, overview, cors);
+        return;
+      }
+
       if (method === 'GET' && path === '/api/v1/approvals') {
         const projectFilter =
           url.searchParams.get('project_id') ??
@@ -819,6 +940,27 @@ export class ControlPlaneServer {
         const body = await readJsonBody<CreateProjectInput>(req);
         const project = await svc.createProject(tenantId, body);
         sendJson(res, 201, { project }, cors);
+        return;
+      }
+
+      // --- Per-Project Append-Only Event Board & Task Coordination routes ---
+      const boardRouteMatch = path.match(
+        /^\/api\/v1\/projects\/([^/]+)\/board(\/.*)?$/,
+      );
+      if (boardRouteMatch) {
+        const reqProjectId = decodeURIComponent(boardRouteMatch[1]);
+        const boardSubPath = boardRouteMatch[2] ?? '';
+        const userActor = this.buildUserBoardActor(claims, tenantId);
+        await this.handleBoardRoute(
+          req,
+          res,
+          url,
+          method,
+          reqProjectId,
+          boardSubPath,
+          userActor,
+          cors,
+        );
         return;
       }
 
@@ -981,6 +1123,7 @@ export class ControlPlaneServer {
           idempotency_key?: string;
           projectId?: string;
           project_id?: string;
+          round?: number;
           credentialId?: string;
           credential_id?: string;
           provider?: MachineProviderKind;
@@ -1081,6 +1224,7 @@ export class ControlPlaneServer {
           workerId: requestedWorkerId || undefined,
           tenantId,
           projectId: resolvedProjectId,
+          round: body.round,
           credentialId: selectedCredId,
           credentialLabel: selectedCredLabel,
           agentProfile: body.agentProfile,
@@ -1624,6 +1768,19 @@ export class ControlPlaneServer {
         sendJson(res, err.statusCode, { error: err.message }, cors);
         return;
       }
+      if (err instanceof BoardError) {
+        sendJson(
+          res,
+          err.statusCode,
+          {
+            error: err.message,
+            code: err.code,
+            ...(err.details ?? {}),
+          },
+          cors,
+        );
+        return;
+      }
       if (
         err instanceof InviteError ||
         err instanceof ProjectError ||
@@ -1641,6 +1798,393 @@ export class ControlPlaneServer {
       const status = message.includes('not found') ? 404 : 400;
       sendJson(res, status, { error: message }, cors);
     }
+  }
+
+  private buildUserBoardActor(
+    claims: AuthClaims,
+    tenantId: string,
+  ): BoardActor {
+    const roleRaw = (claims.role ?? '').trim().toLowerCase();
+    const actorRole =
+      roleRaw === 'admin' || roleRaw === 'owner' ? 'owner' : 'foreman';
+    return {
+      actorId: `user:${claims.sub}`,
+      actorRole,
+      tenantId,
+    };
+  }
+
+  private async handleBoardRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: string,
+    projectId: string,
+    subPath: string,
+    actor: BoardActor,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const parsePositiveInt = (raw: string | null): number | undefined => {
+      if (!raw) return undefined;
+      const n = Number(raw);
+      return Number.isInteger(n) && n > 0 ? n : undefined;
+    };
+
+    if (method === 'GET' && subPath === '/state') {
+      const round = parsePositiveInt(url.searchParams.get('round'));
+      const state = await this.boardService.getState(actor, projectId, {
+        round,
+      });
+      sendJson(res, 200, state, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/events') {
+      const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+      const since =
+        Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+      const round = parsePositiveInt(url.searchParams.get('round'));
+      const limit = parsePositiveInt(url.searchParams.get('limit'));
+      const result = await this.boardService.readEvents(actor, projectId, {
+        since,
+        round,
+        limit,
+      });
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/events') {
+      const body = await readJsonBody<{
+        type?: 'note' | 'event.corrected';
+        message?: string;
+        corrects_seq?: number;
+        task_id?: string;
+        round?: number;
+        artifact_urls?: string[];
+        idempotency_key?: string;
+      }>(req);
+      const result = await this.boardService.postEvent(actor, projectId, {
+        type: body.type,
+        message: body.message ?? '',
+        corrects_seq: body.corrects_seq,
+        task_id: body.task_id,
+        round: body.round,
+        artifact_urls: body.artifact_urls,
+        idempotency_key: body.idempotency_key,
+      });
+      sendJson(res, result.deduplicated ? 200 : 201, result, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/wait') {
+      const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+      const since =
+        Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+      const round = parsePositiveInt(url.searchParams.get('round'));
+      const timeoutRaw = Number(
+        url.searchParams.get('timeout_sec') ??
+          url.searchParams.get('timeoutSec') ??
+          '45',
+      );
+      const result = await this.boardService.waitForEvents(actor, projectId, {
+        since,
+        round,
+        timeoutSec: Number.isFinite(timeoutRaw) ? timeoutRaw : 45,
+      });
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/stream') {
+      const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+      const since =
+        Number.isFinite(sinceRaw) && sinceRaw > 0 ? Math.floor(sinceRaw) : 0;
+      const round = parsePositiveInt(url.searchParams.get('round'));
+
+      // Enforce cross-project access check before opening SSE stream
+      const backlog = await this.boardService.readEvents(actor, projectId, {
+        since,
+        round,
+        limit: 100,
+      });
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        ...cors,
+      });
+      res.write(': connected\n\n');
+      for (const evt of backlog.events) {
+        res.write(
+          `id: ${evt.seq}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`,
+        );
+      }
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(': ping\n\n');
+        }
+      }, 20_000);
+      heartbeat.unref?.();
+      const client: BoardSseClientRecord = {
+        res,
+        tenantId: actor.tenantId,
+        projectId,
+        roundFilter: round,
+        heartbeat,
+      };
+      this.boardSseClients.add(client);
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        this.boardSseClients.delete(client);
+      });
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/tasks') {
+      const body = await readJsonBody<{
+        title?: string;
+        description?: string;
+        round?: number;
+        base_revision?: string;
+        lock_paths?: string[];
+        artifact_urls?: string[];
+        idempotency_key?: string;
+      }>(req);
+      const result = await this.boardService.createTask(actor, projectId, {
+        title: body.title ?? '',
+        description: body.description,
+        round: body.round,
+        base_revision: body.base_revision,
+        lock_paths: body.lock_paths,
+        artifact_urls: body.artifact_urls,
+        idempotency_key: body.idempotency_key,
+      });
+      sendJson(res, result.deduplicated ? 200 : 201, result, cors);
+      return;
+    }
+
+    const taskActionMatch = subPath.match(
+      /^\/tasks\/([^/]+)\/(claim|renew|release|submit|review)$/,
+    );
+    if (method === 'POST' && taskActionMatch) {
+      const taskId = decodeURIComponent(taskActionMatch[1]);
+      const action = taskActionMatch[2];
+      if (action === 'claim') {
+        const body = await readJsonBody<{
+          lease_ttl_sec?: number;
+          lock_paths?: string[];
+          idempotency_key?: string;
+        }>(req);
+        const result = await this.boardService.claimTask(
+          actor,
+          projectId,
+          taskId,
+          body,
+        );
+        sendJson(res, 200, result, cors);
+        return;
+      }
+      if (action === 'renew') {
+        const body = await readJsonBody<{
+          lease_token?: string;
+          lease_ttl_sec?: number;
+        }>(req);
+        const result = await this.boardService.renewLease(
+          actor,
+          projectId,
+          taskId,
+          {
+            lease_token: body.lease_token ?? '',
+            lease_ttl_sec: body.lease_ttl_sec,
+          },
+        );
+        sendJson(res, 200, result, cors);
+        return;
+      }
+      if (action === 'release') {
+        const body = await readJsonBody<{
+          lease_token?: string;
+          reason?: string;
+          idempotency_key?: string;
+        }>(req);
+        const result = await this.boardService.releaseTask(
+          actor,
+          projectId,
+          taskId,
+          body,
+        );
+        sendJson(res, 200, result, cors);
+        return;
+      }
+      if (action === 'submit') {
+        const body = await readJsonBody<{
+          lease_token?: string;
+          summary?: string;
+          branch?: string;
+          commit?: string;
+          submitted_revision?: string;
+          artifact_urls?: string[];
+          idempotency_key?: string;
+        }>(req);
+        const result = await this.boardService.submitTask(
+          actor,
+          projectId,
+          taskId,
+          {
+            lease_token: body.lease_token ?? '',
+            summary: body.summary ?? '',
+            branch: body.branch,
+            commit: body.commit,
+            submitted_revision: body.submitted_revision,
+            artifact_urls: body.artifact_urls,
+            idempotency_key: body.idempotency_key,
+          },
+        );
+        sendJson(res, 200, result, cors);
+        return;
+      }
+      if (action === 'review') {
+        const body = await readJsonBody<{
+          decision?: 'approved' | 'rejected' | 'cancelled';
+          note?: string;
+          reopen?: boolean;
+          idempotency_key?: string;
+        }>(req);
+        const result = await this.boardService.reviewTask(
+          actor,
+          projectId,
+          taskId,
+          {
+            decision: body.decision as 'approved' | 'rejected' | 'cancelled',
+            note: body.note,
+            reopen: body.reopen,
+            idempotency_key: body.idempotency_key,
+          },
+        );
+        sendJson(res, 200, result, cors);
+        return;
+      }
+    }
+
+    if (method === 'POST' && subPath === '/rounds') {
+      const body = await readJsonBody<{
+        action?: 'start' | 'pause' | 'resume' | 'set_budget';
+        round?: number;
+        budget_usd?: number;
+        note?: string;
+        idempotency_key?: string;
+      }>(req);
+      const result = await this.boardService.manageRound(actor, projectId, {
+        action: body.action as 'start' | 'pause' | 'resume' | 'set_budget',
+        round: body.round,
+        budget_usd: body.budget_usd,
+        note: body.note,
+        idempotency_key: body.idempotency_key,
+      });
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/locks/acquire') {
+      const body = await readJsonBody<{
+        paths?: string[];
+        task_id?: string;
+        lease_ttl_sec?: number;
+        idempotency_key?: string;
+      }>(req);
+      const result = await this.boardService.acquireLocks(actor, projectId, {
+        paths: body.paths ?? [],
+        task_id: body.task_id,
+        lease_ttl_sec: body.lease_ttl_sec,
+        idempotency_key: body.idempotency_key,
+      });
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/locks/release') {
+      const body = await readJsonBody<{
+        paths?: string[];
+        lease_token?: string;
+        task_id?: string;
+      }>(req);
+      const result = await this.boardService.releaseLocks(
+        actor,
+        projectId,
+        body,
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Board route not found' }, cors);
+  }
+
+  private async buildAccountOverview(
+    claims: AuthClaims,
+    tenantId: string,
+  ): Promise<Record<string, unknown>> {
+    const budget = await this.computeTenantBudget(claims, tenantId);
+    const projectMap = new Map<string, string>();
+
+    if (this.projectService) {
+      try {
+        const listed = await this.projectService.listProjects(tenantId);
+        for (const p of listed) {
+          projectMap.set(p.project_id, p.name);
+        }
+      } catch {
+        // Ignore unconfigured project store
+      }
+    }
+
+    const workers = this.coordinator.listWorkers(tenantId);
+    for (const w of workers) {
+      const pid = w.projectId ?? w.project_id;
+      if (pid && !projectMap.has(pid)) {
+        projectMap.set(pid, pid);
+      }
+    }
+
+    const actor = this.buildUserBoardActor(claims, tenantId);
+    const projects = [];
+    for (const [projectId, name] of projectMap.entries()) {
+      const state = await this.boardService.getState(actor, projectId);
+      const runningWorkers = workers.filter(
+        (w) =>
+          (w.projectId ?? w.project_id) === projectId &&
+          w.state !== 'stopped' &&
+          w.state !== 'unreachable',
+      ).length;
+      projects.push({
+        project_id: projectId,
+        name,
+        current_round: state.current_round,
+        paused: state.round_state.paused,
+        ...(state.round_state.budget_usd !== undefined
+          ? { round_budget_usd: state.round_state.budget_usd }
+          : {}),
+        round_spent_usd: state.round_state.spent_usd,
+        running_workers: runningWorkers,
+        open_tasks: state.counts.open,
+        in_progress_tasks: state.counts.in_progress,
+        pending_review_tasks: state.counts.pending_review,
+        head_seq: state.head_seq,
+      });
+    }
+
+    return {
+      tenant_id: tenantId,
+      max_concurrent_machines: budget.max_concurrent_machines,
+      running_machines: budget.running_machines,
+      budget_usd_monthly: budget.budget_usd_monthly,
+      spent_usd_monthly: budget.spent_usd_current_month,
+      hard_stop_triggered: budget.hard_stop_triggered,
+      projects,
+    };
   }
 
   private resolvePublicApiBase(req: IncomingMessage): string {

@@ -164,6 +164,7 @@ export interface WorkerRecord {
   auto_push_committed_only?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
+  round?: number;
   active_turn?: boolean;
   active_prompt?: ActivePromptInfo | null;
   prompt_queue?: QueuedPromptItem[];
@@ -481,6 +482,7 @@ export interface SpawnWorkerInput {
   auto_push_committed_only?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
+  round?: number;
   credential_id?: string;
   preset: MachinePreset;
   provider: MachineProviderKind;
@@ -621,4 +623,135 @@ export interface PullWorkerArtifactsDirResponse {
   dir: string;
   uploaded: PullWorkerArtifactsDirItem[];
   errors?: Array<{ path?: string; error: string }>;
+}
+
+export type BoardActorRole = 'owner' | 'foreman' | 'worker' | 'system';
+
+export interface BoardEvent {
+  seq: number;
+  timestamp: string;
+  type: string;
+  actor_id: string;
+  actor_role: BoardActorRole | string;
+  project_id?: string;
+  round?: number;
+  task_id?: string;
+  corrects_seq?: number;
+  message?: string;
+  summary?: string;
+  branch?: string;
+  commit?: string;
+  base_revision?: string;
+  submitted_revision?: string;
+  lock_paths?: string[];
+  paths?: string[];
+  artifact_urls?: string[];
+  idempotency_key?: string;
+  deduplicated?: boolean;
+}
+
+export interface BoardPathLock {
+  path: string;
+  owner_worker_id?: string;
+  owner_actor_id?: string;
+  task_id?: string;
+  lease_token?: string;
+  lease_expires_at?: string;
+  acquired_at?: string;
+}
+
+export interface BoardTask {
+  task_id: string;
+  project_id?: string;
+  round?: number;
+  title: string;
+  description?: string;
+  status: 'open' | 'claimed' | 'submitted' | 'approved' | 'rejected' | 'cancelled' | string;
+  owner_worker_id?: string;
+  owner_actor_id?: string;
+  lease_expires_at?: string;
+  summary?: string;
+  branch?: string;
+  commit?: string;
+  base_revision?: string;
+  submitted_revision?: string;
+  lock_paths?: string[];
+  artifact_urls?: string[];
+  review_decision?: string;
+  review_note?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BoardRoundState {
+  round: number;
+  paused: boolean;
+  budget_usd?: number;
+  spent_usd?: number;
+  note?: string;
+  started_at?: string;
+  updated_at?: string;
+}
+
+export interface BoardStateCounts {
+  open: number;
+  in_progress: number;
+  pending_review: number;
+  approved: number;
+  rejected: number;
+  cancelled: number;
+}
+
+export interface BoardActiveWorker {
+  worker_id: string;
+  name?: string;
+  agent?: string;
+  state?: string;
+  round?: number;
+}
+
+export interface BoardStateResponse {
+  project_id: string;
+  head_seq: number;
+  current_round: number;
+  round_state?: BoardRoundState;
+  counts: BoardStateCounts;
+  open_tasks: BoardTask[];
+  in_progress_tasks: BoardTask[];
+  pending_review_tasks: BoardTask[];
+  completed_tasks?: BoardTask[];
+  active_workers?: BoardActiveWorker[];
+  active_locks?: BoardPathLock[];
+}
+
+export interface BoardEventsResponse {
+  events: BoardEvent[];
+  head_seq: number;
+  has_more?: boolean;
+}
+
+export type BoardRoundAction = 'start' | 'pause' | 'resume' | 'set_budget';
+
+export interface AccountOverviewProject {
+  project_id: string;
+  name: string;
+  current_round: number;
+  paused: boolean;
+  round_budget_usd?: number;
+  round_spent_usd?: number;
+  running_workers: number;
+  open_tasks: number;
+  in_progress_tasks: number;
+  pending_review_tasks: number;
+  head_seq: number;
+}
+
+export interface AccountOverviewResponse {
+  tenant_id: string;
+  max_concurrent_machines: number;
+  running_machines: number;
+  budget_usd_monthly: number;
+  spent_usd_monthly: number;
+  hard_stop_triggered: boolean;
+  projects: AccountOverviewProject[];
 }

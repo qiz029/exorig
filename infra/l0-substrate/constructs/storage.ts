@@ -27,6 +27,7 @@ export interface SubstrateStorageProps {
  * - exorig-leases: Exclusive path lease locks with native DynamoDB TTL (`expires_at`)
  * - exorig-checkpoints: Semantic revision checkpoints & preview bindings
  * - exorig-workers: Logical worker entities decoupled from underlying compute
+ * - exorig-board: Per-project append-only coordination event board & atomic task leases
  */
 export class SubstrateStorage extends Construct {
   public readonly stateBucket: s3.Bucket;
@@ -38,6 +39,7 @@ export class SubstrateStorage extends Construct {
   public readonly leasesTable: dynamodb.Table;
   public readonly checkpointsTable: dynamodb.Table;
   public readonly workersTable: dynamodb.Table;
+  public readonly boardTable: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: SubstrateStorageProps) {
     super(scope, id);
@@ -214,6 +216,13 @@ export class SubstrateStorage extends Construct {
     this.workersTable.addGlobalSecondaryIndex({
       indexName: 'by-machine',
       partitionKey: { name: 'machine_id', type: dynamodb.AttributeType.STRING },
+    });
+
+    this.boardTable = new dynamodb.Table(this, 'BoardTable', {
+      ...commonTableProps,
+      tableName: 'exorig-board',
+      partitionKey: { name: 'board_pk', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
     });
   }
 }

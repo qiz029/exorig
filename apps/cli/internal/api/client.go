@@ -137,6 +137,7 @@ type Worker struct {
 	AutoPushCommittedOnly   bool           `json:"auto_push_committed_only,omitempty"`
 	AutoPushIntervalMinutes *int           `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string         `json:"auto_collect_artifacts_dir,omitempty"`
+	Round                   int            `json:"round,omitempty"`
 	PromptQueue             []QueuedPrompt `json:"prompt_queue,omitempty"`
 	GPUPaused               bool           `json:"gpu_paused"`
 }
@@ -338,6 +339,7 @@ type SpawnWorkerRequest struct {
 	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
 	AutoPushIntervalMinutes *int   `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
+	Round                   int    `json:"round,omitempty"`
 	Async                   bool   `json:"async,omitempty"`
 	OS             string `json:"os"`
 	Compute        string `json:"compute"`
@@ -1260,6 +1262,9 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	if dir := strings.TrimSpace(req.AutoCollectArtifactsDir); dir != "" {
 		payload["auto_collect_artifacts_dir"] = dir
 		payload["autoCollectArtifactsDir"] = dir
+	}
+	if req.Round > 0 {
+		payload["round"] = req.Round
 	}
 
 	var raw json.RawMessage

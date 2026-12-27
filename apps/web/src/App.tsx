@@ -5,6 +5,7 @@ import {
   Boxes,
   CheckCircle2,
   Circle,
+  ClipboardList,
   DollarSign,
   FolderGit2,
   Layers,
@@ -22,6 +23,7 @@ import { getApiBearerToken } from './auth/oidc';
 import { ExoRigApiClient } from './api/client';
 import { createEmptyLiveDataset, createInitialDemoDataset } from './api/demoData';
 import { AcpStreamPanel } from './components/AcpStreamPanel';
+import { BoardPanel } from './components/BoardPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
@@ -38,10 +40,15 @@ import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
 import { formatUsd } from './utils/numericInput';
 import type {
+  AccountOverviewResponse,
   ActivityEvent,
   AddRepoInput,
   AgentType,
   ApprovalRequest,
+  BoardEvent,
+  BoardRoundAction,
+  BoardStateResponse,
+  BoardTask,
   ByokProviderStatus,
   CreateCredentialInput,
   CreateProjectInput,
@@ -72,7 +79,7 @@ import type {
   WorkspaceBudgetUsage,
 } from './types/exorig';
 
-type ConsoleTab = 'studio' | 'checkpoints' | 'repos' | 'settings';
+type ConsoleTab = 'studio' | 'board' | 'checkpoints' | 'repos' | 'settings';
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
@@ -1358,6 +1365,11 @@ export const ConsoleShell: React.FC = () => {
       badge: projectApprovals.filter((a) => a.status === 'pending').length || undefined,
     },
     {
+      id: 'board',
+      label: 'Board',
+      icon: <ClipboardList className="w-4 h-4" />,
+    },
+    {
       id: 'checkpoints',
       label: 'Checkpoints',
       icon: <Layers className="w-4 h-4" />,
@@ -1729,6 +1741,107 @@ export const ConsoleShell: React.FC = () => {
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === 'board' && activeProject && (
+            <BoardPanel
+              projectId={activeProject.project_id}
+              projectName={activeProject.name}
+              onFetchBoardState={async (pid): Promise<BoardStateResponse> => {
+                if (apiClient) return apiClient.getBoardState(pid);
+                return {
+                  project_id: pid,
+                  head_seq: 1,
+                  current_round: 1,
+                  round_state: { round: 1, paused: false, budget_usd: 50, spent_usd: 0 },
+                  counts: { open: 0, in_progress: 0, pending_review: 0, approved: 0, rejected: 0, cancelled: 0 },
+                  open_tasks: [],
+                  in_progress_tasks: [],
+                  pending_review_tasks: [],
+                };
+              }}
+              onFetchBoardEvents={async (pid, since): Promise<{ events: BoardEvent[]; head_seq: number }> => {
+                if (apiClient) return apiClient.readBoardEvents(pid, { since });
+                return { events: [], head_seq: 0 };
+              }}
+              onSubscribeBoardStream={
+                apiClient
+                  ? (pid, since, onEv) => apiClient.subscribeBoardEvents(pid, since, onEv)
+                  : undefined
+              }
+              onPostBoardNote={async (pid, message): Promise<BoardEvent> => {
+                if (apiClient) {
+                  const res = await apiClient.postBoardEvent(pid, { type: 'note', message });
+                  notify('Posted note to project board.');
+                  return res.event;
+                }
+                return {
+                  seq: Date.now() % 10000,
+                  timestamp: new Date().toISOString(),
+                  type: 'note',
+                  actor_id: session.user.email,
+                  actor_role: 'owner',
+                  message,
+                };
+              }}
+              onCreateTask={async (pid, input): Promise<BoardTask> => {
+                if (apiClient) {
+                  const res = await apiClient.createBoardTask(pid, input);
+                  notify(`Created task ${res.task.task_id}.`);
+                  return res.task;
+                }
+                return {
+                  task_id: `tsk-${Math.random().toString(36).slice(2, 8)}`,
+                  title: input.title,
+                  description: input.description,
+                  base_revision: input.base_revision,
+                  lock_paths: input.lock_paths,
+                  status: 'open',
+                };
+              }}
+              onReviewTask={async (pid, taskId, decision, note): Promise<BoardTask> => {
+                if (apiClient) {
+                  const res = await apiClient.reviewBoardTask(pid, taskId, { decision, note });
+                  notify(`Task ${taskId} ${decision}.`);
+                  return res.task;
+                }
+                return { task_id: taskId, title: taskId, status: decision };
+              }}
+              onManageRound={async (pid, input: { action: BoardRoundAction; budget_usd?: number; note?: string }) => {
+                if (apiClient) {
+                  await apiClient.manageBoardRound(pid, input);
+                  notify(`Round updated (${input.action}).`);
+                }
+              }}
+              onReleaseLock={async (pid, path) => {
+                if (apiClient) {
+                  await apiClient.releaseBoardLocks(pid, { paths: [path] });
+                  notify(`Released lock on ${path}.`);
+                }
+              }}
+              onFetchAccountOverview={async (): Promise<AccountOverviewResponse> => {
+                if (apiClient) return apiClient.getAccountOverview();
+                return {
+                  tenant_id: budget.tenant_id,
+                  max_concurrent_machines: budget.max_concurrent_machines,
+                  running_machines: budget.running_machines,
+                  budget_usd_monthly: budget.budget_usd_monthly,
+                  spent_usd_monthly: budget.spent_usd,
+                  hard_stop_triggered: budget.hard_stop_triggered,
+                  projects: projects.map((p) => ({
+                    project_id: p.project_id,
+                    name: p.name,
+                    current_round: 1,
+                    paused: false,
+                    running_workers: workers.filter((w) => w.project_id === p.project_id && w.state === 'running').length,
+                    open_tasks: 0,
+                    in_progress_tasks: 0,
+                    pending_review_tasks: 0,
+                    head_seq: 0,
+                  })),
+                };
+              }}
+            />
           )}
 
           {activeTab === 'checkpoints' && (

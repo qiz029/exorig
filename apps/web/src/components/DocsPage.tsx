@@ -114,6 +114,8 @@ claude mcp add exorig -- exorig mcp
 - \`exorig worker logs <worker-id> --readable --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
 - \`exorig worker list --json\` / \`exorig worker stop <worker-id>\` / \`exorig worker resume <worker-id>\` / \`exorig worker delete <worker-id>\`
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
+- \`exorig board state|read|wait|watch|post [--project <id>]\` — Per-project append-only event board (auto-authenticates inside cloud workers via \`EXORIG_BOARD_TOKEN\`)
+- \`exorig board task create|claim|renew|release|submit|review\` / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
 - \`exorig skill status --json\` / \`exorig skill install --json\`
 - \`exorig upgrade --check\` / \`exorig upgrade\`
@@ -154,6 +156,19 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_pull_artifacts_dir', purpose: 'Pull all matching files (images, MP4/WebM videos, .glb/.gltf 3D models, JSON reports) from a worker directory into S3 artifacts' },
   { name: 'exorig_list_checkpoints', purpose: 'List verified semantic checkpoints for a project' },
   { name: 'exorig_export_checkpoint', purpose: 'Export a checkpoint to a dedicated exorig/cp-* GitHub Pull Request branch' },
+  { name: 'exorig_board_state', purpose: 'Read server-computed projected task board state (Open / In Progress / Pending Review)' },
+  { name: 'exorig_board_read', purpose: 'Tail append-only project board events after a sequence cursor' },
+  { name: 'exorig_board_wait', purpose: 'Block until new project board events arrive (chunked at <=45s)' },
+  { name: 'exorig_board_post', purpose: 'Append a note or correction event to the project board' },
+  { name: 'exorig_board_task_create', purpose: 'Create a new open task on the project board with optional VCS base revision and exclusive lock paths' },
+  { name: 'exorig_board_task_claim', purpose: 'Atomically claim an open task (and acquire declared exclusive path locks) with a fenced lease token' },
+  { name: 'exorig_board_task_renew', purpose: 'Renew an active task lease before expiration' },
+  { name: 'exorig_board_task_submit', purpose: 'Submit completed work for a claimed task using the valid lease token and optional submitted revision' },
+  { name: 'exorig_board_task_review', purpose: 'Approve, reject, or cancel a submitted task' },
+  { name: 'exorig_board_lock_acquire', purpose: 'Atomically acquire exclusive board locks on normalized non-mergeable file paths' },
+  { name: 'exorig_board_lock_release', purpose: 'Release exclusive board path locks by path, task, or lease token' },
+  { name: 'exorig_board_round', purpose: 'Start, pause, resume, or set USD spend budget for a project board round' },
+  { name: 'exorig_account_overview', purpose: 'Inspect global machine concurrency cap, monthly spend, and cross-project board rollups' },
 ];
 
 const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
@@ -177,6 +192,11 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig worker artifacts / pull-artifacts <id> --dir <dir>', description: 'List preview artifacts or pull single files / entire folders directly from a running worker' },
   { cmd: 'exorig artifact upload-dir <dir> --worker <id> [--ext ...]', description: 'Batch-upload matching local files (PNG, MP4, GLB, JSON reports) via presigned URLs' },
   { cmd: 'exorig worker list / stop / resume / delete', description: 'Inspect, snapshot-stop, async-resume, and delete cloud agent machines' },
+  { cmd: 'exorig board state / read / wait / watch / post', description: 'Coordinate multiple workers via per-project append-only event board (auto-auth inside workers)' },
+  { cmd: 'exorig board task create|claim|renew|submit|review', description: 'Atomic leased task handoff with VCS revision tracking (--base-rev/--rev), --lock paths, and approval review' },
+  { cmd: 'exorig board lock acquire|release --path <p>...', description: 'Acquire or release atomic exclusive file locks on non-mergeable project paths' },
+  { cmd: 'exorig board round start|pause|resume|budget', description: 'Manage project rounds and per-round USD spend caps' },
+  { cmd: 'exorig account overview --json', description: 'Read-only global machine cap, monthly spend, and cross-project rollups' },
   { cmd: 'exorig desktop open <id> [--no-browser]', description: 'Open an interactive Windows GPU remote desktop session in your browser (alias: dcv open)' },
   { cmd: 'exorig checkpoint list / export', description: 'Inspect checkpoints and open GitHub Pull Requests on exorig/cp-* branches' },
   { cmd: 'exorig skill status / install', description: 'Verify or reinstall the embedded exorig-setup agent skill across local editors' },

@@ -354,6 +354,7 @@ func (s *Server) listTools() []toolDefinition {
 					"auto_push_committed_only":   map[string]any{"type": "boolean", "description": "When auto-pushing, push only committed changes"},
 					"auto_push_interval_minutes": map[string]any{"type": "integer", "description": "Optional periodic auto-push interval in minutes (default 15, 0 to disable)"},
 					"auto_collect_artifacts_dir": map[string]any{"type": "string", "description": "Optional container directory to automatically collect artifacts from after each completed turn"},
+					"round":                      map[string]any{"type": "integer", "description": "Optional project board round number to bind this worker to"},
 					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
 				},
 			},
@@ -581,6 +582,191 @@ func (s *Server) listTools() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "exorig_board_state",
+			Description: "Fetch server-computed projected task board state (open, in_progress, pending_review, completed, round state) for a project.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string", "description": "Project ID (defaults to EXORIG_PROJECT_ID inside workers)"},
+					"round":      map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_read",
+			Description: "Read append-only project board events after a sequence number.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id": map[string]any{"type": "string"},
+					"since":      map[string]any{"type": "integer"},
+					"round":      map[string]any{"type": "integer"},
+					"limit":      map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_wait",
+			Description: "Block until new project board events arrive after since (chunked ALB-safe at <=45s).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id":  map[string]any{"type": "string"},
+					"since":       map[string]any{"type": "integer"},
+					"round":       map[string]any{"type": "integer"},
+					"timeout_sec": map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_post",
+			Description: "Append a note or event.corrected entry to the project board (rejects secrets and inline binaries).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"message"},
+				"properties": map[string]any{
+					"project_id":      map[string]any{"type": "string"},
+					"message":         map[string]any{"type": "string"},
+					"corrects_seq":    map[string]any{"type": "integer"},
+					"task_id":         map[string]any{"type": "string"},
+					"round":           map[string]any{"type": "integer"},
+					"artifact_urls":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"idempotency_key": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_task_create",
+			Description: "Create a new open task on the project board with optional VCS base revision and exclusive file lock paths (owner/foreman only).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"title"},
+				"properties": map[string]any{
+					"project_id":      map[string]any{"type": "string"},
+					"title":           map[string]any{"type": "string"},
+					"description":     map[string]any{"type": "string"},
+					"round":           map[string]any{"type": "integer"},
+					"base_revision":   map[string]any{"type": "string"},
+					"lock_paths":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"artifact_urls":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"idempotency_key": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_task_claim",
+			Description: "Atomically claim an open task (and acquire any declared or requested exclusive lock_paths) to obtain a fenced lease token.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id"},
+				"properties": map[string]any{
+					"project_id":      map[string]any{"type": "string"},
+					"task_id":         map[string]any{"type": "string"},
+					"lease_ttl_sec":   map[string]any{"type": "integer"},
+					"lock_paths":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"idempotency_key": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_task_renew",
+			Description: "Renew an active task lease before expiry using the held lease token.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "lease_token"},
+				"properties": map[string]any{
+					"project_id":    map[string]any{"type": "string"},
+					"task_id":       map[string]any{"type": "string"},
+					"lease_token":   map[string]any{"type": "string"},
+					"lease_ttl_sec": map[string]any{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_task_submit",
+			Description: "Submit completed work for a claimed task using the valid fenced lease token (with optional submitted_revision).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "lease_token", "summary"},
+				"properties": map[string]any{
+					"project_id":         map[string]any{"type": "string"},
+					"task_id":            map[string]any{"type": "string"},
+					"lease_token":        map[string]any{"type": "string"},
+					"summary":            map[string]any{"type": "string"},
+					"branch":             map[string]any{"type": "string"},
+					"commit":             map[string]any{"type": "string"},
+					"submitted_revision": map[string]any{"type": "string"},
+					"artifact_urls":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"idempotency_key":    map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_lock_acquire",
+			Description: "Atomically acquire exclusive board locks on one or more normalized non-mergeable file paths.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"paths"},
+				"properties": map[string]any{
+					"project_id":      map[string]any{"type": "string"},
+					"paths":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"task_id":         map[string]any{"type": "string"},
+					"lease_ttl_sec":   map[string]any{"type": "integer"},
+					"idempotency_key": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_lock_release",
+			Description: "Release exclusive board locks by paths, task_id, and/or lease_token.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project_id":  map[string]any{"type": "string"},
+					"paths":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"task_id":     map[string]any{"type": "string"},
+					"lease_token": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_task_review",
+			Description: "Approve, reject (optionally reopening), or cancel a submitted task (owner/foreman only).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"task_id", "decision"},
+				"properties": map[string]any{
+					"project_id":      map[string]any{"type": "string"},
+					"task_id":         map[string]any{"type": "string"},
+					"decision":        map[string]any{"type": "string", "enum": []string{"approved", "rejected", "cancelled"}},
+					"note":            map[string]any{"type": "string"},
+					"reopen":          map[string]any{"type": "boolean"},
+					"idempotency_key": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_board_round",
+			Description: "Start, pause, resume, or set USD budget for a project board round (owner/foreman only).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"action"},
+				"properties": map[string]any{
+					"project_id":      map[string]any{"type": "string"},
+					"action":          map[string]any{"type": "string", "enum": []string{"start", "pause", "resume", "set_budget"}},
+					"round":           map[string]any{"type": "integer"},
+					"budget_usd":      map[string]any{"type": "number"},
+					"note":            map[string]any{"type": "string"},
+					"idempotency_key": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_account_overview",
+			Description: "Fetch read-only account overview with global machine cap, monthly budget, and cross-project board rollups.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
 	}
 }
 
@@ -627,7 +813,58 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 }
 
+func (s *Server) loadBoardClient(ctx context.Context) (*api.Client, error) {
+	if client, _, err := s.loadClient(ctx); err == nil {
+		return client, nil
+	}
+	boardToken := strings.TrimSpace(s.opts.Getenv("EXORIG_BOARD_TOKEN"))
+	if boardToken == "" {
+		_, _, err := s.loadClient(ctx)
+		return nil, err
+	}
+	baseURL := strings.TrimSpace(s.opts.Getenv("EXORIG_BOARD_API_URL"))
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(s.opts.Getenv("EXORIG_API_URL"))
+	}
+	if baseURL == "" {
+		baseURL = config.DefaultAPIBaseURL
+	}
+	client := api.NewClient(baseURL, boardToken, "")
+	if s.opts.HTTPClient != nil {
+		client.HTTPClient = s.opts.HTTPClient
+	}
+	return client, nil
+}
+
+func (s *Server) resolveBoardProjectID(args map[string]any) (string, error) {
+	pid := strings.TrimSpace(strArg(args, "project_id", ""))
+	if pid == "" {
+		pid = strings.TrimSpace(s.opts.Getenv("EXORIG_PROJECT_ID"))
+	}
+	if pid == "" {
+		return "", errors.New("project_id is required (or set EXORIG_PROJECT_ID)")
+	}
+	return pid, nil
+}
+
+func strSliceArg(m map[string]any, key string) []string {
+	raw, ok := m[key].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, it := range raw {
+		if s, ok := it.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
+}
+
 func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	if strings.HasPrefix(name, "exorig_board_") {
+		return s.dispatchBoardTool(ctx, name, args)
+	}
 	client, sess, err := s.loadClient(ctx)
 	if err != nil {
 		return nil, err
@@ -857,6 +1094,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
 			AutoPushIntervalMinutes: optIntArg(args, "auto_push_interval_minutes"),
 			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
+			Round:                   intArg(args, "round", 0),
 			Async:                 true,
 			OS:                    osName,
 			Compute:               compute,
@@ -1168,8 +1406,181 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			TargetGitURL:    strArg(args, "target_git_url", ""),
 		})
 
+	case "exorig_account_overview":
+		return client.GetAccountOverview(ctx)
+
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
+	}
+}
+
+func (s *Server) dispatchBoardTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	client, err := s.loadBoardClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pid, err := s.resolveBoardProjectID(args)
+	if err != nil {
+		return nil, err
+	}
+	switch name {
+	case "exorig_board_state":
+		return client.GetBoardState(ctx, pid, intArg(args, "round", 0))
+	case "exorig_board_read":
+		return client.ReadBoardEvents(ctx, pid, intArg(args, "since", 0), intArg(args, "round", 0), intArg(args, "limit", 100))
+	case "exorig_board_wait":
+		since := intArg(args, "since", 0)
+		round := intArg(args, "round", 0)
+		totalSec := intArg(args, "timeout_sec", 45)
+		if totalSec > 300 {
+			totalSec = 300
+		}
+		deadline := s.opts.Now().Add(time.Duration(totalSec) * time.Second)
+		var last *api.BoardWaitResponse
+		for {
+			rem := int(deadline.Sub(s.opts.Now()).Seconds())
+			if rem <= 0 {
+				if last != nil {
+					return last, nil
+				}
+				return &api.BoardWaitResponse{HeadSeq: since, TimedOut: true}, nil
+			}
+			chunk := rem
+			if chunk > 45 {
+				chunk = 45
+			}
+			resp, werr := client.WaitBoardEvents(ctx, pid, since, round, chunk)
+			if werr != nil {
+				return nil, werr
+			}
+			last = resp
+			if !resp.TimedOut || len(resp.Events) > 0 {
+				return resp, nil
+			}
+		}
+	case "exorig_board_post":
+		msg := strings.TrimSpace(strArg(args, "message", ""))
+		if msg == "" {
+			return nil, errors.New("message is required")
+		}
+		corrects := intArg(args, "corrects_seq", 0)
+		evType := "note"
+		if corrects > 0 {
+			evType = "event.corrected"
+		}
+		return client.PostBoardEvent(ctx, pid, api.BoardPostEventRequest{
+			Type:           evType,
+			Message:        msg,
+			CorrectsSeq:    corrects,
+			TaskID:         strArg(args, "task_id", ""),
+			Round:          intArg(args, "round", 0),
+			ArtifactURLs:   strSliceArg(args, "artifact_urls"),
+			IdempotencyKey: strArg(args, "idempotency_key", ""),
+		})
+	case "exorig_board_task_create":
+		title := strings.TrimSpace(strArg(args, "title", ""))
+		if title == "" {
+			return nil, errors.New("title is required")
+		}
+		return client.CreateBoardTask(ctx, pid, api.BoardTaskCreateRequest{
+			Title:          title,
+			Description:    strArg(args, "description", ""),
+			Round:          intArg(args, "round", 0),
+			BaseRevision:   strArg(args, "base_revision", ""),
+			LockPaths:      strSliceArg(args, "lock_paths"),
+			ArtifactURLs:   strSliceArg(args, "artifact_urls"),
+			IdempotencyKey: strArg(args, "idempotency_key", ""),
+		})
+	case "exorig_board_task_claim":
+		tid := strings.TrimSpace(strArg(args, "task_id", ""))
+		if tid == "" {
+			return nil, errors.New("task_id is required")
+		}
+		return client.ClaimBoardTask(ctx, pid, tid, api.BoardTaskClaimRequest{
+			LeaseTTLSec:    intArg(args, "lease_ttl_sec", 600),
+			LockPaths:      strSliceArg(args, "lock_paths"),
+			IdempotencyKey: strArg(args, "idempotency_key", ""),
+		})
+	case "exorig_board_task_renew":
+		tid := strings.TrimSpace(strArg(args, "task_id", ""))
+		tok := strings.TrimSpace(strArg(args, "lease_token", ""))
+		if tid == "" || tok == "" {
+			return nil, errors.New("task_id and lease_token are required")
+		}
+		return client.RenewBoardTask(ctx, pid, tid, api.BoardTaskRenewRequest{
+			LeaseToken:  tok,
+			LeaseTTLSec: intArg(args, "lease_ttl_sec", 600),
+		})
+	case "exorig_board_task_submit":
+		tid := strings.TrimSpace(strArg(args, "task_id", ""))
+		tok := strings.TrimSpace(strArg(args, "lease_token", ""))
+		sum := strings.TrimSpace(strArg(args, "summary", ""))
+		if tid == "" || tok == "" || sum == "" {
+			return nil, errors.New("task_id, lease_token, and summary are required")
+		}
+		return client.SubmitBoardTask(ctx, pid, tid, api.BoardTaskSubmitRequest{
+			LeaseToken:        tok,
+			Summary:           sum,
+			Branch:            strArg(args, "branch", ""),
+			Commit:            strArg(args, "commit", ""),
+			SubmittedRevision: strArg(args, "submitted_revision", ""),
+			ArtifactURLs:      strSliceArg(args, "artifact_urls"),
+			IdempotencyKey:    strArg(args, "idempotency_key", ""),
+		})
+	case "exorig_board_lock_acquire":
+		paths := strSliceArg(args, "paths")
+		if len(paths) == 0 {
+			return nil, errors.New("paths must be a non-empty array of strings")
+		}
+		return client.AcquireBoardLocks(ctx, pid, api.BoardLockAcquireRequest{
+			Paths:          paths,
+			TaskID:         strArg(args, "task_id", ""),
+			LeaseTTLSec:    intArg(args, "lease_ttl_sec", 600),
+			IdempotencyKey: strArg(args, "idempotency_key", ""),
+		})
+	case "exorig_board_lock_release":
+		return client.ReleaseBoardLocks(ctx, pid, api.BoardLockReleaseRequest{
+			Paths:      strSliceArg(args, "paths"),
+			TaskID:     strArg(args, "task_id", ""),
+			LeaseToken: strArg(args, "lease_token", ""),
+		})
+	case "exorig_board_task_review":
+		tid := strings.TrimSpace(strArg(args, "task_id", ""))
+		dec := strings.TrimSpace(strArg(args, "decision", ""))
+		if tid == "" || dec == "" {
+			return nil, errors.New("task_id and decision are required")
+		}
+		var reopenPtr *bool
+		if _, exists := args["reopen"]; exists {
+			b := boolArg(args, "reopen", true)
+			reopenPtr = &b
+		}
+		return client.ReviewBoardTask(ctx, pid, tid, api.BoardTaskReviewRequest{
+			Decision:       dec,
+			Note:           strArg(args, "note", ""),
+			Reopen:         reopenPtr,
+			IdempotencyKey: strArg(args, "idempotency_key", ""),
+		})
+	case "exorig_board_round":
+		act := strings.TrimSpace(strArg(args, "action", ""))
+		if act == "" {
+			return nil, errors.New("action is required")
+		}
+		var budgetPtr *float64
+		if rawBudget, ok := args["budget_usd"]; ok && rawBudget != nil {
+			if f, ok := rawBudget.(float64); ok && f >= 0 {
+				budgetPtr = &f
+			}
+		}
+		return client.ManageBoardRound(ctx, pid, api.BoardRoundRequest{
+			Action:         act,
+			Round:          intArg(args, "round", 0),
+			BudgetUSD:      budgetPtr,
+			Note:           strArg(args, "note", ""),
+			IdempotencyKey: strArg(args, "idempotency_key", ""),
+		})
+	default:
+		return nil, fmt.Errorf("unknown board tool %q", name)
 	}
 }
 

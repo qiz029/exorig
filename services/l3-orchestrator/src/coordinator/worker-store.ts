@@ -107,6 +107,8 @@ export interface PersistedWorkerState {
   desktopUser?: string;
   /** Internal-only remote desktop password persisted in KMS-encrypted DynamoDB. NEVER expose on WorkerRecord. */
   desktopPassword?: string;
+  /** Internal-only worker-scoped board token (`exb_...`). NEVER expose on WorkerRecord. */
+  boardToken?: string;
   lastMeteredAt?: string;
   totalBilledSeconds?: number;
   estimatedCostUsd?: number;
@@ -171,6 +173,9 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     tenantId: record.tenantId,
     ...(record.projectId ? { projectId: record.projectId } : {}),
     ...(record.project_id ? { project_id: record.project_id } : {}),
+    ...(typeof record.round === 'number' && Number.isFinite(record.round)
+      ? { round: record.round }
+      : {}),
     ...(record.credentialId ? { credentialId: record.credentialId } : {}),
     ...(record.credential_id ? { credential_id: record.credential_id } : {}),
     ...(record.credential_label
@@ -424,6 +429,9 @@ export class DynamoDbWorkerStore implements WorkerStore {
     if (bounded.desktopPassword) {
       item.desktop_password = bounded.desktopPassword;
     }
+    if (bounded.boardToken) {
+      item.board_token = bounded.boardToken;
+    }
     if (bounded.lastMeteredAt) {
       item.last_metered_at = bounded.lastMeteredAt;
     }
@@ -602,6 +610,8 @@ export class DynamoDbWorkerStore implements WorkerStore {
         typeof raw.desktop_password === 'string'
           ? raw.desktop_password
           : undefined,
+      boardToken:
+        typeof raw.board_token === 'string' ? raw.board_token : undefined,
       lastMeteredAt:
         typeof raw.last_metered_at === 'string'
           ? raw.last_metered_at

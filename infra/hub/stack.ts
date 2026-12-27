@@ -38,6 +38,7 @@ export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
   readonly leasesTable: dynamodb.ITable;
   readonly checkpointsTable: dynamodb.ITable;
   readonly workersTable: dynamodb.ITable;
+  readonly boardTable?: dynamodb.ITable;
 
   readonly hubSecurityGroup: ec2.ISecurityGroup;
   readonly workerSecurityGroup: ec2.ISecurityGroup;
@@ -213,6 +214,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     props.leasesTable.grantReadWriteData(this.hubRole);
     props.checkpointsTable.grantReadWriteData(this.hubRole);
     props.workersTable.grantReadWriteData(this.hubRole);
+    props.boardTable?.grantReadWriteData(this.hubRole);
 
     // L0 S3 buckets & KMS key
     props.stateBucket.grantReadWrite(this.hubRole);

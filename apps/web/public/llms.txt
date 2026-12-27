@@ -78,6 +78,19 @@ claude mcp add exorig -- exorig mcp
 - `exorig_pull_artifacts_dir` — Pull all matching files from a directory inside a worker container into S3 artifacts
 - `exorig_list_checkpoints` — List verified workspace checkpoints
 - `exorig_export_checkpoint` — Export a checkpoint to a dedicated `exorig/cp-*` GitHub Pull Request branch
+- `exorig_board_state` — Fetch server-computed projected task board state (open, in_progress, pending_review, round state)
+- `exorig_board_read` — Read append-only project board events after a sequence cursor
+- `exorig_board_wait` — Block until new project board events arrive
+- `exorig_board_post` — Append a note or `event.corrected` entry to the project board
+- `exorig_board_task_create` — Create a new open task on the project board with optional VCS base revision and exclusive file lock paths (owner/foreman)
+- `exorig_board_task_claim` — Atomically claim an open task (and acquire declared exclusive lock paths) to obtain a fenced lease token
+- `exorig_board_task_renew` — Renew an active task lease
+- `exorig_board_task_submit` — Submit completed work for a claimed task (fenced by lease token, optional submitted revision)
+- `exorig_board_task_review` — Approve, reject, or cancel a submitted task (owner/foreman)
+- `exorig_board_lock_acquire` — Atomically acquire exclusive board locks on normalized non-mergeable file paths
+- `exorig_board_lock_release` — Release exclusive board path locks
+- `exorig_board_round` — Start, pause, resume, or set budget for a project board round
+- `exorig_account_overview` — Read-only cross-project board and global machine cap summary
 
 ## CLI Command Overview
 
@@ -138,6 +151,23 @@ exorig worker delete <worker-id>
 exorig desktop open <worker-id> [--no-browser]
 exorig checkpoint list --json
 exorig checkpoint export <checkpoint-id> --policy manifest-pointer
+
+# Per-project append-only event board & atomic worker tasks (auto-auths via EXORIG_BOARD_TOKEN inside workers)
+exorig board state [--project <project-id>] [--round <n>] --json
+exorig board read [--project <project-id>] [--since <seq>] --json
+exorig board wait [--project <project-id>] [--since <seq>] [--timeout 30m] --json
+exorig board watch [--project <project-id>] [--since <seq>] --json
+exorig board post [--project <project-id>] --message "..." [--corrects <seq>] --json
+exorig board task create [--project <project-id>] --title "..." [--desc "..."] [--base-rev <rev>] [--lock <path>...] --json
+exorig board task claim <task-id> [--ttl 600] [--lock <path>...] --json
+exorig board task renew <task-id> --lease <token> [--ttl 600] --json
+exorig board task release <task-id> [--lease <token>] [--reason "..."] --json
+exorig board task submit <task-id> --lease <token> --summary "..." [--branch ...] [--rev <rev>] --json
+exorig board task review <task-id> --decision approved|rejected|cancelled [--note "..."] --json
+exorig board lock acquire --path <path>... [--task <id>] [--ttl 600] --json
+exorig board lock release [--path <path>...] [--task <id>] [--lease <token>] --json
+exorig board round start|pause|resume|budget [--round <n>] [--budget-usd 50] --json
+exorig account overview --json
 
 # Self-upgrade & embedded skill management
 exorig version --json

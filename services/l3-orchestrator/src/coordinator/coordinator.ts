@@ -13,6 +13,10 @@ import {
   type McpServerConfig,
 } from '../acp/index.js';
 import { ArtifactError, type ArtifactService } from '../artifacts/index.js';
+import type {
+  BoardActiveWorkerSummary,
+  BoardService,
+} from '../board/index.js';
 import {
   awsEc2HourlyRateUsd,
   ebsMonthlyStorageUsd,
@@ -58,6 +62,7 @@ export interface CreateWorkerInput {
   workerId?: string;
   tenantId: string;
   projectId?: string;
+  round?: number;
   credentialId?: string;
   credentialLabel?: string;
   agentProfile: AgentProfileId;
@@ -246,6 +251,8 @@ export interface CoordinatorConfig {
   snapshotStore: SnapshotIndexStore;
   workerStore?: WorkerStore;
   artifactService?: ArtifactService;
+  boardService?: BoardService;
+  publicApiBaseUrl?: string;
   adapterRegistry?: AdapterRegistry;
   snapshotBucket?: string;
   stopGpuOnApproval?: boolean;
@@ -543,6 +550,7 @@ interface WorkerRuntime {
   sidecarHttpUrl?: string;
   sidecarWsUrl?: string;
   sidecarAuthToken?: string;
+  boardToken?: string;
   privateIp?: string;
   desktopUser?: string;
   desktopPassword?: string;
@@ -699,6 +707,12 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly snapshotStore: SnapshotIndexStore;
   private readonly workerStore: WorkerStore;
   private artifactService?: ArtifactService;
+  private boardService?: BoardService;
+  private publicApiBaseUrl: string;
+  private readonly boardTokens = new Map<
+    string,
+    { tenantId: string; projectId: string; workerId: string }
+  >();
   private readonly adapterRegistry: AdapterRegistry;
   private readonly snapshotBucket: string;
   private readonly stopGpuOnApproval: boolean;
@@ -731,6 +745,12 @@ export class CoordinatorEngine extends EventEmitter {
     this.snapshotStore = config.snapshotStore;
     this.workerStore = config.workerStore ?? new InMemoryWorkerStore();
     this.artifactService = config.artifactService;
+    this.boardService = config.boardService;
+    this.publicApiBaseUrl = (
+      config.publicApiBaseUrl ?? 'https://api.exorig.dev'
+    )
+      .trim()
+      .replace(/\/+$/, '');
     this.adapterRegistry = config.adapterRegistry ?? defaultAdapterRegistry;
     this.snapshotBucket = config.snapshotBucket ?? 'exorig-state';
     this.stopGpuOnApproval = config.stopGpuOnApproval ?? true;
@@ -756,6 +776,51 @@ export class CoordinatorEngine extends EventEmitter {
 
   setArtifactService(service: ArtifactService): void {
     this.artifactService = service;
+  }
+
+  setBoardService(service: BoardService, publicApiBaseUrl?: string): void {
+    this.boardService = service;
+    if (publicApiBaseUrl && publicApiBaseUrl.trim().length > 0) {
+      this.publicApiBaseUrl = publicApiBaseUrl.trim().replace(/\/+$/, '');
+    }
+  }
+
+  resolveBoardToken(
+    token: string,
+  ): { tenantId: string; projectId: string; workerId: string } | undefined {
+    const entry = this.boardTokens.get(token);
+    if (!entry) return undefined;
+    const rt = this.workers.get(entry.workerId);
+    if (!rt || rt.boardToken !== token) {
+      this.boardTokens.delete(token);
+      return undefined;
+    }
+    return entry;
+  }
+
+  listProjectActiveWorkersForBoard(
+    tenantId: string,
+    projectId: string,
+  ): BoardActiveWorkerSummary[] {
+    const out: BoardActiveWorkerSummary[] = [];
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== tenantId) continue;
+      const wProject = rt.record.projectId ?? rt.record.project_id;
+      if (wProject !== projectId) continue;
+      if (rt.record.state === 'stopped') continue;
+      out.push({
+        worker_id: rt.record.workerId,
+        agent_profile: rt.record.agentProfile,
+        agent: rt.record.agentProfile,
+        state: rt.record.state,
+        active_turn: Boolean(rt.activeTurn),
+        ...(rt.record.round !== undefined ? { round: rt.record.round } : {}),
+        ...(rt.record.lastPushedBranch
+          ? { last_pushed_branch: rt.record.lastPushedBranch }
+          : {}),
+      });
+    }
+    return out;
   }
 
   /**
@@ -802,6 +867,7 @@ export class CoordinatorEngine extends EventEmitter {
         sidecarHttpUrl: item.sidecarHttpUrl,
         sidecarWsUrl,
         sidecarAuthToken: item.sidecarAuthToken,
+        boardToken: item.boardToken,
         privateIp: item.privateIp,
         desktopUser: item.desktopUser,
         desktopPassword: item.desktopPassword,
@@ -816,6 +882,14 @@ export class CoordinatorEngine extends EventEmitter {
         lastSidecarEventIndex: 0,
       };
       this.workers.set(record.workerId, rt);
+      const hydratedProjectId = record.projectId ?? record.project_id;
+      if (rt.boardToken && hydratedProjectId) {
+        this.boardTokens.set(rt.boardToken, {
+          tenantId: record.tenantId,
+          projectId: hydratedProjectId,
+          workerId: record.workerId,
+        });
+      }
       loaded++;
 
       if (
@@ -1113,6 +1187,34 @@ export class CoordinatorEngine extends EventEmitter {
             this.emitWorkerEvent(rt, 'worker_unreachable', {
               reason: failCause || 'unreachable',
             });
+            const unreachableProjectId =
+              rt.record.project_id ?? rt.record.projectId;
+            if (this.boardService && unreachableProjectId) {
+              await this.boardService
+                .emitSystemEvent(
+                  rt.record.tenantId,
+                  unreachableProjectId,
+                  'system.worker_unreachable',
+                  `Worker ${rt.record.workerId} marked unreachable (${failCause || 'health_check_failed_3x'})`,
+                  {
+                    round: rt.record.round,
+                    data: {
+                      worker_id: rt.record.workerId,
+                      reason: failCause || 'unreachable',
+                    },
+                  },
+                )
+                .catch(() => undefined);
+              await this.boardService
+                .releaseLeasesForWorker(
+                  rt.record.tenantId,
+                  unreachableProjectId,
+                  rt.record.workerId,
+                  'worker_unreachable',
+                  nowMs,
+                )
+                .catch(() => undefined);
+            }
             await this.persistWorker(rt).catch(() => undefined);
           } else {
             this.appendLog(
@@ -1129,6 +1231,10 @@ export class CoordinatorEngine extends EventEmitter {
       if (this.recordUsageUsd) {
         await this.meterWorkerUsage(rt, nowMs, false);
       }
+    }
+
+    if (this.boardService) {
+      await this.boardService.reclaimAllExpiredLeases(nowMs).catch(() => undefined);
     }
   }
 
@@ -1302,6 +1408,11 @@ export class CoordinatorEngine extends EventEmitter {
       ...(input.projectId
         ? { projectId: input.projectId, project_id: input.projectId }
         : {}),
+      ...(typeof input.round === 'number' &&
+      Number.isInteger(input.round) &&
+      input.round > 0
+        ? { round: input.round }
+        : {}),
       ...(input.credentialId
         ? {
             credentialId: input.credentialId,
@@ -1351,6 +1462,9 @@ export class CoordinatorEngine extends EventEmitter {
 
     const defaultWorkerCwd =
       input.machineSpec.os === 'windows' ? 'C:\\workspace' : this.defaultCwd;
+    const boardToken = input.projectId
+      ? `exb_${crypto.randomBytes(16).toString('hex')}`
+      : undefined;
     const rt: WorkerRuntime = {
       record,
       cwd: input.cwd ?? defaultWorkerCwd,
@@ -1362,11 +1476,19 @@ export class CoordinatorEngine extends EventEmitter {
       artifactUrls: [],
       pendingDeferreds: new Map(),
       sidecarAuthToken: input.sidecarAuthToken ?? this.sidecarAuthToken,
+      ...(boardToken ? { boardToken } : {}),
       logs: [],
       lastLogSeq: 0,
       lastSidecarEventIndex: 0,
     };
     this.workers.set(workerId, rt);
+    if (boardToken && input.projectId) {
+      this.boardTokens.set(boardToken, {
+        tenantId: input.tenantId,
+        projectId: input.projectId,
+        workerId,
+      });
+    }
 
     if (input.async) {
       this.setBootPhase(rt, 'provisioning_machine');
@@ -2382,6 +2504,27 @@ export class CoordinatorEngine extends EventEmitter {
       ...(result.pr_url ? { pr_url: result.pr_url } : {}),
     });
 
+    const pushProjectId = rt.record.project_id ?? rt.record.projectId;
+    if (status === 'pushed' && this.boardService && pushProjectId) {
+      await this.boardService
+        .emitSystemEvent(
+          tenantId,
+          pushProjectId,
+          'system.worker_pushed',
+          `Worker ${workerId} pushed ${pushedBranch} (${commitSha || 'n/a'})${result.pr_url ? ` PR: ${result.pr_url}` : ''}`,
+          {
+            round: rt.record.round,
+            data: {
+              worker_id: workerId,
+              branch: pushedBranch,
+              commit_sha: commitSha,
+              ...(result.pr_url ? { pr_url: result.pr_url } : {}),
+            },
+          },
+        )
+        .catch(() => undefined);
+    }
+
     return result;
   }
 
@@ -2945,6 +3088,32 @@ export class CoordinatorEngine extends EventEmitter {
     this.emitWorkerEvent(rt, 'worker_stopped', {
       reason: options?.reason ?? 'stopped',
     });
+    const stopProjectId = rt.record.project_id ?? rt.record.projectId;
+    if (this.boardService && stopProjectId) {
+      await this.boardService
+        .emitSystemEvent(
+          tenantId,
+          stopProjectId,
+          'system.worker_stopped',
+          `Worker ${workerId} stopped (${options?.reason ?? 'stopped'})`,
+          {
+            round: rt.record.round,
+            data: {
+              worker_id: workerId,
+              reason: options?.reason ?? 'stopped',
+            },
+          },
+        )
+        .catch(() => undefined);
+      await this.boardService
+        .releaseLeasesForWorker(
+          tenantId,
+          stopProjectId,
+          workerId,
+          options?.reason ?? 'worker_stopped',
+        )
+        .catch(() => undefined);
+    }
     return this.toLivePublicWorkerRecord(rt);
   }
 
@@ -2957,6 +3126,9 @@ export class CoordinatorEngine extends EventEmitter {
     if (rt.record.machineId) {
       await this.destroyMachineGracefully(rt.record.machineId);
       rt.record.machineId = undefined;
+    }
+    if (rt.boardToken) {
+      this.boardTokens.delete(rt.boardToken);
     }
     this.workers.delete(workerId);
     try {
@@ -3245,8 +3417,19 @@ export class CoordinatorEngine extends EventEmitter {
       // Real cloud sidecar bootstrap sequence (strict order: creds -> workspace/bootstrap -> snapshot/restore)
       // so workspace overlays apply cleanly onto freshly cloned repos and injected credentials are never overwritten.
       if (rt.sidecarHttpUrl) {
-        // 1. Inject fresh decrypted credentials
+        // 1. Inject fresh decrypted credentials + worker-scoped board env vars
         const credId = rt.record.credential_id ?? rt.record.credentialId;
+        const boardProjectId = rt.record.project_id ?? rt.record.projectId;
+        const boardEnv =
+          rt.boardToken && boardProjectId
+            ? {
+                EXORIG_BOARD_API_URL: this.publicApiBaseUrl,
+                EXORIG_BOARD_TOKEN: rt.boardToken,
+                EXORIG_PROJECT_ID: boardProjectId,
+                EXORIG_WORKER_ID: rt.record.workerId,
+              }
+            : undefined;
+        let injectedCreds = false;
         if (credId && this.resolveCredentialPayload) {
           const payload = await this.resolveCredentialPayload(
             rt.record.tenantId,
@@ -3258,7 +3441,7 @@ export class CoordinatorEngine extends EventEmitter {
               payload.auth_mode === 'api_key'
                 ? 'api_key'
                 : 'oauth_subscription';
-            await this.postSidecarJson(
+            await this.postSidecarJsonResponse(
               rt.sidecarHttpUrl,
               '/credentials',
               rt.sidecarAuthToken,
@@ -3266,9 +3449,24 @@ export class CoordinatorEngine extends EventEmitter {
                 provider: payload.provider,
                 auth_mode: sidecarAuthMode,
                 secret_payload: payload.secret_value,
+                ...(boardEnv ? { board_env: boardEnv } : {}),
               },
+              [
+                payload.secret_value,
+                ...(rt.boardToken ? [rt.boardToken] : []),
+              ],
             );
+            injectedCreds = true;
           }
+        }
+        if (!injectedCreds && boardEnv) {
+          await this.postSidecarJsonResponse(
+            rt.sidecarHttpUrl,
+            '/credentials',
+            rt.sidecarAuthToken,
+            { board_env: boardEnv },
+            rt.boardToken ? [rt.boardToken] : undefined,
+          );
         }
 
         // 2. Clone clean base repo(s) from GitHub
@@ -3443,6 +3641,25 @@ export class CoordinatorEngine extends EventEmitter {
         rt.lastMeteredAtMs = rt.lastMeteredAtMs ?? Date.now();
       }
       await this.persistWorker(rt);
+      const startedProjectId = rt.record.project_id ?? rt.record.projectId;
+      if (this.boardService && startedProjectId) {
+        await this.boardService
+          .emitSystemEvent(
+            rt.record.tenantId,
+            startedProjectId,
+            'system.worker_started',
+            `Worker ${rt.record.workerId} started (${rt.record.agentProfile})`,
+            {
+              round: rt.record.round,
+              data: {
+                worker_id: rt.record.workerId,
+                agent_profile: rt.record.agentProfile,
+                resume_mode: resumeMode,
+              },
+            },
+          )
+          .catch(() => undefined);
+      }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       rt.record.errorMessage = errMsg;
@@ -4094,6 +4311,17 @@ export class CoordinatorEngine extends EventEmitter {
     rt.record.estimatedCostUsd = Number(rt.totalCostUsd.toFixed(4));
     rt.record.estimated_cost_usd = rt.record.estimatedCostUsd;
     const updated = await this.recordUsageUsd(rt.record.tenantId, deltaUsd);
+    const meteredProjectId = rt.record.project_id ?? rt.record.projectId;
+    if (this.boardService && meteredProjectId) {
+      await this.boardService
+        .recordRoundSpend(
+          rt.record.tenantId,
+          meteredProjectId,
+          rt.record.round,
+          deltaUsd,
+        )
+        .catch(() => undefined);
+    }
     try {
       await this.persistWorker(rt);
     } catch (err) {
@@ -4115,6 +4343,32 @@ export class CoordinatorEngine extends EventEmitter {
     ) {
       this.hardStoppingTenants.add(rt.record.tenantId);
       try {
+        if (this.boardService) {
+          const affectedProjects = new Set<string>();
+          if (meteredProjectId) affectedProjects.add(meteredProjectId);
+          for (const w of this.workers.values()) {
+            if (w.record.tenantId !== rt.record.tenantId) continue;
+            const pid = w.record.project_id ?? w.record.projectId;
+            if (pid) affectedProjects.add(pid);
+          }
+          for (const pid of affectedProjects) {
+            await this.boardService
+              .emitSystemEvent(
+                rt.record.tenantId,
+                pid,
+                'system.budget_exceeded',
+                `Tenant monthly budget exceeded ($${updated.spent_usd_current_month.toFixed(2)} / $${updated.budget_usd_monthly.toFixed(2)}); initiating hard stop`,
+                {
+                  data: {
+                    scope: 'tenant',
+                    spent_usd: updated.spent_usd_current_month,
+                    budget_usd: updated.budget_usd_monthly,
+                  },
+                },
+              )
+              .catch(() => undefined);
+          }
+        }
         await this.emergencyStopAll(rt.record.tenantId);
       } finally {
         this.hardStoppingTenants.delete(rt.record.tenantId);
@@ -4251,6 +4505,7 @@ export class CoordinatorEngine extends EventEmitter {
       ...(rt.sidecarHttpUrl ? { sidecarHttpUrl: rt.sidecarHttpUrl } : {}),
       ...(rt.sidecarWsUrl ? { sidecarWsUrl: rt.sidecarWsUrl } : {}),
       ...(rt.sidecarAuthToken ? { sidecarAuthToken: rt.sidecarAuthToken } : {}),
+      ...(rt.boardToken ? { boardToken: rt.boardToken } : {}),
       ...(rt.privateIp ? { privateIp: rt.privateIp } : {}),
       ...(rt.desktopUser ? { desktopUser: rt.desktopUser } : {}),
       ...(rt.desktopPassword ? { desktopPassword: rt.desktopPassword } : {}),

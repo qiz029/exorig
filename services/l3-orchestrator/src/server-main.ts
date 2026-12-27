@@ -1,5 +1,11 @@
 import { ArtifactService } from './artifacts/index.js';
 import {
+  BoardService,
+  DynamoDbBoardStore,
+  InMemoryBoardStore,
+  type BoardStore,
+} from './board/index.js';
+import {
   CognitoJwtVerifier,
   OidcJwtVerifier,
   detectAuthProvider,
@@ -469,7 +475,19 @@ async function main(): Promise<void> {
     region,
   });
 
+  const boardTable =
+    process.env.EXORIG_BOARD_TABLE?.trim() ||
+    (workersTable ? 'exorig-board' : undefined);
+  const boardStore: BoardStore = boardTable
+    ? new DynamoDbBoardStore({ tableName: boardTable, region })
+    : new InMemoryBoardStore();
+  const boardService = new BoardService({ store: boardStore });
+
   coordinator.setArtifactService(artifactService);
+  coordinator.setBoardService(
+    boardService,
+    process.env.EXORIG_PUBLIC_API_URL || 'https://api.exorig.dev',
+  );
   const hydratedWorkers = await coordinator.hydrate();
   coordinator.startBackgroundLoops();
 
@@ -498,6 +516,7 @@ async function main(): Promise<void> {
     projectService,
     githubService,
     artifactService,
+    boardService,
     authConfig: publicAuthConfig,
     l2GatewayUrl,
     publicApiBaseUrl: process.env.EXORIG_PUBLIC_API_URL,

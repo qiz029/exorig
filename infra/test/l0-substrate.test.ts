@@ -144,13 +144,14 @@ describe('ExorigL0SubstrateStack', () => {
     });
   });
 
-  it('provisions all 5 PAY_PER_REQUEST DynamoDB tables and enables TTL on exorig-leases', () => {
+  it('provisions all 6 PAY_PER_REQUEST DynamoDB tables and enables TTL on exorig-leases', () => {
     const expectedTables = [
       'exorig-tenants',
       'exorig-machines',
       'exorig-leases',
       'exorig-checkpoints',
       'exorig-workers',
+      'exorig-board',
     ];
 
     for (const tableName of expectedTables) {
@@ -161,8 +162,20 @@ describe('ExorigL0SubstrateStack', () => {
           SSEEnabled: true,
           SSEType: 'KMS',
         },
+        PointInTimeRecoverySpecification: {
+          PointInTimeRecoveryEnabled: true,
+        },
       });
     }
+
+    // Per-project append-only board & atomic lease table schema
+    template.hasResourceProperties('AWS::DynamoDB::Table', {
+      TableName: 'exorig-board',
+      KeySchema: [
+        { AttributeName: 'board_pk', KeyType: 'HASH' },
+        { AttributeName: 'sk', KeyType: 'RANGE' },
+      ],
+    });
 
     // Critical invariant: exorig-leases MUST have native DynamoDB TTL enabled
     template.hasResourceProperties('AWS::DynamoDB::Table', {

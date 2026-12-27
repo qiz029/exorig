@@ -126,5 +126,8 @@ export class ExorigL0SubstrateStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'EventBusName', {
       value: this.eventBus.eventBusName,
     });
+    new cdk.CfnOutput(this, 'BoardTableName', {
+      value: this.storage.boardTable.tableName,
+    });
   }
 }

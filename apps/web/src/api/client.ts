@@ -1,10 +1,18 @@
 import type {
+  AccountOverviewResponse,
   ActivePromptInfo,
   ActivityEvent,
   ActualMachineProvider,
   AddRepoInput,
   AgentType,
   ApprovalRequest,
+  BoardEvent,
+  BoardEventsResponse,
+  BoardPathLock,
+  BoardRoundAction,
+  BoardRoundState,
+  BoardStateResponse,
+  BoardTask,
   BootstrapWorkspaceInput,
   ByokProvider,
   ByokProviderStatus,
@@ -623,6 +631,7 @@ export class ExoRigApiClient {
               autoCollectArtifactsDir: input.auto_collect_artifacts_dir.trim(),
             }
           : {}),
+        ...(input.round && input.round > 0 ? { round: input.round } : {}),
         provider: input.provider,
         ...(input.credential_id ? { credential_id: input.credential_id } : {}),
         objective: 'Workspace agent ready',
@@ -1197,5 +1206,236 @@ export class ExoRigApiClient {
       },
     );
     return raw.exports ?? raw.pull_requests ?? [];
+  }
+
+  // --- Wave 28: Per-Project Append-Only Event Board & Account Overview ---
+
+  async getBoardState(projectId: string, round?: number): Promise<BoardStateResponse> {
+    const q = round && round > 0 ? `?round=${encodeURIComponent(String(round))}` : '';
+    return this.request<BoardStateResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/state${q}`,
+    );
+  }
+
+  async readBoardEvents(
+    projectId: string,
+    options?: { since?: number; round?: number; limit?: number },
+  ): Promise<BoardEventsResponse> {
+    const params = new URLSearchParams();
+    if (options?.since && options.since > 0) params.set('since', String(options.since));
+    if (options?.round && options.round > 0) params.set('round', String(options.round));
+    if (options?.limit && options.limit > 0) params.set('limit', String(options.limit));
+    const q = params.toString();
+    return this.request<BoardEventsResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/events${q ? `?${q}` : ''}`,
+    );
+  }
+
+  async postBoardEvent(
+    projectId: string,
+    input: {
+      type?: 'note' | 'event.corrected';
+      message: string;
+      corrects_seq?: number;
+      task_id?: string;
+      round?: number;
+      artifact_urls?: string[];
+      idempotency_key?: string;
+    },
+  ): Promise<{ event: BoardEvent; deduplicated?: boolean; head_seq?: number }> {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/events`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          type: input.type ?? (input.corrects_seq ? 'event.corrected' : 'note'),
+          message: input.message,
+          ...(input.corrects_seq ? { corrects_seq: input.corrects_seq } : {}),
+          ...(input.task_id ? { task_id: input.task_id } : {}),
+          ...(input.round ? { round: input.round } : {}),
+          ...(input.artifact_urls && input.artifact_urls.length > 0
+            ? { artifact_urls: input.artifact_urls }
+            : {}),
+          ...(input.idempotency_key ? { idempotency_key: input.idempotency_key } : {}),
+        }),
+      },
+    );
+  }
+
+  async createBoardTask(
+    projectId: string,
+    input: {
+      title: string;
+      description?: string;
+      round?: number;
+      base_revision?: string;
+      lock_paths?: string[];
+      artifact_urls?: string[];
+      idempotency_key?: string;
+    },
+  ): Promise<{ task: BoardTask; event: BoardEvent; deduplicated?: boolean }> {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/tasks`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async acquireBoardLocks(
+    projectId: string,
+    input: {
+      paths: string[];
+      task_id?: string;
+      lease_ttl_sec?: number;
+      idempotency_key?: string;
+    },
+  ): Promise<{
+    locks?: BoardPathLock[];
+    acquired_locks?: BoardPathLock[];
+    lease_token?: string;
+    lease_expires_at?: string;
+    event?: BoardEvent;
+  }> {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/locks/acquire`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async releaseBoardLocks(
+    projectId: string,
+    input: {
+      paths?: string[];
+      lease_token?: string;
+      task_id?: string;
+    },
+  ): Promise<{ released_paths?: string[]; released_count?: number; event?: BoardEvent }> {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/locks/release`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async reviewBoardTask(
+    projectId: string,
+    taskId: string,
+    input: {
+      decision: 'approved' | 'rejected' | 'cancelled';
+      note?: string;
+      reopen?: boolean;
+      idempotency_key?: string;
+    },
+  ): Promise<{ task: BoardTask; event: BoardEvent; deduplicated?: boolean }> {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/tasks/${encodeURIComponent(taskId)}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async manageBoardRound(
+    projectId: string,
+    input: {
+      action: BoardRoundAction;
+      round?: number;
+      budget_usd?: number;
+      note?: string;
+      idempotency_key?: string;
+    },
+  ): Promise<{ round_state: BoardRoundState; event: BoardEvent; deduplicated?: boolean }> {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/board/rounds`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  subscribeBoardEvents(
+    projectId: string,
+    since: number,
+    onEvent: (event: BoardEvent) => void,
+    onError?: (err: unknown) => void,
+  ): () => void {
+    const controller = new AbortController();
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
+    if (this.tenantId) headers['X-Tenant-Id'] = this.tenantId;
+    const q = since > 0 ? `?since=${encodeURIComponent(String(since))}` : '';
+
+    void (async () => {
+      try {
+        const resp = await fetch(
+          `${this.baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/board/stream${q}`,
+          {
+            method: 'GET',
+            headers,
+            signal: controller.signal,
+          },
+        );
+        if (!resp.ok || !resp.body) {
+          throw new Error(`Board stream returned HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let dataLines: string[] = [];
+
+        const dispatch = () => {
+          if (dataLines.length === 0) return;
+          const rawData = dataLines.join('\n');
+          dataLines = [];
+          try {
+            const parsed = JSON.parse(rawData) as BoardEvent;
+            if (parsed && (parsed.seq !== undefined || parsed.type)) {
+              onEvent(parsed);
+            }
+          } catch {
+            // ignore non-JSON frames
+          }
+        };
+
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line === '') {
+              dispatch();
+            } else if (line.startsWith(':')) {
+              continue;
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+        }
+        dispatch();
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          onError?.(err);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }
+
+  async getAccountOverview(): Promise<AccountOverviewResponse> {
+    return this.request<AccountOverviewResponse>('/api/v1/account/overview');
   }
 }

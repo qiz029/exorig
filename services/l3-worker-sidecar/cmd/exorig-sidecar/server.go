@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -52,6 +53,45 @@ func (s *credentialRuntimeState) Inject(p creds.Payload) (*creds.InjectedCredent
 	}
 	s.injected = append(s.injected, ic)
 	return ic, nil
+}
+
+func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
+	allowed := map[string]bool{
+		"EXORIG_BOARD_API_URL": true,
+		"EXORIG_BOARD_TOKEN":   true,
+		"EXORIG_PROJECT_ID":    true,
+		"EXORIG_WORKER_ID":     true,
+	}
+	s.mu.Lock()
+	var keys []string
+	var exportLines []string
+	for k, v := range env {
+		key := strings.TrimSpace(k)
+		val := strings.TrimSpace(v)
+		if !allowed[key] || val == "" {
+			continue
+		}
+		s.envMap[key] = val
+		keys = append(keys, key)
+		escaped := strings.ReplaceAll(val, "'", "'\"'\"'")
+		exportLines = append(exportLines, fmt.Sprintf("export %s='%s'", key, escaped))
+	}
+	homeDir := s.homeDir
+	s.mu.Unlock()
+
+	if len(exportLines) > 0 {
+		content := strings.Join(exportLines, "\n") + "\n"
+		// Best-effort persist for login/interactive shells inside container (ignore permission errors)
+		_ = os.WriteFile("/etc/profile.d/exorig-board.sh", []byte(content), 0o600)
+		targetHome := homeDir
+		if targetHome == "" {
+			targetHome, _ = os.UserHomeDir()
+		}
+		if targetHome != "" {
+			_ = os.WriteFile(filepath.Join(targetHome, ".exorig-board.env"), []byte(content), 0o600)
+		}
+	}
+	return keys
 }
 
 func (s *credentialRuntimeState) Env() []string {
@@ -204,11 +244,12 @@ func (s *sidecarServer) requireBearer(next http.Handler, allowQueryToken bool) h
 }
 
 type credentialsRequest struct {
-	Provider       string `json:"provider"`
-	AuthMode       string `json:"auth_mode"`
-	SecretPayload  string `json:"secret_payload"`
-	SecretValue    string `json:"secret_value,omitempty"`
-	AuthBundleJSON string `json:"auth_bundle_json,omitempty"`
+	Provider       string            `json:"provider"`
+	AuthMode       string            `json:"auth_mode"`
+	SecretPayload  string            `json:"secret_payload"`
+	SecretValue    string            `json:"secret_value,omitempty"`
+	AuthBundleJSON string            `json:"auth_bundle_json,omitempty"`
+	BoardEnv       map[string]string `json:"board_env,omitempty"`
 }
 
 func (s *sidecarServer) handleCredentials(w http.ResponseWriter, r *http.Request) {
@@ -219,6 +260,20 @@ func (s *sidecarServer) handleCredentials(w http.ResponseWriter, r *http.Request
 	var req credentialsRequest
 	if err := decodeRequestJSON(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+
+	var boardEnvKeys []string
+	if len(req.BoardEnv) > 0 {
+		boardEnvKeys = s.credState.SetBoardEnv(req.BoardEnv)
+	}
+
+	// Allow board_env-only injection without provider credentials
+	if strings.TrimSpace(req.Provider) == "" && len(boardEnvKeys) > 0 {
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"status":         "injected",
+			"board_env_keys": boardEnvKeys,
+		})
 		return
 	}
 
@@ -240,13 +295,17 @@ func (s *sidecarServer) handleCredentials(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	writeJSONResponse(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"status":        "injected",
 		"provider":      payload.Provider,
 		"auth_mode":     payload.AuthMode,
 		"env_keys":      ic.EnvKeys(),
 		"files_written": len(ic.Files),
-	})
+	}
+	if len(boardEnvKeys) > 0 {
+		resp["board_env_keys"] = boardEnvKeys
+	}
+	writeJSONResponse(w, http.StatusOK, resp)
 }
 
 func (s *sidecarServer) handleWorkspaceBootstrap(w http.ResponseWriter, r *http.Request) {

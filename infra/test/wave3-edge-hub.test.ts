@@ -83,6 +83,7 @@ function synthWave3Stacks(enableDomain: boolean) {
     leasesTable: l0.storage.leasesTable,
     checkpointsTable: l0.storage.checkpointsTable,
     workersTable: l0.storage.workersTable,
+    boardTable: l0.storage.boardTable,
     hubSecurityGroup: l1.securityGroups.hubSecurityGroup,
     workerSecurityGroup: l1.securityGroups.workerSecurityGroup,
     workerRole: l1.workerIdentity.role,
@@ -812,5 +813,52 @@ describe('Wave 14: Hub DynamoDB exorig-workers IAM & Environment Wiring', () => 
     expect(hubLt).toBeDefined();
     const userDataText = JSON.stringify(hubLt!.Properties.LaunchTemplateData.UserData);
     expect(userDataText).toContain('EXORIG_WORKERS_TABLE=');
+  });
+});
+
+describe('Wave 28: Hub DynamoDB exorig-board IAM & Compose Wiring', () => {
+  it('defines exorig-board table (PK board_pk, SK sk, PAY_PER_REQUEST, PITR), grants HubRole read/write, and configures EXORIG_BOARD_TABLE in docker-compose.hub.yml', () => {
+    const { l0Template, hubTemplate } = synthWave3Stacks(true);
+
+    l0Template.hasResourceProperties('AWS::DynamoDB::Table', {
+      TableName: 'exorig-board',
+      BillingMode: 'PAY_PER_REQUEST',
+      KeySchema: [
+        { AttributeName: 'board_pk', KeyType: 'HASH' },
+        { AttributeName: 'sk', KeyType: 'RANGE' },
+      ],
+      PointInTimeRecoverySpecification: {
+        PointInTimeRecoveryEnabled: true,
+      },
+    });
+
+    const hubPolicies = hubTemplate.findResources('AWS::IAM::Policy');
+    const grantsBoardTable = Object.values(hubPolicies).some((policy) => {
+      const statements = policy.Properties.PolicyDocument.Statement as Array<{
+        Effect: string;
+        Action: string | string[];
+        Resource: unknown;
+      }>;
+      return statements.some((stmt) => {
+        if (stmt.Effect !== 'Allow') return false;
+        const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+        const hasRw =
+          actions.includes('dynamodb:GetItem') &&
+          actions.includes('dynamodb:PutItem') &&
+          actions.includes('dynamodb:Query') &&
+          actions.includes('dynamodb:UpdateItem') &&
+          actions.includes('dynamodb:DeleteItem');
+        return hasRw && JSON.stringify(stmt.Resource).includes('StorageBoardTable');
+      });
+    });
+    expect(grantsBoardTable).toBe(true);
+
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    const composeText = fs.readFileSync(
+      path.join(__dirname, '../hub/docker-compose.hub.yml'),
+      'utf8',
+    );
+    expect(composeText).toContain('EXORIG_BOARD_TABLE: "${EXORIG_BOARD_TABLE:-exorig-board}"');
   });
 });
