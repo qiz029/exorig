@@ -862,3 +862,67 @@ describe('Wave 28: Hub DynamoDB exorig-board IAM & Compose Wiring', () => {
     expect(composeText).toContain('EXORIG_BOARD_TABLE: "${EXORIG_BOARD_TABLE:-exorig-board}"');
   });
 });
+
+describe('Wave 28.2: Hub Control Plane EC2 Spot Lifecycle IAM', () => {
+  it('grants HubControlPlanePolicy spot-instances-request/* on RunInstances/CreateTags plus DescribeSpotInstanceRequests & CancelSpotInstanceRequests', () => {
+    const { hubTemplate } = synthWave3Stacks(true);
+
+    hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowDescribeEc2ComputeMetadata',
+            Action: Match.arrayWith(['ec2:DescribeSpotInstanceRequests']),
+          }),
+          Match.objectLike({
+            Sid: 'AllowRunInstancesSupportingResources',
+            Action: 'ec2:RunInstances',
+            Resource: Match.arrayWith([
+              {
+                'Fn::Join': [
+                  '',
+                  [
+                    'arn:',
+                    { Ref: 'AWS::Partition' },
+                    ':ec2:us-east-2:908244052941:spot-instances-request/*',
+                  ],
+                ],
+              },
+            ]),
+          }),
+          Match.objectLike({
+            Sid: 'AllowTagExorigInstancesOnLaunch',
+            Action: 'ec2:CreateTags',
+            Resource: Match.arrayWith([
+              {
+                'Fn::Join': [
+                  '',
+                  [
+                    'arn:',
+                    { Ref: 'AWS::Partition' },
+                    ':ec2:us-east-2:908244052941:spot-instances-request/*',
+                  ],
+                ],
+              },
+            ]),
+          }),
+          Match.objectLike({
+            Sid: 'AllowCancelExorigSpotRequests',
+            Action: 'ec2:CancelSpotInstanceRequests',
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':ec2:us-east-2:908244052941:spot-instances-request/*',
+                ],
+              ],
+            },
+          }),
+        ]),
+      },
+    });
+  });
+});

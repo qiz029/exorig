@@ -284,6 +284,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
             'ec2:DescribeImages',
             'ec2:DescribeSubnets',
             'ec2:DescribeSecurityGroups',
+            'ec2:DescribeSpotInstanceRequests',
           ],
           resources: ['*'],
         }),
@@ -310,6 +311,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
             `arn:${this.partition}:ec2:${this.region}:${this.account}:subnet/*`,
             `arn:${this.partition}:ec2:${this.region}:${this.account}:security-group/*`,
             `arn:${this.partition}:ec2:${this.region}:${this.account}:network-interface/*`,
+            `arn:${this.partition}:ec2:${this.region}:${this.account}:spot-instances-request/*`,
             `arn:${this.partition}:ec2:${this.region}::image/*`,
           ],
         }),
@@ -321,6 +323,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
             `arn:${this.partition}:ec2:${this.region}:${this.account}:instance/*`,
             `arn:${this.partition}:ec2:${this.region}:${this.account}:volume/*`,
             `arn:${this.partition}:ec2:${this.region}:${this.account}:network-interface/*`,
+            `arn:${this.partition}:ec2:${this.region}:${this.account}:spot-instances-request/*`,
           ],
           conditions: {
             StringEquals: {
@@ -328,6 +331,14 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
               'aws:RequestTag/Project': 'exorig',
             },
           },
+        }),
+        new iam.PolicyStatement({
+          sid: 'AllowCancelExorigSpotRequests',
+          effect: iam.Effect.ALLOW,
+          actions: ['ec2:CancelSpotInstanceRequests'],
+          resources: [
+            `arn:${this.partition}:ec2:${this.region}:${this.account}:spot-instances-request/*`,
+          ],
         }),
         new iam.PolicyStatement({
           sid: 'AllowLifecycleOnTaggedExorigInstances',
