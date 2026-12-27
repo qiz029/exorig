@@ -19,7 +19,7 @@ Guide the user through setting up their ExoRig cloud workstation workspace in **
 
 You can execute every step below using either:
 - The single-binary `exorig` CLI with `--json` for machine-readable output, **or**
-- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_stop_worker`, `exorig_list_checkpoints`, and `exorig_export_checkpoint`.
+- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, and `exorig_export_checkpoint`.
 
 ---
 
@@ -173,3 +173,16 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
    ```
 3. Summarize what was configured (workspace, masked account labels, project + mounted repos, and active agent if launched) and hand the user the Web Console URL for live activity streaming, inline approvals, checkpoints, and one-click Remote Desktop:
    - **Web Console**: `https://app.exorig.dev`
+
+### Live Collaboration & Ergonomics Commands
+
+Once a cloud agent is running, you can collaborate with it directly from the CLI or MCP:
+```bash
+exorig worker interrupt <worker-id> --json                                  # Cancel active turn cleanly (preserves session)
+exorig worker steer <worker-id> "Focus on the failing integration test"     # Interrupt + immediately steer onto new direction
+exorig worker wait <worker-id> --timeout 30m [--all] --json                 # Block until active turn (or entire queue) completes
+exorig worker watch [--worker <worker-id>] [--json]                         # Stream live workspace/worker SSE events
+exorig worker queue list <worker-id>                                        # Inspect ACTIVE running prompt + PENDING queue
+exorig worker logs <worker-id> --readable --follow                          # Concise readable stream of agent actions
+exorig worker sync <worker-id> [--merge | --rebase] [--ref main] --json     # Fetch / merge / rebase latest GitHub refs
+```
