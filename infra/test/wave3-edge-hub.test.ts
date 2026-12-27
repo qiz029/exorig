@@ -209,7 +209,7 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
     });
   });
 
-  it('provisions Hub Runtime c7i.xlarge x86_64 with IMDSv2 (hop=2), zero port 22, encrypted EBS, TLS 1.3 ALB (3600s idle timeout), and strict least-privilege IAM', () => {
+  it('provisions Hub Runtime t3.medium x86_64 with IMDSv2 (hop=2), zero port 22, encrypted EBS, TLS 1.3 ALB (3600s idle timeout), and strict least-privilege IAM', () => {
     // Regional us-east-2 ACM cert for api & dcv
     hubTemplate.hasResourceProperties('AWS::CertificateManager::Certificate', {
       DomainName: 'api.exorig.dev',
@@ -217,11 +217,11 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
       ValidationMethod: 'DNS',
     });
 
-    // Launch Template: c7i.xlarge, IMDSv2 required + hop limit 2, encrypted gp3 DeleteOnTermination, no SSH key
+    // Launch Template: t3.medium, IMDSv2 required + hop limit 2, encrypted gp3 DeleteOnTermination, no SSH key
     hubTemplate.hasResourceProperties('AWS::EC2::LaunchTemplate', {
       LaunchTemplateName: 'exorig-hub-runtime-x86-64',
       LaunchTemplateData: Match.objectLike({
-        InstanceType: 'c7i.xlarge',
+        InstanceType: 't3.medium',
         MetadataOptions: {
           HttpEndpoint: 'enabled',
           HttpTokens: 'required',

@@ -1,4 +1,4 @@
-# ExoRig Persistent Hub Runtime Stack (x86_64 c7i.xlarge)
+# ExoRig Persistent Hub Runtime Stack (x86_64 t3.medium)
 # Wires L2 Lore server, L2 VCS Gateway, and L3 Orchestrator behind the HTTPS ALB.
 # Strictly domain-agnostic L0-L3 runtime services only.
 

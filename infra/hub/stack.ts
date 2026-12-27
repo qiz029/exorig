@@ -119,7 +119,7 @@ export interface ExorigHubRuntimeStackProps extends cdk.StackProps {
  * Persistent Hub Runtime Stack (`ExorigHubRuntimeStack`, `us-east-2`).
  *
  * Hosts the low-cost persistent control plane (`loreserver`, `l2-vcs-gateway`, `l3-orchestrator`):
- * - 1x `c7i.xlarge` (`x86_64`, required by `ghcr.io/epicgames/lore/loreserver:0.16.0`)
+ * - 1x `t3.medium` (`x86_64`, 2 vCPU / 4 GiB RAM, required by `ghcr.io/epicgames/lore/loreserver:0.16.0`)
  * - IMDSv2 strictly enforced (`HttpTokens=required`, `HttpPutResponseHopLimit=2` for Docker containers)
  * - ZERO inbound port 22 (AWS SSM Session Manager only)
  * - KMS-encrypted GP3 EBS volume with `DeleteOnTermination: true`
@@ -440,7 +440,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     });
     this.packsRepo.grantPull(this.hubRole);
 
-    // --- Hub EC2 Launch Template + x86_64 c7i.xlarge Instance ---
+    // --- Hub EC2 Launch Template + x86_64 t3.medium Instance ---
     const composeYaml = fs.readFileSync(path.join(__dirname, 'docker-compose.hub.yml'), 'utf8');
     const composeBase64 = Buffer.from(composeYaml, 'utf8').toString('base64');
     const workerSubnetIds = props.vpc.publicSubnets.map((s) => s.subnetId).join(',');
@@ -520,8 +520,8 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     this.hubLaunchTemplate = new ec2.LaunchTemplate(this, 'HubLaunchTemplate', {
       launchTemplateName: 'exorig-hub-runtime-x86-64',
       versionDescription:
-        'ExoRig Hub c7i.xlarge x86_64 (IMDSv2 hop=2 for Docker, encrypted EBS, zero SSH)',
-      instanceType: ec2.InstanceType.of(ec2.InstanceClass.C7I, ec2.InstanceSize.XLARGE),
+        'ExoRig Hub t3.medium x86_64 (IMDSv2 hop=2 for Docker, encrypted EBS, zero SSH)',
+      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T3, ec2.InstanceSize.MEDIUM),
       machineImage: ec2.MachineImage.fromSsmParameter(
         '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64',
         { os: ec2.OperatingSystemType.LINUX },

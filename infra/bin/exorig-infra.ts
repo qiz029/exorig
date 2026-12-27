@@ -140,7 +140,7 @@ if (edgeCertsStack) {
 const hubRuntimeStack = new ExorigHubRuntimeStack(app, 'ExorigHubRuntimeStack', {
   env: primaryEnv,
   description:
-    'ExoRig Persistent Hub Runtime (c7i.xlarge x86_64, IMDSv2, zero SSH, HTTPS TLS 1.3 ALB with 3600s WebSocket timeout)',
+    'ExoRig Persistent Hub Runtime (t3.medium x86_64, IMDSv2, zero SSH, HTTPS TLS 1.3 ALB with 3600s WebSocket timeout)',
   vpc: l0Stack.network.vpc,
   encryptionKey: l0Stack.encryptionKey,
   eventBus: l0Stack.eventBus,
