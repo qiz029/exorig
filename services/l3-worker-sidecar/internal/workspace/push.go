@@ -29,11 +29,13 @@ type PushRequest struct {
 
 // PushResult reports the outcome of a workspace Git push operation.
 type PushResult struct {
-	Status       string `json:"status"` // "pushed" | "no_changes"
-	Branch       string `json:"branch"`
-	CommitSHA    string `json:"commit_sha"`
-	FilesChanged int    `json:"files_changed"`
-	RemoteURL    string `json:"remote_url"`
+	Status              string `json:"status"` // "pushed" | "no_changes"
+	Branch              string `json:"branch"`
+	CommitSHA           string `json:"commit_sha"`
+	LatestCommitSubject string `json:"latest_commit_subject,omitempty"`
+	FilesChanged        int    `json:"files_changed"`
+	RemoteURL           string `json:"remote_url"`
+	UpToDate            bool   `json:"up_to_date,omitempty"`
 }
 
 // Push stages, commits (when dirty or AllowEmpty), and pushes a workspace Git repository
@@ -102,28 +104,45 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 			return nil, fmt.Errorf("resolve HEAD: %w", err)
 		}
 		headSHA = strings.TrimSpace(headSHA)
+		commitSubject, _ := b.runGit(ctx, repoDir, "log", "-1", "--pretty=%s")
+		commitSubject = strings.TrimSpace(commitSubject)
 
 		hasUnpushed, filesChanged := b.detectCommittedOnlyChanges(ctx, repoDir, remote, remoteURL, req.AuthToken, branch, headSHA)
 		if !hasUnpushed {
 			return &PushResult{
-				Status:       "no_changes",
-				Branch:       branch,
-				CommitSHA:    headSHA,
-				FilesChanged: 0,
-				RemoteURL:    safeRemoteURL,
+				Status:              "no_changes",
+				Branch:              branch,
+				CommitSHA:           headSHA,
+				LatestCommitSubject: commitSubject,
+				FilesChanged:        0,
+				RemoteURL:           safeRemoteURL,
+				UpToDate:            true,
 			}, nil
 		}
 
 		refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
-		if _, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec); err != nil {
+		pushOut, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec)
+		if err != nil {
 			return nil, fmt.Errorf("push branch %q: %w", branch, err)
 		}
+		if strings.Contains(pushOut, "Everything up-to-date") {
+			return &PushResult{
+				Status:              "no_changes",
+				Branch:              branch,
+				CommitSHA:           headSHA,
+				LatestCommitSubject: commitSubject,
+				FilesChanged:        0,
+				RemoteURL:           safeRemoteURL,
+				UpToDate:            true,
+			}, nil
+		}
 		return &PushResult{
-			Status:       "pushed",
-			Branch:       branch,
-			CommitSHA:    headSHA,
-			FilesChanged: filesChanged,
-			RemoteURL:    safeRemoteURL,
+			Status:              "pushed",
+			Branch:              branch,
+			CommitSHA:           headSHA,
+			LatestCommitSubject: commitSubject,
+			FilesChanged:        filesChanged,
+			RemoteURL:           safeRemoteURL,
 		}, nil
 	}
 
@@ -163,6 +182,9 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 	if err != nil {
 		return nil, fmt.Errorf("resolve HEAD: %w", err)
 	}
+	headSHA = strings.TrimSpace(headSHA)
+	commitSubject, _ := b.runGit(ctx, repoDir, "log", "-1", "--pretty=%s")
+	commitSubject = strings.TrimSpace(commitSubject)
 
 	// If working tree was clean (no new commit made by Push), check whether the agent already
 	// created local unpushed commits relative to the remote branch or default remote HEAD.
@@ -170,27 +192,42 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		hasUnpushed, unpushedFiles := b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
 		if !hasUnpushed {
 			return &PushResult{
-				Status:       "no_changes",
-				Branch:       branch,
-				CommitSHA:    headSHA,
-				FilesChanged: 0,
-				RemoteURL:    safeRemoteURL,
+				Status:              "no_changes",
+				Branch:              branch,
+				CommitSHA:           headSHA,
+				LatestCommitSubject: commitSubject,
+				FilesChanged:        0,
+				RemoteURL:           safeRemoteURL,
+				UpToDate:            true,
 			}, nil
 		}
 		filesChanged = unpushedFiles
 	}
 
 	refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
-	if _, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec); err != nil {
+	pushOut, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec)
+	if err != nil {
 		return nil, fmt.Errorf("push branch %q: %w", branch, err)
+	}
+	if strings.Contains(pushOut, "Everything up-to-date") {
+		return &PushResult{
+			Status:              "no_changes",
+			Branch:              branch,
+			CommitSHA:           headSHA,
+			LatestCommitSubject: commitSubject,
+			FilesChanged:        0,
+			RemoteURL:           safeRemoteURL,
+			UpToDate:            true,
+		}, nil
 	}
 
 	return &PushResult{
-		Status:       "pushed",
-		Branch:       branch,
-		CommitSHA:    headSHA,
-		FilesChanged: filesChanged,
-		RemoteURL:    safeRemoteURL,
+		Status:              "pushed",
+		Branch:              branch,
+		CommitSHA:           headSHA,
+		LatestCommitSubject: commitSubject,
+		FilesChanged:        filesChanged,
+		RemoteURL:           safeRemoteURL,
 	}, nil
 }
 

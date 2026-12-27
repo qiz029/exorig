@@ -319,11 +319,31 @@ func (s *sidecarServer) handleWorkspaceSync(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *sidecarServer) handleSessionGet(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/sessions/"))
+	if strings.HasSuffix(trimmed, "/cancel") {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		sessionID := strings.TrimSpace(strings.TrimSuffix(trimmed, "/cancel"))
+		if sessionID == "" || strings.Contains(sessionID, "/") {
+			writeJSONError(w, http.StatusBadRequest, "invalid session id")
+			return
+		}
+		res, ok := s.bridge.CancelSession(sessionID)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "session not found")
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, res)
+		return
+	}
+
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	sessionID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/sessions/"))
+	sessionID := trimmed
 	if sessionID == "" || strings.Contains(sessionID, "/") {
 		writeJSONError(w, http.StatusBadRequest, "invalid session id")
 		return

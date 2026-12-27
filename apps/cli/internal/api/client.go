@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -127,6 +128,9 @@ type Worker struct {
 	EstimatedCostUSD        float64        `json:"estimated_cost_usd,omitempty"`
 	LastPushedBranch        string         `json:"last_pushed_branch,omitempty"`
 	LastPRURL               string         `json:"last_pr_url,omitempty"`
+	LastPushStatus          string         `json:"last_push_status,omitempty"`
+	LastPushAt              string         `json:"last_push_at,omitempty"`
+	LastPushError           string         `json:"last_push_error,omitempty"`
 	Model                   string         `json:"model,omitempty"`
 	Effort                  string         `json:"effort,omitempty"`
 	AutoPushBranch          string         `json:"auto_push_branch,omitempty"`
@@ -161,10 +165,64 @@ type QueueAddResponse struct {
 	Queue    []QueuedPrompt `json:"queue"`
 }
 
+type ActivePromptInfo struct {
+	Prompt     string  `json:"prompt"`
+	Preview    string  `json:"preview,omitempty"`
+	StartedAt  string  `json:"started_at,omitempty"`
+	ElapsedSec float64 `json:"elapsed_sec,omitempty"`
+}
+
 type QueueStatusResponse struct {
-	WorkerID   string         `json:"worker_id"`
-	ActiveTurn bool           `json:"active_turn"`
-	Queue      []QueuedPrompt `json:"queue"`
+	WorkerID     string            `json:"worker_id"`
+	ActiveTurn   bool              `json:"active_turn"`
+	ActivePrompt *ActivePromptInfo `json:"active_prompt,omitempty"`
+	Pending      []QueuedPrompt    `json:"pending,omitempty"`
+	Queue        []QueuedPrompt    `json:"queue"`
+}
+
+type InterruptWorkerResponse struct {
+	WorkerID    string `json:"worker_id"`
+	Interrupted bool   `json:"interrupted"`
+	ActiveTurn  bool   `json:"active_turn"`
+	QueueDepth  int    `json:"queue_depth"`
+}
+
+type SteerWorkerRequest struct {
+	Prompt string `json:"prompt"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
+
+type SteerWorkerResponse struct {
+	WorkerID            string `json:"worker_id"`
+	Steered             bool   `json:"steered"`
+	Mode                string `json:"mode,omitempty"`
+	Interrupted         bool   `json:"interrupted,omitempty"`
+	InterruptedPrevious bool   `json:"interrupted_previous,omitempty"`
+	QueuedNext          bool   `json:"queued_next,omitempty"`
+	StopReason          string `json:"stop_reason,omitempty"`
+	Output              string `json:"output,omitempty"`
+	Summary             string `json:"summary,omitempty"`
+	QueueDepth          int    `json:"queue_depth,omitempty"`
+}
+
+type WaitWorkerResponse struct {
+	WorkerID          string `json:"worker_id"`
+	State             string `json:"state"`
+	ActiveTurn        bool   `json:"active_turn"`
+	QueueDepth        int    `json:"queue_depth"`
+	TimedOut          bool   `json:"timed_out"`
+	LastTurnStatus    string `json:"last_turn_status,omitempty"`
+	LastResultSummary string `json:"last_result_summary,omitempty"`
+	LastPushedBranch  string `json:"last_pushed_branch,omitempty"`
+	LastPRURL         string `json:"last_pr_url,omitempty"`
+	ElapsedMS         int64  `json:"elapsed_ms,omitempty"`
+}
+
+type SSEEvent struct {
+	Event string          `json:"event,omitempty"`
+	ID    string          `json:"id,omitempty"`
+	Data  json.RawMessage `json:"data"`
 }
 
 type QueueClearResponse struct {
@@ -346,25 +404,39 @@ type ResumeWorkerRequest struct {
 type SyncWorkerRequest struct {
 	Alias string `json:"alias,omitempty"`
 	Repo  string `json:"repo,omitempty"`
+	Mode  string `json:"mode,omitempty"`
+	Ref   string `json:"ref,omitempty"`
 }
 
 type SyncWorkerRepoResult struct {
-	Alias     string `json:"alias,omitempty"`
-	MountPath string `json:"mount_path,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	HeadSHA   string `json:"head_sha,omitempty"`
-	Status    string `json:"status,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Alias      string `json:"alias,omitempty"`
+	MountPath  string `json:"mount_path,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	HeadSHA    string `json:"head_sha,omitempty"`
+	HeadBefore string `json:"head_before,omitempty"`
+	HeadAfter  string `json:"head_after,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Conflict   bool   `json:"conflict,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 type SyncWorkerResult struct {
-	WorkerID string                 `json:"worker_id,omitempty"`
-	Status   string                 `json:"status,omitempty"`
-	Alias    string                 `json:"alias,omitempty"`
-	Branch   string                 `json:"branch,omitempty"`
-	HeadSHA  string                 `json:"head_sha,omitempty"`
-	Message  string                 `json:"message,omitempty"`
-	Repos    []SyncWorkerRepoResult `json:"repos,omitempty"`
+	OK         bool                   `json:"ok,omitempty"`
+	WorkerID   string                 `json:"worker_id,omitempty"`
+	Status     string                 `json:"status,omitempty"`
+	Alias      string                 `json:"alias,omitempty"`
+	RepoAlias  string                 `json:"repo_alias,omitempty"`
+	Branch     string                 `json:"branch,omitempty"`
+	FetchedRef string                 `json:"fetched_ref,omitempty"`
+	HeadSHA    string                 `json:"head_sha,omitempty"`
+	HeadBefore string                 `json:"head_before,omitempty"`
+	HeadAfter  string                 `json:"head_after,omitempty"`
+	Mode       string                 `json:"mode,omitempty"`
+	Merged     bool                   `json:"merged,omitempty"`
+	Rebased    bool                   `json:"rebased,omitempty"`
+	Conflict   bool                   `json:"conflict,omitempty"`
+	Message    string                 `json:"message,omitempty"`
+	Repos      []SyncWorkerRepoResult `json:"repos,omitempty"`
 }
 
 type DCVStreamTicket struct {
@@ -854,6 +926,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		EstimatedCostUSD        float64 `json:"estimatedCostUsd"`
 		LastPushedBranch        string  `json:"lastPushedBranch"`
 		LastPRURL               string  `json:"lastPrUrl"`
+		LastPushStatus          string  `json:"lastPushStatus"`
+		LastPushAt              string  `json:"lastPushAt"`
+		LastPushError           string  `json:"lastPushError"`
 		AutoPushBranch          string  `json:"autoPushBranch"`
 		AutoPushCommittedOnly   bool    `json:"autoPushCommittedOnly"`
 		AutoPushIntervalMinutes *int    `json:"autoPushIntervalMinutes"`
@@ -956,6 +1031,15 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.LastPRURL == "" && camel.LastPRURL != "" {
 			w.LastPRURL = camel.LastPRURL
+		}
+		if w.LastPushStatus == "" && camel.LastPushStatus != "" {
+			w.LastPushStatus = camel.LastPushStatus
+		}
+		if w.LastPushAt == "" && camel.LastPushAt != "" {
+			w.LastPushAt = camel.LastPushAt
+		}
+		if w.LastPushError == "" && camel.LastPushError != "" {
+			w.LastPushError = camel.LastPushError
 		}
 		if w.AutoPushBranch == "" && camel.AutoPushBranch != "" {
 			w.AutoPushBranch = camel.AutoPushBranch
@@ -1297,6 +1381,12 @@ func (c *Client) SyncWorker(ctx context.Context, workerID string, req SyncWorker
 		body["alias"] = repo
 		body["repo"] = repo
 	}
+	if m := strings.TrimSpace(req.Mode); m != "" {
+		body["mode"] = m
+	}
+	if ref := strings.TrimSpace(req.Ref); ref != "" {
+		body["ref"] = ref
+	}
 	var raw json.RawMessage
 	apiPath := fmt.Sprintf("/api/v1/workers/%s/sync", url.PathEscape(workerID))
 	longClient := c.httpClientWithMinTimeout(3 * time.Minute)
@@ -1317,7 +1407,175 @@ func (c *Client) SyncWorker(ctx context.Context, workerID string, req SyncWorker
 	if res.WorkerID == "" {
 		res.WorkerID = workerID
 	}
+	if res.Alias == "" && res.RepoAlias != "" {
+		res.Alias = res.RepoAlias
+	}
 	return &res, nil
+}
+
+func (c *Client) InterruptWorker(ctx context.Context, workerID string) (*InterruptWorkerResponse, error) {
+	var resp InterruptWorkerResponse
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/interrupt", url.PathEscape(workerID))
+	if err := c.doJSON(ctx, http.MethodPost, apiPath, map[string]any{}, &resp); err != nil {
+		return nil, err
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	return &resp, nil
+}
+
+func (c *Client) SteerWorker(ctx context.Context, workerID string, req SteerWorkerRequest) (*SteerWorkerResponse, error) {
+	var raw json.RawMessage
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/steer", url.PathEscape(workerID))
+	longClient := c.httpClientWithMinTimeout(10 * time.Minute)
+	if err := c.doJSONWithClient(ctx, longClient, http.MethodPost, apiPath, req, &raw); err != nil {
+		return nil, err
+	}
+	var resp SteerWorkerResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode worker steer response: %w", err)
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	if resp.InterruptedPrevious && !resp.Interrupted {
+		resp.Interrupted = true
+	}
+	if resp.Mode == "queued_next" {
+		resp.QueuedNext = true
+	}
+	var nested struct {
+		Result *struct {
+			StopReason      string `json:"stopReason"`
+			StopReasonSnake string `json:"stop_reason"`
+			Output          string `json:"output"`
+			Summary         string `json:"summary"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &nested) == nil && nested.Result != nil {
+		if resp.StopReason == "" {
+			if nested.Result.StopReasonSnake != "" {
+				resp.StopReason = nested.Result.StopReasonSnake
+			} else {
+				resp.StopReason = nested.Result.StopReason
+			}
+		}
+		if resp.Output == "" {
+			resp.Output = nested.Result.Output
+		}
+		if resp.Summary == "" {
+			resp.Summary = nested.Result.Summary
+		}
+	}
+	return &resp, nil
+}
+
+func (c *Client) WaitWorker(ctx context.Context, workerID string, timeoutSec int, includeQueue bool) (*WaitWorkerResponse, error) {
+	if timeoutSec < 1 {
+		timeoutSec = 45
+	}
+	if timeoutSec > 55 {
+		timeoutSec = 55
+	}
+	apiPath := fmt.Sprintf("/api/v1/workers/%s/wait?timeout_sec=%d&include_queue=%t",
+		url.PathEscape(workerID), timeoutSec, includeQueue)
+	var resp WaitWorkerResponse
+	waitClient := c.httpClientWithMinTimeout(time.Duration(timeoutSec+15) * time.Second)
+	if err := c.doJSONWithClient(ctx, waitClient, http.MethodGet, apiPath, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.WorkerID == "" {
+		resp.WorkerID = workerID
+	}
+	return &resp, nil
+}
+
+func (c *Client) WatchEvents(ctx context.Context, onEvent func(SSEEvent) error) error {
+	if c.BaseURL == "" {
+		return fmt.Errorf("API base URL is empty; pass --api-url or set EXORIG_API_URL")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/api/v1/events", nil)
+	if err != nil {
+		return fmt.Errorf("build SSE request: %w", err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("X-ExoRig-CLI-Version", version.Version)
+	if c.AccessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.AccessToken)
+	}
+	if c.TenantID != "" {
+		req.Header.Set("X-Tenant-Id", c.TenantID)
+	}
+
+	sseClient := &http.Client{Timeout: 0}
+	if c.HTTPClient != nil && c.HTTPClient.Transport != nil {
+		sseClient.Transport = c.HTTPClient.Transport
+	}
+	resp, err := sseClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("GET /api/v1/events failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return &httpStatusError{
+			Method:     http.MethodGet,
+			Path:       "/api/v1/events",
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(msg)),
+		}
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	var evType, evID string
+	var dataLines []string
+
+	flush := func() error {
+		if len(dataLines) == 0 {
+			evType, evID = "", ""
+			return nil
+		}
+		rawData := strings.Join(dataLines, "\n")
+		ev := SSEEvent{
+			Event: evType,
+			ID:    evID,
+			Data:  json.RawMessage(rawData),
+		}
+		evType, evID, dataLines = "", "", nil
+		if onEvent != nil {
+			return onEvent(ev)
+		}
+		return nil
+	}
+
+	for scanner.Scan() {
+		line := strings.TrimRight(scanner.Text(), "\r")
+		if line == "" {
+			if err := flush(); err != nil {
+				return err
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			evType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "id:") {
+			evID = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
+		} else if strings.HasPrefix(line, "data:") {
+			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	if err := flush(); err != nil {
+		return err
+	}
+	if err := scanner.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 func (c *Client) ListWorkers(ctx context.Context) ([]Worker, error) {
@@ -1497,6 +1755,36 @@ func (c *Client) GetWorkerQueue(ctx context.Context, workerID string) (*QueueSta
 		resp.WorkerID = workerID
 	}
 	resp.Queue = normalizeQueuedPrompts(raw, resp.Queue)
+	if len(resp.Queue) == 0 && len(resp.Pending) > 0 {
+		resp.Queue = resp.Pending
+	}
+	if len(resp.Pending) == 0 && len(resp.Queue) > 0 {
+		resp.Pending = resp.Queue
+	}
+	if resp.ActivePrompt == nil {
+		var camel struct {
+			ActiveTurn   bool `json:"activeTurn"`
+			ActivePrompt *struct {
+				Prompt     string  `json:"prompt"`
+				Preview    string  `json:"preview"`
+				StartedAt  string  `json:"startedAt"`
+				ElapsedSec float64 `json:"elapsedSec"`
+			} `json:"activePrompt"`
+		}
+		if json.Unmarshal(raw, &camel) == nil {
+			if camel.ActiveTurn {
+				resp.ActiveTurn = true
+			}
+			if camel.ActivePrompt != nil {
+				resp.ActivePrompt = &ActivePromptInfo{
+					Prompt:     camel.ActivePrompt.Prompt,
+					Preview:    camel.ActivePrompt.Preview,
+					StartedAt:  camel.ActivePrompt.StartedAt,
+					ElapsedSec: camel.ActivePrompt.ElapsedSec,
+				}
+			}
+		}
+	}
 	return &resp, nil
 }
 

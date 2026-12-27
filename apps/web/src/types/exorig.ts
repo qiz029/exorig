@@ -104,12 +104,52 @@ export interface QueuedPromptItem {
   queued_at?: string;
 }
 
+export interface ActivePromptInfo {
+  prompt: string;
+  preview?: string;
+  started_at?: string;
+  elapsed_sec?: number;
+}
+
 export interface WorkerQueueResponse {
   worker_id: string;
   active_turn?: boolean;
+  active_prompt?: ActivePromptInfo | null;
   queued?: number;
   cleared?: number;
+  pending?: QueuedPromptItem[];
   queue: QueuedPromptItem[];
+}
+
+export interface InterruptWorkerResponse {
+  worker_id: string;
+  interrupted: boolean;
+  active_turn: boolean;
+  queue_depth: number;
+}
+
+export interface SteerWorkerResponse {
+  worker_id: string;
+  steered: boolean;
+  interrupted?: boolean;
+  queued_next?: boolean;
+  stop_reason?: string;
+  output?: string;
+  summary?: string;
+  queue_depth?: number;
+}
+
+export interface WorkspaceStreamEvent {
+  type: string;
+  worker_id?: string;
+  timestamp?: string;
+  summary?: string;
+  message?: string;
+  state?: WorkerState | string;
+  status?: string;
+  branch?: string;
+  pr_url?: string;
+  [key: string]: unknown;
 }
 
 export interface WorkerRecord {
@@ -124,6 +164,8 @@ export interface WorkerRecord {
   auto_push_committed_only?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
+  active_turn?: boolean;
+  active_prompt?: ActivePromptInfo | null;
   prompt_queue?: QueuedPromptItem[];
   credential_id?: string;
   credential_label?: string;
@@ -146,6 +188,9 @@ export interface WorkerRecord {
   estimated_cost_usd?: number;
   last_pushed_branch?: string;
   last_pr_url?: string;
+  last_push_status?: 'pushed' | 'no_changes' | 'failed' | string;
+  last_push_at?: string;
+  last_push_error?: string;
   current_task?: string;
   uptime_minutes: number;
   gpu_paused: boolean;
@@ -476,21 +521,41 @@ export interface PushWorkerResult {
   remote_url?: string;
 }
 
+export type SyncWorkerMode = 'fetch' | 'merge' | 'rebase';
+
+export interface SyncWorkerOptions {
+  alias?: string;
+  mode?: SyncWorkerMode;
+  ref?: string;
+}
+
 export interface SyncWorkerRepoResult {
   alias?: string;
   mount_path?: string;
   branch?: string;
   head_sha?: string;
+  head_before?: string;
+  head_after?: string;
   status?: string;
+  conflict?: boolean;
   message?: string;
 }
 
 export interface SyncWorkerResult {
+  ok?: boolean;
   worker_id?: string;
   status?: string;
   alias?: string;
+  repo_alias?: string;
   branch?: string;
+  fetched_ref?: string;
   head_sha?: string;
+  head_before?: string;
+  head_after?: string;
+  mode?: SyncWorkerMode | string;
+  merged?: boolean;
+  rebased?: boolean;
+  conflict?: boolean;
   message?: string;
   repos?: SyncWorkerRepoResult[];
 }

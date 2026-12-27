@@ -25,6 +25,7 @@ import {
   type SnapshotIndexStore,
 } from '../snapshot/index.js';
 import type {
+  ActivePromptInfo,
   AgentProfileId,
   DisplayStreamOptions,
   DisplayStreamTicket,
@@ -35,6 +36,8 @@ import type {
   ResumeMode,
   SnapshotManifest,
   WorkerBootPhase,
+  WorkerEventType,
+  WorkerLifecycleEvent,
   WorkerLogEntry,
   WorkerLogsResponse,
   WorkerRecord,
@@ -135,8 +138,10 @@ export interface WorkerPushInput {
 
 export interface WorkerPushResult {
   status: 'pushed' | 'no_changes';
+  up_to_date?: boolean;
   branch: string;
   commit_sha: string;
+  latest_commit_subject?: string;
   files_changed: number;
   remote_url?: string;
   pr_url?: string;
@@ -144,18 +149,67 @@ export interface WorkerPushResult {
 }
 
 export interface WorkerSyncInput {
+  repo?: string;
   alias?: string;
   mount_path?: string;
   remote?: string;
+  mode?: 'fetch' | 'merge' | 'rebase';
+  ref?: string;
 }
 
 export interface WorkerSyncResult {
+  ok: boolean;
   status: string;
+  repo_alias: string;
   repo_dir: string;
   branch: string;
+  fetched_ref: string;
+  head_before: string;
+  head_after: string;
   head_sha: string;
   remote_url: string;
   remote_refs_updated: boolean;
+  mode: string;
+  merged: boolean;
+  rebased: boolean;
+  conflict: boolean;
+  message: string;
+}
+
+export interface WorkerInterruptResult {
+  worker_id: string;
+  interrupted: boolean;
+  active_turn: boolean;
+  queue_depth: number;
+}
+
+export interface WorkerSteerInput {
+  prompt: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface WorkerSteerResult {
+  worker_id: string;
+  steered: boolean;
+  mode: 'immediate' | 'queued_next';
+  interrupted_previous: boolean;
+  queue_depth: number;
+  result?: AcpSessionPromptResult;
+  queue?: QueuedPromptItem[];
+}
+
+export interface WorkerWaitResult {
+  worker_id: string;
+  state: WorkerState;
+  active_turn: boolean;
+  queue_depth: number;
+  timed_out: boolean;
+  last_turn_status: string;
+  last_result_summary: string;
+  last_pushed_branch?: string;
+  last_pr_url?: string;
+  elapsed_ms: number;
 }
 
 export interface WorkerPushTarget {
@@ -501,7 +555,16 @@ interface WorkerRuntime {
   lastSidecarEventIndex: number;
   inSessionLoadReplay?: boolean;
   activeTurn?: boolean;
+  activePrompt?: {
+    prompt: string;
+    preview: string;
+    startedAt: string;
+    startedAtMs: number;
+  };
+  lastTurnStatus?: 'idle' | 'completed' | 'interrupted' | 'failed';
+  lastResultSummary?: string;
   drainingQueue?: boolean;
+  pushInFlight?: Promise<unknown>;
   consecutiveHealthFailures?: number;
   lastAutoPushAtMs?: number;
 }
@@ -1047,6 +1110,9 @@ export class CoordinatorEngine extends EventEmitter {
             rt.record.error_message = causeMsg;
             this.appendLog(rt, 'hub', 'error', causeMsg);
             this.transition(rt, 'unreachable', 'health_check_failed_3x');
+            this.emitWorkerEvent(rt, 'worker_unreachable', {
+              reason: failCause || 'unreachable',
+            });
             await this.persistWorker(rt).catch(() => undefined);
           } else {
             this.appendLog(
@@ -1472,15 +1538,46 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     rt.activeTurn = true;
+    rt.activePrompt = this.buildActivePromptState(text);
+    this.emitWorkerEvent(rt, 'turn_started', {
+      prompt_preview: rt.activePrompt.preview,
+    });
     try {
       const res = await this.executePromptWithRateLimitFailover(rt, text, opts);
+      const failedTurn =
+        res.stopReason === 'error' ||
+        (typeof res.exitCode === 'number' && res.exitCode !== 0);
+      const cancelledTurn = res.stopReason === 'cancelled';
+
+      rt.lastTurnStatus = cancelledTurn
+        ? 'interrupted'
+        : failedTurn
+          ? 'failed'
+          : 'completed';
+      rt.lastResultSummary = this.extractPromptSummary(res, text);
 
       rt.completedSteps.push(`prompt:${text.slice(0, 80)} (${res.stopReason})`);
       await this.captureSnapshot(rt, 'turn_completed');
       await this.maybeAutoPushAfterTurn(rt, res);
       await this.maybeAutoCollectArtifactsAfterTurn(rt, res);
+      rt.activeTurn = false;
+      rt.activePrompt = undefined;
+      this.emitWorkerEvent(
+        rt,
+        cancelledTurn
+          ? 'turn_interrupted'
+          : failedTurn
+            ? 'turn_failed'
+            : 'turn_completed',
+        {
+          stop_reason: res.stopReason,
+          summary: rt.lastResultSummary,
+        },
+      );
       return res;
     } catch (err) {
+      rt.lastTurnStatus = 'failed';
+      rt.lastResultSummary = err instanceof Error ? err.message : String(err);
       const probe = await this.probeSidecarSession(rt);
       if (probe.reachable && !isRateLimitError(err)) {
         rt.client = undefined;
@@ -1494,9 +1591,13 @@ export class CoordinatorEngine extends EventEmitter {
         });
         void this.reconnectWorkerAcp(rt).catch(() => undefined);
       }
+      this.emitWorkerEvent(rt, 'turn_failed', {
+        error: rt.lastResultSummary,
+      });
       throw err;
     } finally {
       rt.activeTurn = false;
+      rt.activePrompt = undefined;
       if (
         rt.record.state === 'running' &&
         (rt.record.promptQueue?.length ?? 0) > 0 &&
@@ -1505,6 +1606,248 @@ export class CoordinatorEngine extends EventEmitter {
         void this.drainPromptQueue(rt);
       }
     }
+  }
+
+  async interruptWorker(
+    tenantId: string,
+    workerId: string,
+  ): Promise<WorkerInterruptResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    let interrupted = Boolean(rt.activeTurn);
+
+    if (rt.sidecarHttpUrl && rt.record.acpSessionId) {
+      try {
+        const res = await this.fetchFn(
+          `${rt.sidecarHttpUrl.replace(/\/+$/, '')}/sessions/${encodeURIComponent(rt.record.acpSessionId)}/cancel`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(rt.sidecarAuthToken
+                ? { Authorization: `Bearer ${rt.sidecarAuthToken}` }
+                : {}),
+            },
+            body: '{}',
+            signal: AbortSignal.timeout(5_000),
+          },
+        );
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            cancelled?: boolean;
+          };
+          if (data.cancelled) {
+            interrupted = true;
+          }
+        }
+      } catch {
+        // Fallback to ACP WS notification below
+      }
+    }
+
+    if (rt.client?.isConnected && rt.record.acpSessionId) {
+      await rt.client
+        .sessionCancel(rt.record.acpSessionId)
+        .catch(() => undefined);
+    }
+
+    rt.activeTurn = false;
+    rt.activePrompt = undefined;
+    rt.lastTurnStatus = 'interrupted';
+    rt.lastResultSummary = 'Turn interrupted by user';
+    rt.record.updatedAt = new Date().toISOString();
+    this.appendLog(rt, 'hub', 'info', 'Turn interrupted by user');
+    await this.persistWorker(rt).catch(() => undefined);
+    this.emitWorkerEvent(rt, 'turn_interrupted', { interrupted });
+
+    return {
+      worker_id: workerId,
+      interrupted,
+      active_turn: false,
+      queue_depth: rt.record.promptQueue?.length ?? 0,
+    };
+  }
+
+  async steerWorker(
+    tenantId: string,
+    workerId: string,
+    input: WorkerSteerInput,
+  ): Promise<WorkerSteerResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (rt.record.state !== 'running') {
+      throw new Error(
+        `Worker "${workerId}" must be in "running" state to steer (current: ${rt.record.state})`,
+      );
+    }
+    const text = (input.prompt ?? '').trim();
+    if (!text) {
+      throw new Error('prompt is required to steer worker');
+    }
+
+    let interruptedPrevious = false;
+    const preProbe = rt.sidecarHttpUrl
+      ? await this.probeSidecarSession(rt)
+      : { reachable: false, sessionRunning: false };
+
+    if (rt.activeTurn || preProbe.sessionRunning) {
+      const cancelRes = await this.interruptWorker(tenantId, workerId);
+      interruptedPrevious = cancelRes.interrupted || preProbe.sessionRunning;
+
+      // Wait up to 5s for interrupted sidecar subprocess to wind down cleanly
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        if (!rt.sidecarHttpUrl) break;
+        const p = await this.probeSidecarSession(rt);
+        if (!p.sessionRunning) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+
+    const postProbe = rt.sidecarHttpUrl
+      ? await this.probeSidecarSession(rt)
+      : { reachable: false, sessionRunning: false };
+
+    // If still winding down or queue drainer holds lock, insert at head (index 0) so it runs NEXT!
+    if (rt.activeTurn || rt.drainingQueue || postProbe.sessionRunning) {
+      const nowIso = new Date().toISOString();
+      const model = input.model?.trim() || undefined;
+      const effort = input.effort?.trim() || undefined;
+      const queue = rt.record.promptQueue ?? [];
+      queue.unshift({
+        id: `q-${crypto.randomBytes(4).toString('hex')}`,
+        prompt: text,
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
+        queuedAt: nowIso,
+        queued_at: nowIso,
+      });
+      rt.record.promptQueue = queue;
+      rt.record.prompt_queue = queue;
+      rt.record.updatedAt = nowIso;
+      this.appendLog(
+        rt,
+        'hub',
+        'info',
+        `Steer queued at head (index 0): ${text.slice(0, 80)}`,
+      );
+      await this.persistWorker(rt).catch(() => undefined);
+      this.emitWorkerEvent(rt, 'queue_updated', {
+        queue_depth: queue.length,
+        action: 'steer_queued_next',
+      });
+      return {
+        worker_id: workerId,
+        steered: true,
+        mode: 'queued_next',
+        interrupted_previous: interruptedPrevious,
+        queue_depth: queue.length,
+        queue: structuredClone(queue),
+      };
+    }
+
+    const result = await this.promptWorker(tenantId, workerId, text, {
+      model: input.model,
+      effort: input.effort,
+    });
+    return {
+      worker_id: workerId,
+      steered: true,
+      mode: 'immediate',
+      interrupted_previous: interruptedPrevious,
+      queue_depth: rt.record.promptQueue?.length ?? 0,
+      result,
+    };
+  }
+
+  async waitForWorker(
+    tenantId: string,
+    workerId: string,
+    opts?: { timeoutSec?: number; includeQueue?: boolean },
+  ): Promise<WorkerWaitResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    const rawSec = opts?.timeoutSec ?? 45;
+    const timeoutSec = Math.min(
+      55,
+      Math.max(1, Number.isFinite(rawSec) ? rawSec : 45),
+    );
+    const includeQueue = Boolean(opts?.includeQueue);
+    const startedMs = Date.now();
+
+    const isSatisfied = (): boolean => {
+      if (
+        rt.record.state === 'stopped' ||
+        rt.record.state === 'unreachable' ||
+        rt.record.state === 'awaiting_approval'
+      ) {
+        return true;
+      }
+      if (rt.record.state === 'booting' || rt.record.state === 'provisioning') {
+        return false;
+      }
+      if (rt.activeTurn) return false;
+      if (
+        includeQueue &&
+        ((rt.record.promptQueue?.length ?? 0) > 0 || rt.drainingQueue)
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const buildResult = (timedOut: boolean): WorkerWaitResult => ({
+      worker_id: workerId,
+      state: rt.record.state,
+      active_turn: Boolean(rt.activeTurn),
+      queue_depth: rt.record.promptQueue?.length ?? 0,
+      timed_out: timedOut,
+      last_turn_status: rt.lastTurnStatus ?? 'idle',
+      last_result_summary: rt.lastResultSummary ?? '',
+      ...(rt.record.lastPushedBranch
+        ? { last_pushed_branch: rt.record.lastPushedBranch }
+        : {}),
+      ...(rt.record.lastPrUrl ? { last_pr_url: rt.record.lastPrUrl } : {}),
+      elapsed_ms: Math.max(0, Date.now() - startedMs),
+    });
+
+    if (isSatisfied()) {
+      return buildResult(false);
+    }
+
+    return new Promise<WorkerWaitResult>((resolve) => {
+      let settled = false;
+      const finish = (timedOut: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.off('worker_event', onWorkerEvent);
+        this.off('state_changed', onStateChanged);
+        resolve(buildResult(timedOut));
+      };
+
+      const onWorkerEvent = (evt: WorkerLifecycleEvent) => {
+        if (evt.workerId !== workerId || evt.tenantId !== tenantId) return;
+        if (isSatisfied()) {
+          finish(false);
+        }
+      };
+
+      const onStateChanged = (evt: StateTransitionEvent) => {
+        if (evt.workerId !== workerId || evt.tenantId !== tenantId) return;
+        if (isSatisfied()) {
+          finish(false);
+        }
+      };
+
+      const timer = setTimeout(() => finish(true), timeoutSec * 1_000);
+      timer.unref?.();
+
+      this.on('worker_event', onWorkerEvent);
+      this.on('state_changed', onStateChanged);
+
+      // Re-check after subscribing in case state changed synchronously
+      if (isSatisfied()) {
+        finish(false);
+      }
+    });
   }
 
   async enqueuePrompts(
@@ -1555,6 +1898,10 @@ export class CoordinatorEngine extends EventEmitter {
       `Queued ${added} prompt(s); pending=${queue.length}`,
     );
     await this.persistWorker(rt);
+    this.emitWorkerEvent(rt, 'queue_updated', {
+      queue_depth: queue.length,
+      queued: added,
+    });
 
     if (
       rt.record.state === 'running' &&
@@ -1577,13 +1924,30 @@ export class CoordinatorEngine extends EventEmitter {
   ): {
     worker_id: string;
     active_turn: boolean;
+    active_prompt: ActivePromptInfo | null;
+    pending: QueuedPromptItem[];
     queue: QueuedPromptItem[];
   } {
     const rt = this.requireWorker(tenantId, workerId);
+    const pending = structuredClone(rt.record.promptQueue ?? []);
+    const activePrompt: ActivePromptInfo | null =
+      rt.activeTurn && rt.activePrompt
+        ? {
+            prompt: rt.activePrompt.prompt,
+            preview: rt.activePrompt.preview,
+            started_at: rt.activePrompt.startedAt,
+            elapsed_sec: Math.max(
+              0,
+              Math.floor((Date.now() - rt.activePrompt.startedAtMs) / 1_000),
+            ),
+          }
+        : null;
     return {
       worker_id: workerId,
       active_turn: Boolean(rt.activeTurn),
-      queue: structuredClone(rt.record.promptQueue ?? []),
+      active_prompt: activePrompt,
+      pending,
+      queue: structuredClone(pending),
     };
   }
 
@@ -1602,6 +1966,10 @@ export class CoordinatorEngine extends EventEmitter {
     rt.record.updatedAt = new Date().toISOString();
     this.appendLog(rt, 'hub', 'info', `Cleared ${cleared} queued prompt(s)`);
     await this.persistWorker(rt);
+    this.emitWorkerEvent(rt, 'queue_updated', {
+      queue_depth: 0,
+      cleared,
+    });
     return {
       worker_id: workerId,
       cleared,
@@ -1628,6 +1996,11 @@ export class CoordinatorEngine extends EventEmitter {
         if (!next) break;
 
         rt.activeTurn = true;
+        rt.activePrompt = this.buildActivePromptState(next.prompt);
+        this.emitWorkerEvent(rt, 'turn_started', {
+          prompt_id: next.id,
+          prompt_preview: rt.activePrompt.preview,
+        });
         let res: AcpSessionPromptResult;
         let keepActiveTurn = false;
         try {
@@ -1655,6 +2028,8 @@ export class CoordinatorEngine extends EventEmitter {
             rt.record.prompt_queue = rt.record.promptQueue;
           }
           const msg = err instanceof Error ? err.message : String(err);
+          rt.lastTurnStatus = 'failed';
+          rt.lastResultSummary = msg;
           this.appendLog(
             rt,
             'hub',
@@ -1662,10 +2037,17 @@ export class CoordinatorEngine extends EventEmitter {
             `Queue paused after turn error (${next.id}): ${msg}; ${rt.record.promptQueue?.length ?? 0} prompt(s) remaining`,
           );
           await this.persistWorker(rt).catch(() => undefined);
+          rt.activeTurn = false;
+          rt.activePrompt = undefined;
+          this.emitWorkerEvent(rt, 'turn_failed', {
+            prompt_id: next.id,
+            error: msg,
+          });
           break;
         } finally {
           if (!keepActiveTurn) {
             rt.activeTurn = false;
+            rt.activePrompt = undefined;
           }
         }
 
@@ -1690,6 +2072,14 @@ export class CoordinatorEngine extends EventEmitter {
         const failedTurn =
           res.stopReason === 'error' ||
           (typeof res.exitCode === 'number' && res.exitCode !== 0);
+        const cancelledTurn = res.stopReason === 'cancelled';
+        rt.lastTurnStatus = cancelledTurn
+          ? 'interrupted'
+          : failedTurn
+            ? 'failed'
+            : 'completed';
+        rt.lastResultSummary = this.extractPromptSummary(res, next.prompt);
+
         if (failedTurn) {
           this.appendLog(
             rt,
@@ -1698,14 +2088,31 @@ export class CoordinatorEngine extends EventEmitter {
             `Queue paused: turn ${next.id} returned stopReason=${res.stopReason}${res.exitCode !== undefined ? ` exitCode=${res.exitCode}` : ''}; ${rt.record.promptQueue?.length ?? 0} prompt(s) remaining`,
           );
           await this.persistWorker(rt).catch(() => undefined);
+          this.emitWorkerEvent(rt, 'turn_failed', {
+            prompt_id: next.id,
+            stop_reason: res.stopReason,
+            summary: rt.lastResultSummary,
+          });
           break;
         }
 
         await this.maybeAutoPushAfterTurn(rt, res);
         await this.maybeAutoCollectArtifactsAfterTurn(rt, res);
+        this.emitWorkerEvent(
+          rt,
+          cancelledTurn ? 'turn_interrupted' : 'turn_completed',
+          {
+            prompt_id: next.id,
+            stop_reason: res.stopReason,
+            summary: rt.lastResultSummary,
+          },
+        );
       }
     } finally {
       rt.drainingQueue = false;
+      this.emitWorkerEvent(rt, 'queue_updated', {
+        queue_depth: rt.record.promptQueue?.length ?? 0,
+      });
     }
   }
 
@@ -1792,6 +2199,21 @@ export class CoordinatorEngine extends EventEmitter {
     input: WorkerPushInput = {},
   ): Promise<WorkerPushResult> {
     const rt = this.requireWorker(tenantId, workerId);
+    // Serialize concurrent pushes per worker (e.g. periodic auto-push vs manual push)
+    const previous = rt.pushInFlight ?? Promise.resolve();
+    const runPush = async (): Promise<WorkerPushResult> =>
+      this.executePushWorkerLocked(rt, tenantId, workerId, input);
+    const current = previous.catch(() => undefined).then(runPush);
+    rt.pushInFlight = current.catch(() => undefined);
+    return current;
+  }
+
+  private async executePushWorkerLocked(
+    rt: WorkerRuntime,
+    tenantId: string,
+    workerId: string,
+    input: WorkerPushInput = {},
+  ): Promise<WorkerPushResult> {
     if (!rt.sidecarHttpUrl) {
       throw new Error(
         `Worker "${workerId}" does not have an active sidecar HTTP endpoint for git push`,
@@ -1825,26 +2247,61 @@ export class CoordinatorEngine extends EventEmitter {
     if (resolvedMount) sidecarPayload.mount_path = resolvedMount;
     if (target?.authToken) sidecarPayload.auth_token = target.authToken;
 
-    const pushResp = await this.postSidecarJsonResponse<{
+    let pushResp: {
       status?: 'pushed' | 'no_changes';
+      up_to_date?: boolean;
       branch?: string;
       commit_sha?: string;
+      latest_commit_subject?: string;
       files_changed?: number;
       remote_url?: string;
-    }>(
-      rt.sidecarHttpUrl,
-      '/workspace/push',
-      rt.sidecarAuthToken,
-      sidecarPayload,
-      target?.authToken ? [target.authToken] : undefined,
-    );
+    };
+    try {
+      pushResp = await this.postSidecarJsonResponse(
+        rt.sidecarHttpUrl,
+        '/workspace/push',
+        rt.sidecarAuthToken,
+        sidecarPayload,
+        target?.authToken ? [target.authToken] : undefined,
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      // Treat "Everything up-to-date" gracefully as clean no_changes, never a failure!
+      if (/everything up-to-date/i.test(errMsg)) {
+        pushResp = {
+          status: 'no_changes',
+          up_to_date: true,
+          branch,
+          commit_sha: rt.vcsRevision,
+          files_changed: 0,
+        };
+      } else {
+        const failedAt = new Date().toISOString();
+        rt.record.lastPushStatus = 'failed';
+        rt.record.last_push_status = 'failed';
+        rt.record.lastPushAt = failedAt;
+        rt.record.last_push_at = failedAt;
+        rt.record.lastPushError = errMsg;
+        rt.record.last_push_error = errMsg;
+        rt.record.updatedAt = failedAt;
+        await this.persistWorker(rt).catch(() => undefined);
+        throw err;
+      }
+    }
 
     const status: 'pushed' | 'no_changes' =
-      pushResp.status === 'no_changes' ? 'no_changes' : 'pushed';
+      pushResp.status === 'no_changes' || pushResp.up_to_date === true
+        ? 'no_changes'
+        : 'pushed';
+    const upToDate = status === 'no_changes' || Boolean(pushResp.up_to_date);
     const pushedBranch = pushResp.branch || branch;
     const commitSha = pushResp.commit_sha ?? '';
+    const latestCommitSubject = (pushResp.latest_commit_subject ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
     const filesChanged = Number(pushResp.files_changed ?? 0);
     const remoteUrl = pushResp.remote_url;
+    const nowIso = new Date().toISOString();
 
     if (commitSha) {
       rt.vcsRevision = commitSha;
@@ -1853,14 +2310,25 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.lastPushedBranch = pushedBranch;
       rt.record.last_pushed_branch = pushedBranch;
     }
+    rt.record.lastPushStatus = status;
+    rt.record.last_push_status = status;
+    rt.record.lastPushAt = nowIso;
+    rt.record.last_push_at = nowIso;
+    rt.record.lastPushError = undefined;
+    rt.record.last_push_error = undefined;
+
     rt.completedSteps.push(`push:${pushedBranch} (${status})`);
-    rt.record.updatedAt = new Date().toISOString();
+    rt.record.updatedAt = nowIso;
     await this.persistWorker(rt);
 
     const result: WorkerPushResult = {
       status,
+      ...(upToDate ? { up_to_date: true } : {}),
       branch: pushedBranch,
       commit_sha: commitSha,
+      ...(latestCommitSubject
+        ? { latest_commit_subject: latestCommitSubject }
+        : {}),
       files_changed: filesChanged,
       ...(remoteUrl ? { remote_url: remoteUrl } : {}),
     };
@@ -1874,11 +2342,13 @@ export class CoordinatorEngine extends EventEmitter {
       if (gitUrl) {
         const baseBranch =
           (input.base_branch ?? '').trim() || target?.baseBranch || 'main';
-        const prTitle =
-          (input.pr_title ?? '').trim() || `[ExoRig] ${objectiveSnippet}`;
+        const defaultPrTitle = latestCommitSubject
+          ? `[${pushedBranch}] ${latestCommitSubject}`.slice(0, 100)
+          : `[${pushedBranch}] Updates from ${workerId}`.slice(0, 100);
+        const prTitle = (input.pr_title ?? '').trim() || defaultPrTitle;
         const prBody =
           (input.pr_body ?? '').trim() ||
-          `Automated pull request from ExoRig worker \`${workerId}\` (${rt.record.agentProfile}).\n\nObjective: ${rt.record.objective || 'N/A'}\nCommit: \`${commitSha || 'n/a'}\`\nFiles changed: ${filesChanged}`;
+          `Automated pull request from ExoRig worker \`${workerId}\` (${rt.record.agentProfile}).\n\nBranch: \`${pushedBranch}\`\nCommit: \`${commitSha || 'n/a'}\`${latestCommitSubject ? ` (${latestCommitSubject})` : ''}\nFiles changed: ${filesChanged}`;
 
         const pr = await this.createPullRequest(tenantId, {
           gitUrl,
@@ -1904,13 +2374,21 @@ export class CoordinatorEngine extends EventEmitter {
       `Push ${status}: branch=${pushedBranch} sha=${commitSha || 'n/a'} files=${filesChanged}${result.pr_url ? ` pr=${result.pr_url}` : ''}`,
     );
     await this.persistWorker(rt);
+    this.emitWorkerEvent(rt, 'worker_pushed', {
+      status,
+      up_to_date: upToDate,
+      branch: pushedBranch,
+      commit_sha: commitSha,
+      ...(result.pr_url ? { pr_url: result.pr_url } : {}),
+    });
 
     return result;
   }
 
   /**
-   * Executes `git fetch --prune` inside the running worker's workspace repo via
-   * Bearer-protected sidecar `POST /workspace/sync` using a transient read-only GitHub token.
+   * Executes `git fetch --prune` (and optional `merge` or `rebase`) inside the running
+   * worker's workspace repo via Bearer-protected sidecar `POST /workspace/sync` using a
+   * transient read-only GitHub token.
    */
   async syncWorker(
     tenantId: string,
@@ -1924,30 +2402,49 @@ export class CoordinatorEngine extends EventEmitter {
       );
     }
 
+    const requestedAlias = (input.repo ?? input.alias)?.trim();
     const target = this.resolveWorkerPushTarget
       ? await this.resolveWorkerPushTarget(
           tenantId,
           rt.record.project_id ?? rt.record.projectId,
-          { alias: input.alias, mountPath: input.mount_path },
+          { alias: requestedAlias, mountPath: input.mount_path },
         )
       : undefined;
 
-    const sidecarPayload: Record<string, unknown> = {};
-    const resolvedAlias = (input.alias ?? target?.alias)?.trim();
+    const mode = input.mode ?? 'fetch';
+    const resolvedRef = (input.ref ?? target?.baseBranch)?.trim();
+    const sidecarPayload: Record<string, unknown> = {
+      mode,
+    };
+    const resolvedAlias = (requestedAlias ?? target?.alias)?.trim();
     const resolvedMount = (input.mount_path ?? target?.mountPath)?.trim();
     const resolvedRemote = input.remote?.trim();
-    if (resolvedAlias) sidecarPayload.alias = resolvedAlias;
+    if (resolvedAlias) {
+      sidecarPayload.alias = resolvedAlias;
+      sidecarPayload.repo = resolvedAlias;
+    }
     if (resolvedMount) sidecarPayload.mount_path = resolvedMount;
     if (resolvedRemote) sidecarPayload.remote = resolvedRemote;
+    if (resolvedRef) sidecarPayload.ref = resolvedRef;
     if (target?.authToken) sidecarPayload.auth_token = target.authToken;
 
     const syncResp = await this.postSidecarJsonResponse<{
+      ok?: boolean;
       status?: string;
+      repo_alias?: string;
       repo_dir?: string;
       branch?: string;
+      fetched_ref?: string;
+      head_before?: string;
+      head_after?: string;
       head_sha?: string;
       remote_url?: string;
       remote_refs_updated?: boolean;
+      mode?: string;
+      merged?: boolean;
+      rebased?: boolean;
+      conflict?: boolean;
+      message?: string;
     }>(
       rt.sidecarHttpUrl,
       '/workspace/sync',
@@ -1956,20 +2453,37 @@ export class CoordinatorEngine extends EventEmitter {
       target?.authToken ? [target.authToken] : undefined,
     );
 
+    const headBefore = syncResp.head_before ?? syncResp.head_sha ?? '';
+    const headAfter = syncResp.head_after ?? syncResp.head_sha ?? headBefore;
+    const conflict = Boolean(syncResp.conflict);
+    const ok = syncResp.ok !== undefined ? Boolean(syncResp.ok) : !conflict;
+
     const result: WorkerSyncResult = {
-      status: syncResp.status ?? 'synced',
+      ok,
+      status: syncResp.status ?? (conflict ? 'conflict' : 'synced'),
+      repo_alias: syncResp.repo_alias ?? resolvedAlias ?? '',
       repo_dir: syncResp.repo_dir ?? resolvedMount ?? '',
       branch: syncResp.branch ?? '',
-      head_sha: syncResp.head_sha ?? '',
+      fetched_ref: syncResp.fetched_ref ?? (resolvedRef ? `origin/${resolvedRef}` : 'origin/main'),
+      head_before: headBefore,
+      head_after: headAfter,
+      head_sha: headAfter,
       remote_url: syncResp.remote_url ?? '',
       remote_refs_updated: syncResp.remote_refs_updated ?? true,
+      mode: syncResp.mode ?? mode,
+      merged: Boolean(syncResp.merged),
+      rebased: Boolean(syncResp.rebased),
+      conflict,
+      message:
+        syncResp.message ??
+        (conflict ? 'Sync conflict detected (aborted cleanly)' : 'Workspace synced cleanly'),
     };
 
     this.appendLog(
       rt,
       'hub',
-      'info',
-      `Workspace synced (${result.branch || 'HEAD'} @ ${result.head_sha ? result.head_sha.slice(0, 10) : 'n/a'})`,
+      conflict ? 'warn' : 'info',
+      `Workspace sync (${result.mode}, ${result.status}): ${result.message}`,
     );
     await this.persistWorker(rt).catch(() => undefined);
     return result;
@@ -2409,6 +2923,8 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     this.transition(rt, 'stopped', options?.reason ?? 'stopped');
+    rt.activeTurn = false;
+    rt.activePrompt = undefined;
     this.appendLog(
       rt,
       'system',
@@ -2426,6 +2942,9 @@ export class CoordinatorEngine extends EventEmitter {
         `Failed to persist stopped worker state (machine already stopped): ${errMsg}`,
       );
     }
+    this.emitWorkerEvent(rt, 'worker_stopped', {
+      reason: options?.reason ?? 'stopped',
+    });
     return this.toLivePublicWorkerRecord(rt);
   }
 
@@ -2950,6 +3469,10 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.objective.trim().length > 0
     ) {
       rt.activeTurn = true;
+      rt.activePrompt = this.buildActivePromptState(rt.record.objective);
+      this.emitWorkerEvent(rt, 'turn_started', {
+        prompt_preview: rt.activePrompt.preview,
+      });
       let objectiveSucceeded = false;
       try {
         const res = await this.executePromptWithRateLimitFailover(
@@ -2965,8 +3488,37 @@ export class CoordinatorEngine extends EventEmitter {
         objectiveSucceeded =
           res.stopReason !== 'error' &&
           !(typeof res.exitCode === 'number' && res.exitCode !== 0);
+        rt.lastTurnStatus =
+          res.stopReason === 'cancelled'
+            ? 'interrupted'
+            : objectiveSucceeded
+              ? 'completed'
+              : 'failed';
+        rt.lastResultSummary = this.extractPromptSummary(
+          res,
+          rt.record.objective,
+        );
+        rt.activeTurn = false;
+        rt.activePrompt = undefined;
+        this.emitWorkerEvent(
+          rt,
+          res.stopReason === 'cancelled'
+            ? 'turn_interrupted'
+            : objectiveSucceeded
+              ? 'turn_completed'
+              : 'turn_failed',
+          {
+            stop_reason: res.stopReason,
+            summary: rt.lastResultSummary,
+          },
+        );
       } catch (err) {
+        rt.lastTurnStatus = 'failed';
+        rt.lastResultSummary = err instanceof Error ? err.message : String(err);
         if (isRateLimitError(err)) {
+          this.emitWorkerEvent(rt, 'turn_failed', {
+            error: rt.lastResultSummary,
+          });
           throw err;
         }
         const probe = await this.probeSidecarSession(rt);
@@ -2997,6 +3549,7 @@ export class CoordinatorEngine extends EventEmitter {
         throw err;
       } finally {
         rt.activeTurn = false;
+        rt.activePrompt = undefined;
       }
 
       if (
@@ -3598,6 +4151,17 @@ export class CoordinatorEngine extends EventEmitter {
 
     const roundedSeconds = Number(billedSeconds.toFixed(1));
     const roundedCost = Number(estCostUsd.toFixed(4));
+    const effectiveRateProvider =
+      provider === 'aws-ec2' || provider === 'modal'
+        ? provider
+        : rt.record.machineSpec.os === 'windows' ||
+            rt.record.machineSpec.display === 'virtual-gui'
+          ? 'aws-ec2'
+          : 'modal';
+    const hourlyRateUsd = workerHourlyRateUsd(
+      rt.record.machineSpec,
+      effectiveRateProvider,
+    );
     const storageMonthlyUsd =
       provider === 'aws-ec2' ||
       rt.record.machineSpec.os === 'windows' ||
@@ -3613,6 +4177,8 @@ export class CoordinatorEngine extends EventEmitter {
       total_billed_seconds: roundedSeconds,
       estimatedCostUsd: roundedCost,
       estimated_cost_usd: roundedCost,
+      hourlyRateUsd,
+      hourly_rate_usd: hourlyRateUsd,
       ...(storageMonthlyUsd !== undefined && storageMonthlyUsd > 0
         ? {
             estimatedStorageUsdMonthly: storageMonthlyUsd,
@@ -3620,6 +4186,56 @@ export class CoordinatorEngine extends EventEmitter {
           }
         : {}),
     });
+  }
+
+  private buildActivePromptState(prompt: string): {
+    prompt: string;
+    preview: string;
+    startedAt: string;
+    startedAtMs: number;
+  } {
+    const startedAtMs = Date.now();
+    const compact = prompt.replace(/\s+/g, ' ').trim();
+    const preview =
+      compact.length > 120 ? `${compact.slice(0, 117)}...` : compact;
+    return {
+      prompt,
+      preview,
+      startedAt: new Date(startedAtMs).toISOString(),
+      startedAtMs,
+    };
+  }
+
+  private extractPromptSummary(
+    res: AcpSessionPromptResult,
+    fallbackPrompt: string,
+  ): string {
+    const raw = res as unknown as Record<string, unknown>;
+    const candidate =
+      (typeof raw.output === 'string' && raw.output.trim()) ||
+      (typeof raw.summary === 'string' && raw.summary.trim()) ||
+      (typeof raw.error === 'string' && raw.error.trim()) ||
+      `${res.stopReason}: ${fallbackPrompt.replace(/\s+/g, ' ').trim()}`;
+    return candidate.length > 300 ? `${candidate.slice(0, 297)}...` : candidate;
+  }
+
+  private emitWorkerEvent(
+    rt: WorkerRuntime,
+    type: WorkerEventType,
+    extra: Record<string, unknown> = {},
+  ): void {
+    const evt: WorkerLifecycleEvent = {
+      type,
+      tenantId: rt.record.tenantId,
+      workerId: rt.record.workerId,
+      worker_id: rt.record.workerId,
+      state: rt.record.state,
+      active_turn: Boolean(rt.activeTurn),
+      queue_depth: rt.record.promptQueue?.length ?? 0,
+      timestamp: new Date().toISOString(),
+      ...extra,
+    };
+    this.emit('worker_event', evt);
   }
 
   private async persistWorker(rt: WorkerRuntime): Promise<void> {

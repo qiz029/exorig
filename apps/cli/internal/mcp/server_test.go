@@ -1048,3 +1048,125 @@ func TestMCPWave26WorkerSyncAndAutoPushInterval(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave27InterruptSteerWaitAndSyncModes(t *testing.T) {
+	var steerBody map[string]any
+	var syncBody map[string]any
+	waitCalls := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w27/interrupt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":   "wrk-mcp-w27",
+				"interrupted": true,
+				"active_turn": false,
+				"queue_depth": 0,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w27/steer":
+			_ = json.NewDecoder(r.Body).Decode(&steerBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":   "wrk-mcp-w27",
+				"steered":     true,
+				"interrupted": true,
+				"stop_reason": "end_turn",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-mcp-w27/wait":
+			waitCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":           "wrk-mcp-w27",
+				"state":               "running",
+				"active_turn":         false,
+				"queue_depth":         0,
+				"timed_out":           false,
+				"last_turn_status":    "completed",
+				"last_result_summary": "Done cleanly",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-mcp-w27/sync":
+			_ = json.NewDecoder(r.Body).Decode(&syncBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":       true,
+				"mode":     syncBody["mode"],
+				"rebased":  true,
+				"conflict": false,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w27",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w27",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	for _, want := range []string{"exorig_worker_interrupt", "exorig_worker_steer", "exorig_worker_wait", "exorig_worker_sync"} {
+		if !strings.Contains(toolsResp, want) {
+			t.Fatalf("expected %s in tools/list, got: %s", want, toolsResp)
+		}
+	}
+
+	intResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_worker_interrupt", "arguments": map[string]any{"worker_id": "wrk-mcp-w27"}},
+	})
+	if strings.Contains(intResp, `"isError":true`) || !strings.Contains(intResp, `\"interrupted\": true`) {
+		t.Fatalf("unexpected exorig_worker_interrupt: %s", intResp)
+	}
+
+	steerResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_worker_steer", "arguments": map[string]any{"worker_id": "wrk-mcp-w27", "prompt": "Fix build"}},
+	})
+	if strings.Contains(steerResp, `"isError":true`) || steerBody["prompt"] != "Fix build" {
+		t.Fatalf("unexpected exorig_worker_steer: resp=%s body=%+v", steerResp, steerBody)
+	}
+
+	waitResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_worker_wait", "arguments": map[string]any{"worker_id": "wrk-mcp-w27", "timeout_sec": 30, "include_queue": true}},
+	})
+	if strings.Contains(waitResp, `"isError":true`) || waitCalls != 1 || !strings.Contains(waitResp, "Done cleanly") {
+		t.Fatalf("unexpected exorig_worker_wait: resp=%s calls=%d", waitResp, waitCalls)
+	}
+
+	syncResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_worker_sync", "arguments": map[string]any{"worker_id": "wrk-mcp-w27", "mode": "rebase", "ref": "main"}},
+	})
+	if strings.Contains(syncResp, `"isError":true`) || syncBody["mode"] != "rebase" || syncBody["ref"] != "main" {
+		t.Fatalf("unexpected exorig_worker_sync mode/ref: resp=%s body=%+v", syncResp, syncBody)
+	}
+
+	_ = inW.Close()
+}

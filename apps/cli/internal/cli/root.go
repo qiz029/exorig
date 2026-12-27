@@ -57,6 +57,7 @@ type Dependencies struct {
 	WorkOSAPIBaseURL string
 	PollInterval     time.Duration
 	RunSkillSync     func(ctx context.Context, exePath string) ([]byte, error)
+	IsTTY            func(io.Writer) bool
 	JSON             bool
 }
 
@@ -790,7 +791,7 @@ func runBYOKDelete(ctx context.Context, args []string, deps Dependencies) error 
 
 func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("worker requires a subcommand: spawn | list | inspect | prompt | queue | push | sync | logs | artifacts | pull-artifact | pull-artifacts | stop | resume | delete")
+		return errors.New("worker requires a subcommand: spawn | list | inspect | prompt | interrupt | steer | wait | watch | queue | push | sync | logs | artifacts | pull-artifact | pull-artifacts | stop | resume | delete")
 	}
 	switch args[0] {
 	case "spawn":
@@ -801,6 +802,14 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerInspect(ctx, args[1:], deps)
 	case "prompt":
 		return runWorkerPrompt(ctx, args[1:], deps)
+	case "interrupt":
+		return runWorkerInterrupt(ctx, args[1:], deps)
+	case "steer":
+		return runWorkerSteer(ctx, args[1:], deps)
+	case "wait":
+		return runWorkerWait(ctx, args[1:], deps)
+	case "watch":
+		return runWorkerWatch(ctx, args[1:], deps)
 	case "queue":
 		return runWorkerQueue(ctx, args[1:], deps)
 	case "push":
@@ -822,7 +831,7 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	case "delete":
 		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, inspect, prompt, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, inspect, prompt, interrupt, steer, wait, watch, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
 	}
 }
 
@@ -1133,18 +1142,26 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 		}
 		fmt.Fprintf(deps.Out, "Auto-Push:   %s (interval=%s, committed_only=%v)\n", wk.AutoPushBranch, intervalStr, wk.AutoPushCommittedOnly)
 	}
+	if wk.LastPushStatus != "" {
+		pushLine := wk.LastPushStatus
+		if wk.LastPushedBranch != "" {
+			pushLine += " (" + wk.LastPushedBranch + ")"
+		}
+		if wk.LastPushError != "" {
+			pushLine += " — " + wk.LastPushError
+		}
+		fmt.Fprintf(deps.Out, "Last Push:   %s\n", pushLine)
+	}
 	if wk.ErrorMessage != "" {
 		fmt.Fprintf(deps.Out, "Error:       %s\n", wk.ErrorMessage)
 	}
 	return nil
 }
 
-func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error {
+func runWorkerInterrupt(ctx context.Context, args []string, deps Dependencies) error {
 	workerID, flagArgs := extractLeadingPositional(args)
-	fs := flag.NewFlagSet("worker sync", flag.ContinueOnError)
+	fs := flag.NewFlagSet("worker interrupt", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	repoAlias := fs.String("repo", "", "Optional repository alias to sync in a multi-repo workspace")
-	alias := fs.String("alias", "", "Alias for --repo")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -1154,7 +1171,278 @@ func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error 
 	}
 	workerID = strings.TrimSpace(workerID)
 	if workerID == "" {
-		return errors.New("usage: exorig worker sync <worker-id> [--repo <alias>] [--json]")
+		return errors.New("usage: exorig worker interrupt <worker-id> [--json]")
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.InterruptWorker(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	if res.Interrupted {
+		fmt.Fprintf(deps.Out, "Interrupted active turn on worker %s (active_turn=%v, queue_depth=%d)\n",
+			res.WorkerID, res.ActiveTurn, res.QueueDepth)
+	} else {
+		fmt.Fprintf(deps.Out, "No active turn to interrupt on worker %s (queue_depth=%d)\n",
+			res.WorkerID, res.QueueDepth)
+	}
+	return nil
+}
+
+func runWorkerSteer(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	var promptPositional string
+	if workerID != "" && len(flagArgs) > 0 && len(flagArgs[0]) > 0 && flagArgs[0][0] != '-' {
+		promptPositional = flagArgs[0]
+		flagArgs = flagArgs[1:]
+	}
+	fs := flag.NewFlagSet("worker steer", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	promptFlag := fs.String("prompt", "", "New instruction to steer the worker toward immediately")
+	model := fs.String("model", "", "Optional model override")
+	effort := fs.String("effort", "", "Optional reasoning effort: low|medium|high|max|xhigh")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+		if fs.NArg() > 1 && promptPositional == "" {
+			promptPositional = strings.Join(fs.Args()[1:], " ")
+		}
+	} else if promptPositional == "" && fs.NArg() > 0 {
+		promptPositional = strings.Join(fs.Args(), " ")
+	}
+	workerID = strings.TrimSpace(workerID)
+	prompt := strings.TrimSpace(*promptFlag)
+	if prompt == "" {
+		prompt = strings.TrimSpace(promptPositional)
+	}
+	if workerID == "" || prompt == "" {
+		return errors.New(`usage: exorig worker steer <worker-id> "<prompt>" [--model <id>] [--effort <level>] [--json]`)
+	}
+	if ef := strings.TrimSpace(*effort); ef != "" {
+		if err := validateEnum("--effort", ef, validEfforts); err != nil {
+			return err
+		}
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.SteerWorker(ctx, workerID, api.SteerWorkerRequest{
+		Prompt: prompt,
+		Model:  strings.TrimSpace(*model),
+		Effort: strings.TrimSpace(*effort),
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	if res.QueuedNext {
+		fmt.Fprintf(deps.Out, "Interrupted current turn and prioritized steer prompt at head of queue on worker %s (queue_depth=%d)\n",
+			res.WorkerID, res.QueueDepth)
+		return nil
+	}
+	fmt.Fprintf(deps.Out, "Steered worker %s (interrupted=%v, stop_reason=%s)\n",
+		res.WorkerID, res.Interrupted, fallbackStr(res.StopReason, "dispatched"))
+	if res.Output != "" {
+		fmt.Fprintln(deps.Out, res.Output)
+	} else if res.Summary != "" {
+		fmt.Fprintln(deps.Out, res.Summary)
+	}
+	return nil
+}
+
+func runWorkerWait(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker wait", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	totalTimeout := fs.Duration("timeout", 30*time.Minute, "Maximum total time to wait across chunked polls (e.g. 30m, 5m)")
+	includeQueue := fs.Bool("all", false, "Wait until the active turn AND all queued prompts finish")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker wait <worker-id> [--timeout 30m] [--all] [--json]")
+	}
+	if *totalTimeout <= 0 {
+		return errors.New("--timeout must be greater than 0")
+	}
+
+	started := deps.Now()
+	deadline := started.Add(*totalTimeout)
+	var lastResp *api.WaitWorkerResponse
+
+	for {
+		remaining := deadline.Sub(deps.Now())
+		if remaining <= 0 {
+			if lastResp == nil {
+				lastResp = &api.WaitWorkerResponse{WorkerID: workerID, TimedOut: true}
+			}
+			lastResp.TimedOut = true
+			lastResp.ElapsedMS = deps.Now().Sub(started).Milliseconds()
+			if *asJSON {
+				_ = writeJSON(deps.Out, lastResp)
+			} else {
+				fmt.Fprintf(deps.Out, "Timed out waiting for worker %s after %s (state=%s, active_turn=%v, queue_depth=%d)\n",
+					workerID, totalTimeout.String(), fallbackStr(lastResp.State, "unknown"), lastResp.ActiveTurn, lastResp.QueueDepth)
+			}
+			return fmt.Errorf("timed out waiting for worker %s after %s", workerID, totalTimeout.String())
+		}
+
+		chunkSec := 45
+		if remSec := int(remaining.Seconds()); remSec < chunkSec {
+			chunkSec = remSec
+		}
+		if chunkSec < 1 {
+			chunkSec = 1
+		}
+
+		// Refresh authenticated client per chunk so short-lived tokens rotate seamlessly.
+		client, _, err := loadAuthenticatedClient(ctx, deps)
+		if err != nil {
+			return err
+		}
+		resp, err := client.WaitWorker(ctx, workerID, chunkSec, *includeQueue)
+		if err != nil {
+			return err
+		}
+		lastResp = resp
+		if !resp.TimedOut {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+	}
+
+	if *asJSON {
+		if err := writeJSON(deps.Out, lastResp); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(deps.Out, "Worker %s finished (state=%s, status=%s, queue_depth=%d, elapsed=%dms)\n",
+			lastResp.WorkerID, fallbackStr(lastResp.State, "running"),
+			fallbackStr(lastResp.LastTurnStatus, "completed"), lastResp.QueueDepth, lastResp.ElapsedMS)
+		if lastResp.LastResultSummary != "" {
+			fmt.Fprintf(deps.Out, "Summary: %s\n", lastResp.LastResultSummary)
+		}
+		if lastResp.LastPushedBranch != "" {
+			fmt.Fprintf(deps.Out, "Branch:  %s\n", lastResp.LastPushedBranch)
+		}
+		if lastResp.LastPRURL != "" {
+			fmt.Fprintf(deps.Out, "PR:      %s\n", lastResp.LastPRURL)
+		}
+	}
+
+	statusLower := strings.ToLower(strings.TrimSpace(lastResp.LastTurnStatus))
+	if lastResp.State == "unreachable" || statusLower == "failed" || statusLower == "error" {
+		return fmt.Errorf("worker %s ended with state=%s status=%s",
+			lastResp.WorkerID, fallbackStr(lastResp.State, "unknown"), fallbackStr(lastResp.LastTurnStatus, "error"))
+	}
+	return nil
+}
+
+func runWorkerWatch(ctx context.Context, args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("worker watch", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	workerFilter := fs.String("worker", "", "Optional worker ID to filter events")
+	asJSON := fs.Bool("json", deps.JSON, "Output raw JSON events (NDJSON)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	filterID := strings.TrimSpace(*workerFilter)
+	if filterID == "" && fs.NArg() > 0 {
+		filterID = strings.TrimSpace(fs.Arg(0))
+	}
+
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	return client.WatchEvents(ctx, func(ev api.SSEEvent) error {
+		var parsed struct {
+			Type      string `json:"type"`
+			Event     string `json:"event"`
+			WorkerID  string `json:"worker_id"`
+			WorkerCam string `json:"workerId"`
+			Timestamp string `json:"timestamp"`
+			Summary   string `json:"summary"`
+			Message   string `json:"message"`
+			State     string `json:"state"`
+			Status    string `json:"status"`
+			Branch    string `json:"branch"`
+			PRURL     string `json:"pr_url"`
+		}
+		_ = json.Unmarshal(ev.Data, &parsed)
+		wid := firstNonEmptyStr(parsed.WorkerID, parsed.WorkerCam)
+		if filterID != "" && wid != filterID {
+			return nil
+		}
+		if *asJSON {
+			fmt.Fprintln(deps.Out, strings.TrimSpace(string(ev.Data)))
+			return nil
+		}
+		evName := firstNonEmptyStr(ev.Event, parsed.Type, parsed.Event, "event")
+		ts := formatShortTimestamp(parsed.Timestamp)
+		detail := firstNonEmptyStr(parsed.Summary, parsed.Message, parsed.PRURL, parsed.Branch, parsed.Status, parsed.State)
+		if wid == "" {
+			wid = "-"
+		}
+		if detail != "" {
+			fmt.Fprintf(deps.Out, "[%s] [%s] %s: %s\n", ts, wid, evName, detail)
+		} else {
+			fmt.Fprintf(deps.Out, "[%s] [%s] %s\n", ts, wid, evName)
+		}
+		return nil
+	})
+}
+
+func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker sync", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	repoAlias := fs.String("repo", "", "Optional repository alias to sync in a multi-repo workspace")
+	alias := fs.String("alias", "", "Alias for --repo")
+	doMerge := fs.Bool("merge", false, "Merge origin/<ref> into current branch after fetch")
+	doRebase := fs.Bool("rebase", false, "Rebase current branch onto origin/<ref> after fetch")
+	ref := fs.String("ref", "", "Optional target branch/ref to merge or rebase (default: repo default branch)")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return errors.New("usage: exorig worker sync <worker-id> [--repo <alias>] [--merge | --rebase] [--ref <branch>] [--json]")
+	}
+	if *doMerge && *doRebase {
+		return errors.New("cannot pass both --merge and --rebase")
+	}
+	mode := "fetch"
+	if *doMerge {
+		mode = "merge"
+	} else if *doRebase {
+		mode = "rebase"
 	}
 	targetRepo := strings.TrimSpace(*repoAlias)
 	if targetRepo == "" {
@@ -1168,17 +1456,29 @@ func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error 
 	res, err := client.SyncWorker(ctx, workerID, api.SyncWorkerRequest{
 		Alias: targetRepo,
 		Repo:  targetRepo,
+		Mode:  mode,
+		Ref:   strings.TrimSpace(*ref),
 	})
 	if err != nil {
 		return err
 	}
 	if *asJSON {
-		return writeJSON(deps.Out, res)
+		if err := writeJSON(deps.Out, res); err != nil {
+			return err
+		}
+		if res.Conflict {
+			return fmt.Errorf("sync conflict on worker %s: %s", workerID, fallbackStr(res.Message, "conflict detected"))
+		}
+		return nil
 	}
 	if len(res.Repos) > 0 {
-		fmt.Fprintf(deps.Out, "Synced %d repository(s) on worker %s:\n", len(res.Repos), workerID)
+		fmt.Fprintf(deps.Out, "Synced %d repository(s) on worker %s (mode=%s):\n", len(res.Repos), workerID, fallbackStr(res.Mode, mode))
 		for _, r := range res.Repos {
-			fmt.Fprintf(deps.Out, "  - %s (%s): %s %s\n", fallbackStr(r.Alias, r.MountPath), fallbackStr(r.Branch, "origin"), fallbackStr(r.Status, "synced"), r.HeadSHA)
+			sha := firstNonEmptyStr(r.HeadAfter, r.HeadSHA)
+			fmt.Fprintf(deps.Out, "  - %s (%s): %s %s\n", fallbackStr(r.Alias, r.MountPath), fallbackStr(r.Branch, "origin"), fallbackStr(r.Status, "synced"), sha)
+		}
+		if res.Conflict {
+			return fmt.Errorf("sync conflict on worker %s: %s", workerID, fallbackStr(res.Message, "conflict detected"))
 		}
 		return nil
 	}
@@ -1186,7 +1486,16 @@ func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error 
 	if res.Message != "" {
 		msgSuffix = ": " + res.Message
 	}
-	fmt.Fprintf(deps.Out, "Synced worker %s (%s%s)\n", workerID, fallbackStr(res.Status, "synced"), msgSuffix)
+	shaInfo := ""
+	if res.HeadBefore != "" && res.HeadAfter != "" && res.HeadBefore != res.HeadAfter {
+		shaInfo = fmt.Sprintf(" %s->%s", shortSHA(res.HeadBefore), shortSHA(res.HeadAfter))
+	} else if res.HeadAfter != "" {
+		shaInfo = " " + shortSHA(res.HeadAfter)
+	}
+	fmt.Fprintf(deps.Out, "Synced worker %s (mode=%s%s%s)\n", workerID, fallbackStr(res.Mode, mode), shaInfo, msgSuffix)
+	if res.Conflict {
+		return fmt.Errorf("sync conflict on worker %s: %s", workerID, fallbackStr(res.Message, "conflict detected"))
+	}
 	return nil
 }
 
@@ -1353,13 +1662,29 @@ func runWorkerQueueList(ctx context.Context, args []string, deps Dependencies) e
 	if *asJSON {
 		return writeJSON(deps.Out, resp)
 	}
-	if len(resp.Queue) == 0 {
-		fmt.Fprintf(deps.Out, "Queue for worker %s is empty (active_turn=%v).\n", workerID, resp.ActiveTurn)
+	if resp.ActivePrompt != nil {
+		preview := firstNonEmptyStr(resp.ActivePrompt.Preview, resp.ActivePrompt.Prompt)
+		elapsed := formatElapsedSeconds(resp.ActivePrompt.ElapsedSec)
+		fmt.Fprintf(deps.Out, "ACTIVE (running, %s): %s\n", elapsed, preview)
+	} else if resp.ActiveTurn {
+		fmt.Fprintln(deps.Out, "ACTIVE (running)")
+	}
+	pending := resp.Queue
+	if len(pending) == 0 && len(resp.Pending) > 0 {
+		pending = resp.Pending
+	}
+	if len(pending) == 0 {
+		if resp.ActivePrompt == nil && !resp.ActiveTurn {
+			fmt.Fprintf(deps.Out, "Queue for worker %s is empty (active_turn=%v).\n", workerID, resp.ActiveTurn)
+		} else {
+			fmt.Fprintln(deps.Out, "PENDING: (none)")
+		}
 		return nil
 	}
+	fmt.Fprintf(deps.Out, "PENDING (%d):\n", len(pending))
 	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tMODEL\tEFFORT\tPROMPT")
-	for _, it := range resp.Queue {
+	for _, it := range pending {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", it.ID, fallbackStr(it.Model, "-"), fallbackStr(it.Effort, "-"), it.Prompt)
 	}
 	return tw.Flush()
@@ -1457,6 +1782,8 @@ func runWorkerLogs(ctx context.Context, args []string, deps Dependencies) error 
 	followShort := fs.Bool("f", false, "Shorthand for --follow")
 	tail := fs.Int("tail", 200, "Number of recent log lines to fetch initially")
 	sinceFlag := fs.Int("since", 0, "Fetch entries with seq > since")
+	readable := fs.Bool("readable", false, "Format raw agent JSONL stream lines into concise human-readable summaries")
+	rawMode := fs.Bool("raw", false, "Keep raw log messages unformatted (default unless --readable is passed)")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON (or NDJSON with --follow)")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -1466,9 +1793,10 @@ func runWorkerLogs(ctx context.Context, args []string, deps Dependencies) error 
 	}
 	workerID = strings.TrimSpace(workerID)
 	if workerID == "" {
-		return errors.New("usage: exorig worker logs <worker-id> [--follow|-f] [--tail 200] [--json]")
+		return errors.New("usage: exorig worker logs <worker-id> [--follow|-f] [--tail 200] [--readable|--raw] [--json]")
 	}
 
+	useReadable := *readable && !*rawMode && !*asJSON
 	isFollow := *follow || *followShort
 	since := *sinceFlag
 	pollInterval := deps.PollInterval
@@ -1500,6 +1828,10 @@ func runWorkerLogs(ctx context.Context, args []string, deps Dependencies) error 
 			if *asJSON {
 				if err := json.NewEncoder(deps.Out).Encode(entry); err != nil {
 					return err
+				}
+			} else if useReadable {
+				if formatted, keep := formatReadableLogEntry(entry); keep {
+					fmt.Fprintln(deps.Out, formatted)
 				}
 			} else {
 				ts := fallbackStr(entry.Timestamp, "-")
@@ -3169,6 +3501,135 @@ func fallbackStr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func shortSHA(sha string) string {
+	s := strings.TrimSpace(sha)
+	if len(s) > 7 {
+		return s[:7]
+	}
+	return s
+}
+
+func formatElapsedSeconds(sec float64) string {
+	total := int(sec)
+	if total < 0 {
+		total = 0
+	}
+	if total >= 3600 {
+		return fmt.Sprintf("%dh%02dm", total/3600, (total%3600)/60)
+	}
+	if total >= 60 {
+		return fmt.Sprintf("%dm%02ds", total/60, total%60)
+	}
+	return fmt.Sprintf("%ds", total)
+}
+
+func formatShortTimestamp(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "--:--:--"
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC().Format("15:04:05")
+		}
+	}
+	if len(trimmed) >= 8 {
+		return trimmed[len(trimmed)-8:]
+	}
+	return trimmed
+}
+
+func truncateLine(s string, maxLen int) string {
+	oneLine := strings.Join(strings.Fields(s), " ")
+	if len(oneLine) <= maxLen {
+		return oneLine
+	}
+	return oneLine[:maxLen-1] + "…"
+}
+
+func formatReadableLogEntry(entry api.WorkerLogEntry) (string, bool) {
+	ts := formatShortTimestamp(entry.Timestamp)
+	msg := strings.TrimSpace(entry.Message)
+	if msg == "" {
+		return "", false
+	}
+	if strings.HasPrefix(msg, "{") && strings.HasSuffix(msg, "}") {
+		var obj map[string]any
+		if json.Unmarshal([]byte(msg), &obj) == nil {
+			evType, _ := obj["type"].(string)
+			switch evType {
+			case "rate_limit_event":
+				if info, ok := obj["rate_limit_info"].(map[string]any); ok {
+					if st, _ := info["status"].(string); st == "allowed" {
+						return "", false
+					}
+				}
+				return fmt.Sprintf("[%s] rate_limit: %s", ts, truncateLine(msg, 120)), true
+			case "assistant":
+				if m, ok := obj["message"].(map[string]any); ok {
+					if content, ok := m["content"].([]any); ok {
+						parts := make([]string, 0, len(content))
+						for _, rawPart := range content {
+							pm, ok := rawPart.(map[string]any)
+							if !ok {
+								continue
+							}
+							pt, _ := pm["type"].(string)
+							switch pt {
+							case "text":
+								if txt, _ := pm["text"].(string); strings.TrimSpace(txt) != "" {
+									parts = append(parts, truncateLine(txt, 160))
+								}
+							case "tool_use":
+								name, _ := pm["name"].(string)
+								if name != "" {
+									parts = append(parts, "tool:"+name)
+								}
+							}
+						}
+						if len(parts) > 0 {
+							return fmt.Sprintf("[%s] assistant: %s", ts, strings.Join(parts, " | ")), true
+						}
+					}
+				}
+			case "tool_use", "item.started", "item.completed":
+				name := ""
+				if n, ok := obj["name"].(string); ok {
+					name = n
+				} else if item, ok := obj["item"].(map[string]any); ok {
+					if n, ok := item["type"].(string); ok {
+						name = n
+					}
+					if cmd, ok := item["command"].(string); ok && cmd != "" {
+						return fmt.Sprintf("[%s] tool(%s): %s", ts, fallbackStr(name, "exec"), truncateLine(cmd, 140)), true
+					}
+					if txt, ok := item["text"].(string); ok && txt != "" {
+						return fmt.Sprintf("[%s] assistant: %s", ts, truncateLine(txt, 160)), true
+					}
+				}
+				return fmt.Sprintf("[%s] tool: %s", ts, fallbackStr(name, evType)), true
+			case "result":
+				resText, _ := obj["result"].(string)
+				sub, _ := obj["subtype"].(string)
+				return fmt.Sprintf("[%s] result(%s): %s", ts, fallbackStr(sub, "done"), truncateLine(firstNonEmptyStr(resText, "completed"), 160)), true
+			case "user":
+				return "", false
+			}
+		}
+	}
+	src := fallbackStr(entry.Source, "system")
+	return fmt.Sprintf("[%s] [%s] %s", ts, src, truncateLine(msg, 220)), true
 }
 
 func formatUSD(amount float64) string {

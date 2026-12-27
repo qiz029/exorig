@@ -108,8 +108,10 @@ claude mcp add exorig -- exorig mcp
 - \`exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1\` — Persistent Windows GPU with expandable C: SSD and large D: HDD/SSD data disk
 - \`exorig worker spawn --preset gpu-render --auto-artifacts-dir /workspace/output\` — Automatically collect images, videos, 3D models, and reports after every completed turn
 - \`exorig worker prompt <worker-id> --prompt "<instruction>" [--model <id>] [--effort <level>]\` / \`exorig worker queue add|list|clear <worker-id>\`
-- \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\` / \`exorig worker sync <worker-id> [--repo <alias>]\`
-- \`exorig worker logs <worker-id> --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
+- \`exorig worker interrupt <worker-id>\` / \`exorig worker steer <worker-id> "<prompt>"\` — Cancel active turn cleanly or pivot immediately while preserving session history
+- \`exorig worker wait <worker-id> [--timeout 30m] [--all]\` / \`exorig worker watch [--worker <id>]\` — Block until turn/queue finishes or stream live workspace events
+- \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\` / \`exorig worker sync <worker-id> [--merge | --rebase] [--ref main]\`
+- \`exorig worker logs <worker-id> --readable --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
 - \`exorig worker list --json\` / \`exorig worker stop <worker-id>\` / \`exorig worker resume <worker-id>\` / \`exorig worker delete <worker-id>\`
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
@@ -137,6 +139,9 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_list_workers', purpose: 'List cloud agents and machine states (optionally filtered by project_id)' },
   { name: 'exorig_spawn_worker', purpose: 'Launch a cloud agent with preset, vCPU/memory, model/effort, custom image_id, auto-push branch, and provider routing' },
   { name: 'exorig_prompt_worker', purpose: 'Send a follow-up prompt instruction to a running cloud agent (supports model/effort overrides)' },
+  { name: 'exorig_worker_interrupt', purpose: 'Interrupt a running agent turn cleanly while preserving session history' },
+  { name: 'exorig_worker_steer', purpose: 'Interrupt any active turn and steer the agent immediately onto a new prompt' },
+  { name: 'exorig_worker_wait', purpose: 'Wait until the active turn (or entire prompt queue) completes, errors, or times out' },
   { name: 'exorig_queue_prompts', purpose: 'Enqueue multiple prompts into a worker server-side queue for autonomous sequential execution' },
   { name: 'exorig_push_worker', purpose: 'Commit and push a worker branch (or --committed-only) to GitHub and open a Pull Request' },
   { name: 'exorig_worker_sync', purpose: 'Fetch latest origin refs inside a running worker repository without storing Git credentials on disk' },
@@ -165,8 +170,10 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig worker spawn --vcpu 8 --model <id> --effort <lvl>', description: 'Launch cloud agents with 4/8/16 vCPU, GPU presets, model/effort, --disk-gb / --data-disk-gb / --data-disk-type, or --auto-push-branch' },
   { cmd: 'exorig worker prompt <id> --prompt "..." [--model]', description: 'Send a follow-up task prompt (exits non-zero on error stop_reason)' },
   { cmd: 'exorig worker queue add|list|clear <id>', description: 'Enqueue, inspect, or clear autonomous server-side prompt queues' },
-  { cmd: 'exorig worker push / sync <id> [--repo <alias>]', description: 'Push worker commits to GitHub PR or fetch latest origin refs inside a running machine' },
-  { cmd: 'exorig worker logs <id> --follow', description: 'Stream live boot, agent, and snapshot logs with automatic token refresh' },
+  { cmd: 'exorig worker interrupt / steer <id> "<prompt>"', description: 'Interrupt an active turn cleanly or pivot immediately while preserving session context' },
+  { cmd: 'exorig worker wait / watch <id>', description: 'Block until turn/queue finishes (--all, --timeout) or stream live events' },
+  { cmd: 'exorig worker push / sync <id> [--merge|--rebase]', description: 'Push worker commits to GitHub PR or fetch/merge/rebase latest origin refs cleanly' },
+  { cmd: 'exorig worker logs <id> [--readable] --follow', description: 'Stream concise readable or raw worker logs with automatic token refresh' },
   { cmd: 'exorig worker artifacts / pull-artifacts <id> --dir <dir>', description: 'List preview artifacts or pull single files / entire folders directly from a running worker' },
   { cmd: 'exorig artifact upload-dir <dir> --worker <id> [--ext ...]', description: 'Batch-upload matching local files (PNG, MP4, GLB, JSON reports) via presigned URLs' },
   { cmd: 'exorig worker list / stop / resume / delete', description: 'Inspect, snapshot-stop, async-resume, and delete cloud agent machines' },

@@ -138,11 +138,15 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     record.totalBilledSeconds ?? record.total_billed_seconds;
   const estimatedCostUsd =
     record.estimatedCostUsd ?? record.estimated_cost_usd;
+  const hourlyRateUsd = record.hourlyRateUsd ?? record.hourly_rate_usd;
   const estimatedStorageUsdMonthly =
     record.estimatedStorageUsdMonthly ?? record.estimated_storage_usd_monthly;
   const lastPushedBranch =
     record.lastPushedBranch ?? record.last_pushed_branch;
   const lastPrUrl = record.lastPrUrl ?? record.last_pr_url;
+  const lastPushStatus = record.lastPushStatus ?? record.last_push_status;
+  const lastPushAt = record.lastPushAt ?? record.last_push_at;
+  const lastPushError = record.lastPushError ?? record.last_push_error;
   const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
   const autoPushCommittedOnly =
     record.autoPushCommittedOnly ?? record.auto_push_committed_only;
@@ -248,6 +252,12 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
           estimated_cost_usd: estimatedCostUsd,
         }
       : {}),
+    ...(typeof hourlyRateUsd === 'number' && Number.isFinite(hourlyRateUsd)
+      ? {
+          hourlyRateUsd,
+          hourly_rate_usd: hourlyRateUsd,
+        }
+      : {}),
     ...(typeof estimatedStorageUsdMonthly === 'number' &&
     Number.isFinite(estimatedStorageUsdMonthly)
       ? {
@@ -265,6 +275,24 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           lastPrUrl,
           last_pr_url: lastPrUrl,
+        }
+      : {}),
+    ...(lastPushStatus
+      ? {
+          lastPushStatus,
+          last_push_status: lastPushStatus,
+        }
+      : {}),
+    ...(lastPushAt
+      ? {
+          lastPushAt,
+          last_push_at: lastPushAt,
+        }
+      : {}),
+    ...(lastPushError
+      ? {
+          lastPushError,
+          last_push_error: lastPushError,
         }
       : {}),
     pendingApprovals: structuredClone(record.pendingApprovals ?? []),

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -193,8 +194,39 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 
 	cachePath := filepath.Join(t.TempDir(), "update-check.json")
 	now := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+	alwaysTTY := func(io.Writer) bool { return true }
 
-	// 1. Skipped commands (`mcp`, `version`, `upgrade`) and EXORIG_NO_UPDATE_CHECK=1 make 0 HTTP calls.
+	// 1. Non-TTY (default buffer) and JSONOutput=true MUST be 100% silent with 0 HTTP calls!
+	var nonTTYBuf bytes.Buffer
+	MaybePrintUpdateNotice(context.Background(), NoticeOptions{
+		Command:        "status",
+		CurrentVersion: "0.1.0",
+		ReleaseBaseURL: srv.URL,
+		CachePath:      cachePath,
+		ErrOut:         &nonTTYBuf,
+		HTTPClient:     srv.Client(),
+		Now:            func() time.Time { return now },
+		Getenv:         func(string) string { return "" },
+	})
+	var jsonBuf bytes.Buffer
+	MaybePrintUpdateNotice(context.Background(), NoticeOptions{
+		Command:        "status",
+		CurrentVersion: "0.1.0",
+		ReleaseBaseURL: srv.URL,
+		CachePath:      cachePath,
+		ErrOut:         &jsonBuf,
+		JSONOutput:     true,
+		IsTTY:          alwaysTTY,
+		HTTPClient:     srv.Client(),
+		Now:            func() time.Time { return now },
+		Getenv:         func(string) string { return "" },
+	})
+	if hits.Load() != 0 || nonTTYBuf.Len() != 0 || jsonBuf.Len() != 0 {
+		t.Fatalf("expected 0 hits/output for non-TTY or --json, got hits=%d nonTTY=%q json=%q",
+			hits.Load(), nonTTYBuf.String(), jsonBuf.String())
+	}
+
+	// 2. Skipped commands (`mcp`, `version`, `upgrade`) and EXORIG_NO_UPDATE_CHECK=1 make 0 HTTP calls.
 	for _, cmd := range []string{"mcp", "version", "upgrade"} {
 		var errBuf bytes.Buffer
 		MaybePrintUpdateNotice(context.Background(), NoticeOptions{
@@ -203,6 +235,7 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 			ReleaseBaseURL: srv.URL,
 			CachePath:      cachePath,
 			ErrOut:         &errBuf,
+			IsTTY:          alwaysTTY,
 			HTTPClient:     srv.Client(),
 			Now:            func() time.Time { return now },
 			Getenv:         func(string) string { return "" },
@@ -218,9 +251,10 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 		ReleaseBaseURL: srv.URL,
 		CachePath:      cachePath,
 		ErrOut:         &disabledBuf,
+		IsTTY:          alwaysTTY,
 		HTTPClient:     srv.Client(),
 		Now:            func() time.Time { return now },
-		Getenv:         func(k string) string {
+		Getenv: func(k string) string {
 			if k == "EXORIG_NO_UPDATE_CHECK" {
 				return "1"
 			}
@@ -231,7 +265,7 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 		t.Fatalf("expected 0 hits when skipped/disabled, got hits=%d out=%q", hits.Load(), disabledBuf.String())
 	}
 
-	// 2. Normal command (`status`) fetches once, writes single hint line to ErrOut (stderr), and caches for 24h.
+	// 3. Interactive TTY command (`status`) fetches once, prints single hint line, and records last_notified_at.
 	var errBuf1 bytes.Buffer
 	MaybePrintUpdateNotice(context.Background(), NoticeOptions{
 		Command:        "status",
@@ -239,6 +273,7 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 		ReleaseBaseURL: srv.URL,
 		CachePath:      cachePath,
 		ErrOut:         &errBuf1,
+		IsTTY:          alwaysTTY,
 		HTTPClient:     srv.Client(),
 		Now:            func() time.Time { return now },
 		Getenv:         func(string) string { return "" },
@@ -250,7 +285,7 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 		t.Fatalf("expected exactly one update hint line on stderr, got %q", errBuf1.String())
 	}
 
-	// 3. Second call 2 hours later uses local cache -> still 1 HTTP hit total!
+	// 4. Second TTY call 2 hours later MUST stay silent (throttled for 24h via last_notified_at, 0 extra HTTP hits).
 	var errBuf2 bytes.Buffer
 	MaybePrintUpdateNotice(context.Background(), NoticeOptions{
 		Command:        "project",
@@ -258,11 +293,29 @@ func TestUpdateNoticeStderrOnly24hCacheAndSkips(t *testing.T) {
 		ReleaseBaseURL: srv.URL,
 		CachePath:      cachePath,
 		ErrOut:         &errBuf2,
+		IsTTY:          alwaysTTY,
 		HTTPClient:     srv.Client(),
 		Now:            func() time.Time { return now.Add(2 * time.Hour) },
 		Getenv:         func(string) string { return "" },
 	})
-	if hits.Load() != 1 || !strings.Contains(errBuf2.String(), "0.5.0") {
-		t.Fatalf("expected cached update notice with 0 extra HTTP calls; hits=%d errBuf=%q", hits.Load(), errBuf2.String())
+	if hits.Load() != 1 || errBuf2.Len() != 0 {
+		t.Fatalf("expected silent throttled notice within 24h; hits=%d errBuf=%q", hits.Load(), errBuf2.String())
+	}
+
+	// 5. Next TTY call after 25 hours refreshes and prints again.
+	var errBuf3 bytes.Buffer
+	MaybePrintUpdateNotice(context.Background(), NoticeOptions{
+		Command:        "status",
+		CurrentVersion: "0.1.0",
+		ReleaseBaseURL: srv.URL,
+		CachePath:      cachePath,
+		ErrOut:         &errBuf3,
+		IsTTY:          alwaysTTY,
+		HTTPClient:     srv.Client(),
+		Now:            func() time.Time { return now.Add(25 * time.Hour) },
+		Getenv:         func(string) string { return "" },
+	})
+	if hits.Load() != 2 || !strings.Contains(errBuf3.String(), "0.5.0") {
+		t.Fatalf("expected refreshed notice after 25h; hits=%d errBuf=%q", hits.Load(), errBuf3.String())
 	}
 }

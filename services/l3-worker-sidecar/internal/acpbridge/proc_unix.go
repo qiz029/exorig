@@ -9,14 +9,20 @@ import (
 )
 
 // configureProcessGroup isolates the agent subprocess in its own process group so explicit
-// session/cancel or sidecar shutdown terminates the CLI and all spawned child processes cleanly.
+// session/cancel or sidecar shutdown sends SIGINT first (with a 2s grace period before SIGKILL)
+// to terminate the CLI and all spawned child processes cleanly.
 func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		pid := cmd.Process.Pid
+		err := syscall.Kill(-pid, syscall.SIGINT)
+		time.AfterFunc(2*time.Second, func() {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		})
+		return err
 	}
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = 2500 * time.Millisecond
 }

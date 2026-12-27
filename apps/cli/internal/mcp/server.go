@@ -373,6 +373,44 @@ func (s *Server) listTools() []toolDefinition {
 			},
 		},
 		{
+			Name:        "exorig_worker_interrupt",
+			Description: "Interrupt a running agent turn cleanly while preserving session conversation context.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_worker_steer",
+			Description: "Interrupt an active turn (if running) and immediately steer the worker onto a new instruction while preserving session history.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id", "prompt"},
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string"},
+					"prompt":    map[string]any{"type": "string"},
+					"model":     map[string]any{"type": "string"},
+					"effort":    map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
+				},
+			},
+		},
+		{
+			Name:        "exorig_worker_wait",
+			Description: "Block until a worker's active turn (or full prompt queue when include_queue=true) finishes, fails, or times out.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id":     map[string]any{"type": "string"},
+					"timeout_sec":   map[string]any{"type": "integer", "description": "Total seconds to wait (default 45, max 300; chunked internally at <=45s)"},
+					"include_queue": map[string]any{"type": "boolean", "description": "Wait until all queued prompts finish as well"},
+				},
+			},
+		},
+		{
 			Name:        "exorig_queue_prompts",
 			Description: "Enqueue one or more prompts into a worker's server-side prompt queue for sequential autonomous execution.",
 			InputSchema: map[string]any{
@@ -411,7 +449,7 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_worker_sync",
-			Description: "Fetch latest origin refs inside a running worker's mounted Git repository without storing credentials on disk.",
+			Description: "Fetch (and optionally merge or rebase) latest origin refs inside a running worker's mounted Git repository without storing credentials on disk.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"worker_id"},
@@ -419,6 +457,8 @@ func (s *Server) listTools() []toolDefinition {
 					"worker_id": map[string]any{"type": "string"},
 					"repo":      map[string]any{"type": "string", "description": "Optional repository alias in a multi-repo workspace"},
 					"alias":     map[string]any{"type": "string", "description": "Alias for repo"},
+					"mode":      map[string]any{"type": "string", "enum": []string{"fetch", "merge", "rebase"}, "description": "Sync mode (default fetch)"},
+					"ref":       map[string]any{"type": "string", "description": "Optional target branch/ref (default repo default branch)"},
 				},
 			},
 		},
@@ -884,6 +924,59 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Effort: strArg(args, "effort", ""),
 		})
 
+	case "exorig_worker_interrupt":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		return client.InterruptWorker(ctx, workerID)
+
+	case "exorig_worker_steer":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		prompt := strings.TrimSpace(strArg(args, "prompt", ""))
+		if workerID == "" || prompt == "" {
+			return nil, errors.New("worker_id and prompt are required")
+		}
+		return client.SteerWorker(ctx, workerID, api.SteerWorkerRequest{
+			Prompt: prompt,
+			Model:  strArg(args, "model", ""),
+			Effort: strArg(args, "effort", ""),
+		})
+
+	case "exorig_worker_wait":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if workerID == "" {
+			return nil, errors.New("worker_id is required")
+		}
+		totalSec := intArg(args, "timeout_sec", 45)
+		if totalSec > 300 {
+			totalSec = 300
+		}
+		includeQueue := boolArg(args, "include_queue", false)
+		deadline := s.opts.Now().Add(time.Duration(totalSec) * time.Second)
+		var last *api.WaitWorkerResponse
+		for {
+			rem := int(deadline.Sub(s.opts.Now()).Seconds())
+			if rem <= 0 {
+				if last != nil {
+					return last, nil
+				}
+				return &api.WaitWorkerResponse{WorkerID: workerID, TimedOut: true}, nil
+			}
+			chunk := rem
+			if chunk > 45 {
+				chunk = 45
+			}
+			resp, err := client.WaitWorker(ctx, workerID, chunk, includeQueue)
+			if err != nil {
+				return nil, err
+			}
+			last = resp
+			if !resp.TimedOut {
+				return resp, nil
+			}
+		}
+
 	case "exorig_queue_prompts":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
 		if workerID == "" {
@@ -936,6 +1029,8 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		return client.SyncWorker(ctx, workerID, api.SyncWorkerRequest{
 			Alias: repo,
 			Repo:  repo,
+			Mode:  strArg(args, "mode", ""),
+			Ref:   strArg(args, "ref", ""),
 		})
 
 	case "exorig_worker_logs":

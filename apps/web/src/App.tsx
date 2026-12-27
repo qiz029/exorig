@@ -57,7 +57,10 @@ import type {
   ProjectRepoMount,
   PullWorkerArtifactResponse,
   PullWorkerArtifactsDirResponse,
+  InterruptWorkerResponse,
   PushWorkerResult,
+  SteerWorkerResponse,
+  SyncWorkerMode,
   SyncWorkerResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
@@ -238,6 +241,44 @@ export const ConsoleShell: React.FC = () => {
       window.clearInterval(timer);
     };
   }, [apiClient, hasBootingWorkers, session?.needs_onboarding]);
+
+  // Live SSE workspace event stream (gracefully falls back to polling on disconnect/error)
+  useEffect(() => {
+    if (!apiClient || session?.needs_onboarding) return;
+    let disposed = false;
+    let refreshTimer: number | null = null;
+
+    const scheduleRefresh = () => {
+      if (disposed || refreshTimer !== null) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        if (disposed) return;
+        void Promise.allSettled([apiClient.listWorkers(), apiClient.getBudgetUsage()]).then(([wRes, bRes]) => {
+          if (disposed) return;
+          if (wRes.status === 'fulfilled') setWorkers(wRes.value);
+          if (bRes.status === 'fulfilled') setBudget(bRes.value);
+        });
+      }, 250);
+    };
+
+    const unsubscribe = apiClient.subscribeEvents((ev) => {
+      if (disposed) return;
+      scheduleRefresh();
+      if (ev.type === 'turn_completed' && ev.worker_id) {
+        notify(`Turn finished on ${ev.worker_id}${ev.summary ? `: ${ev.summary}` : '.'}`);
+      } else if (ev.type === 'turn_interrupted' && ev.worker_id) {
+        notify(`Interrupted active turn on ${ev.worker_id}.`);
+      } else if (ev.type === 'worker_unreachable' && ev.worker_id) {
+        notify(`Worker ${ev.worker_id} became unreachable (billing stopped).`);
+      }
+    });
+
+    return () => {
+      disposed = true;
+      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+      unsubscribe();
+    };
+  }, [apiClient, session?.needs_onboarding, notify]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null,
@@ -1031,20 +1072,76 @@ export const ConsoleShell: React.FC = () => {
     return pulled;
   };
 
-  const handleSyncWorker = async (workerId: string): Promise<SyncWorkerResult> => {
+  const handleSyncWorker = async (
+    workerId: string,
+    mode: SyncWorkerMode = 'fetch',
+  ): Promise<SyncWorkerResult> => {
     if (apiClient) {
-      const synced = await apiClient.syncWorker(workerId);
-      notify(`Synced origin refs on ${workerId}.`);
+      const synced = await apiClient.syncWorker(workerId, { mode });
+      notify(
+        synced.conflict
+          ? `Sync conflict on ${workerId}: ${synced.message ?? 'working tree conflict'}`
+          : `Synced (${synced.mode ?? mode}) on ${workerId}.`,
+      );
       return synced;
     }
     const simulated: SyncWorkerResult = {
+      ok: true,
       worker_id: workerId,
       status: 'synced',
+      mode,
       branch: 'main',
-      message: 'Fetched latest origin/main',
+      merged: mode === 'merge',
+      rebased: mode === 'rebase',
+      message: mode === 'merge' ? 'Merged latest origin/main' : 'Fetched latest origin/main',
     };
-    notify(`Synced origin refs on ${workerId}.`);
+    notify(`Synced (${mode}) on ${workerId}.`);
     return simulated;
+  };
+
+  const handleInterruptWorker = async (workerId: string): Promise<InterruptWorkerResponse> => {
+    if (apiClient) {
+      const res = await apiClient.interruptWorker(workerId);
+      setWorkers((prev) =>
+        prev.map((w) =>
+          w.worker_id === workerId
+            ? { ...w, active_turn: res.active_turn, active_prompt: res.active_turn ? w.active_prompt : null }
+            : w,
+        ),
+      );
+      notify(res.interrupted ? `Interrupted active turn on ${workerId}.` : `No active turn running on ${workerId}.`);
+      return res;
+    }
+    setWorkers((prev) =>
+      prev.map((w) =>
+        w.worker_id === workerId ? { ...w, active_turn: false, active_prompt: null } : w,
+      ),
+    );
+    notify(`Interrupted active turn on ${workerId}.`);
+    return { worker_id: workerId, interrupted: true, active_turn: false, queue_depth: 0 };
+  };
+
+  const handleSteerWorker = async (workerId: string, prompt: string): Promise<SteerWorkerResponse> => {
+    const trimmed = prompt.trim();
+    if (apiClient) {
+      const res = await apiClient.steerWorker(workerId, trimmed);
+      notify(`Steered ${workerId} onto new direction.`);
+      return res;
+    }
+    setWorkers((prev) =>
+      prev.map((w) =>
+        w.worker_id === workerId
+          ? {
+              ...w,
+              active_turn: true,
+              active_prompt: { prompt: trimmed, preview: trimmed, elapsed_sec: 0 },
+              current_task: trimmed,
+            }
+          : w,
+      ),
+    );
+    notify(`Steered ${workerId} onto new direction.`);
+    return { worker_id: workerId, steered: true, interrupted: true };
   };
 
   const handleEmergencyStopAll = () => {
@@ -1615,6 +1712,8 @@ export const ConsoleShell: React.FC = () => {
                     onSnapshotAndSwitch={handleSnapshotAndSwitch}
                     onPushWorker={handlePushWorker}
                     onSyncWorker={handleSyncWorker}
+                    onInterruptWorker={handleInterruptWorker}
+                    onSteerWorker={handleSteerWorker}
                     onFetchWorkerLogs={handleFetchWorkerLogs}
                     onSendPrompt={handleQuickWorkerPrompt}
                     onQueuePrompt={handleQueueWorkerPrompt}

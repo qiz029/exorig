@@ -2188,3 +2188,169 @@ func TestCLIWave26StatusFlatPayloadSyncAutoPushIntervalAndUnreachable(t *testing
 		t.Fatalf("expected explicit 0 auto_push_interval_minutes on resume, got: %+v", resumeBody)
 	}
 }
+
+func TestCLIWave27InterruptSteerWaitWatchReadableLogsActiveQueueAndSyncModes(t *testing.T) {
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	var steerBody map[string]any
+	var syncBody map[string]any
+	waitCalls := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w27/interrupt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":   "wrk-w27",
+				"interrupted": true,
+				"active_turn": false,
+				"queue_depth": 1,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w27/steer":
+			_ = json.NewDecoder(r.Body).Decode(&steerBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":   "wrk-w27",
+				"steered":     true,
+				"interrupted": true,
+				"stop_reason": "end_turn",
+				"output":      "Pivoted cleanly to unit tests",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-w27/wait":
+			waitCalls++
+			if waitCalls == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"worker_id":   "wrk-w27",
+					"state":       "running",
+					"active_turn": true,
+					"queue_depth": 1,
+					"timed_out":   true,
+					"elapsed_ms":  45000,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":           "wrk-w27",
+				"state":               "running",
+				"active_turn":         false,
+				"queue_depth":         0,
+				"timed_out":           false,
+				"last_turn_status":    "completed",
+				"last_result_summary": "All tests green",
+				"last_pushed_branch":  "exorig/w27",
+				"last_pr_url":         "https://github.com/org/repo/pull/42",
+				"elapsed_ms":          52100,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(": ping\n\n"))
+			_, _ = w.Write([]byte("event: turn_completed\ndata: {\"type\":\"turn_completed\",\"worker_id\":\"wrk-w27\",\"timestamp\":\"2026-12-27T13:55:00Z\",\"summary\":\"Finished task\"}\n\n"))
+			_, _ = w.Write([]byte("event: turn_completed\ndata: {\"type\":\"turn_completed\",\"worker_id\":\"wrk-other\",\"timestamp\":\"2026-12-27T13:55:01Z\",\"summary\":\"Ignored\"}\n\n"))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-w27/queue":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":   "wrk-w27",
+				"active_turn": true,
+				"active_prompt": map[string]any{
+					"prompt":      "Implement live steering",
+					"preview":     "Implement live steering",
+					"started_at":  "2026-12-27T13:50:00Z",
+					"elapsed_sec": 125,
+				},
+				"pending": []map[string]any{
+					{"id": "q-1", "prompt": "Run full test suite", "model": "claude-opus-4-7", "effort": "high"},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-w27/logs":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":  "wrk-w27",
+				"state":      "running",
+				"running":    true,
+				"next_since": 3,
+				"entries": []map[string]any{
+					{"seq": 1, "timestamp": "2026-12-27T13:51:00Z", "source": "agent", "level": "info", "message": `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}`},
+					{"seq": 2, "timestamp": "2026-12-27T13:51:02Z", "source": "agent", "level": "info", "message": `{"type":"assistant","message":{"content":[{"type":"text","text":"Checking failing test"},{"type":"tool_use","name":"Bash"}]}}`},
+					{"seq": 3, "timestamp": "2026-12-27T13:51:05Z", "source": "agent", "level": "info", "message": `{"type":"result","subtype":"success","result":"Fixed and verified"}`},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w27/sync":
+			_ = json.NewDecoder(r.Body).Decode(&syncBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          true,
+				"worker_id":   "wrk-w27",
+				"repo_alias":  "core",
+				"branch":      "exorig/w27",
+				"fetched_ref": "main",
+				"head_before": "1111111aaaa",
+				"head_after":  "2222222bbbb",
+				"mode":        syncBody["mode"],
+				"merged":      true,
+				"conflict":    false,
+				"message":     "Merged origin/main cleanly",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	if err := config.SaveSession(sessionPath, &config.Session{
+		AccessToken: "tok-w27",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-w27",
+		Email:       "dev@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, error) {
+		var out, errOut bytes.Buffer
+		err := Execute(context.Background(), args, Dependencies{
+			Out:         &out,
+			ErrOut:      &errOut,
+			SessionPath: sessionPath,
+			HTTPClient:  srv.Client(),
+			Getenv:      func(string) string { return "" },
+		})
+		return out.String(), err
+	}
+
+	// 1. interrupt
+	intOut, err := run("worker", "interrupt", "wrk-w27")
+	if err != nil || !strings.Contains(intOut, "Interrupted active turn on worker wrk-w27") {
+		t.Fatalf("worker interrupt failed: err=%v out=%s", err, intOut)
+	}
+
+	// 2. steer
+	steerOut, err := run("worker", "steer", "wrk-w27", "Switch to unit tests", "--model", "claude-opus-4-7", "--effort", "high")
+	if err != nil || steerBody["prompt"] != "Switch to unit tests" || !strings.Contains(steerOut, "Pivoted cleanly to unit tests") {
+		t.Fatalf("worker steer failed: err=%v body=%+v out=%s", err, steerBody, steerOut)
+	}
+
+	// 3. wait (loops seamlessly across chunked timed_out=true -> completed)
+	waitOut, err := run("worker", "wait", "wrk-w27", "--all", "--timeout", "2m")
+	if err != nil || waitCalls != 2 || !strings.Contains(waitOut, "All tests green") || !strings.Contains(waitOut, "pull/42") {
+		t.Fatalf("worker wait failed: err=%v calls=%d out=%s", err, waitCalls, waitOut)
+	}
+
+	// 4. watch SSE (filters to wrk-w27)
+	watchOut, err := run("worker", "watch", "--worker", "wrk-w27")
+	if err != nil || !strings.Contains(watchOut, "turn_completed: Finished task") || strings.Contains(watchOut, "Ignored") {
+		t.Fatalf("worker watch failed: err=%v out=%s", err, watchOut)
+	}
+
+	// 5. queue list renders ACTIVE prompt above PENDING queue
+	qOut, err := run("worker", "queue", "list", "wrk-w27")
+	if err != nil || !strings.Contains(qOut, "ACTIVE (running, 2m05s): Implement live steering") || !strings.Contains(qOut, "PENDING (1):") {
+		t.Fatalf("worker queue list failed: err=%v out=%s", err, qOut)
+	}
+
+	// 6. logs --readable formats JSONL stream cleanly and filters allowed rate_limit_event
+	logOut, err := run("worker", "logs", "wrk-w27", "--readable")
+	if err != nil || strings.Contains(logOut, "rate_limit_event") || !strings.Contains(logOut, "assistant: Checking failing test | tool:Bash") || !strings.Contains(logOut, "result(success): Fixed and verified") {
+		t.Fatalf("worker logs --readable failed: err=%v out=%s", err, logOut)
+	}
+
+	// 7. sync --merge --ref main
+	syncOut, err := run("worker", "sync", "wrk-w27", "--repo", "core", "--merge", "--ref", "main")
+	if err != nil || syncBody["mode"] != "merge" || syncBody["ref"] != "main" || !strings.Contains(syncOut, "1111111->2222222") {
+		t.Fatalf("worker sync --merge failed: err=%v body=%+v out=%s", err, syncBody, syncOut)
+	}
+}

@@ -42,6 +42,75 @@ type AgentCommandOptions struct {
 	Effort          string
 }
 
+// CancelSessionResult reports the outcome of cancelling an active session turn.
+type CancelSessionResult struct {
+	SessionID       string `json:"session_id"`
+	Cancelled       bool   `json:"cancelled"`
+	Running         bool   `json:"running"`
+	NativeSessionID string `json:"native_session_id,omitempty"`
+	StopReason      string `json:"stop_reason"`
+}
+
+// CancelSession gracefully interrupts the active turn for sessionID (SIGINT -> 2s grace -> SIGKILL),
+// emits a structured cancellation event, and preserves the native session ID for seamless resume.
+func (b *Bridge) CancelSession(sessionID string) (CancelSessionResult, bool) {
+	sess := b.lookupOrHydrateSession(strings.TrimSpace(sessionID))
+	if sess == nil {
+		return CancelSessionResult{}, false
+	}
+
+	var cancelFn context.CancelFunc
+	var jobID string
+	var nativeID string
+	var cancelled bool
+
+	sess.mu.Lock()
+	nativeID = sess.nativeSessionID
+	jobID = sess.jobID
+	if sess.cancelJob != nil && sess.running {
+		cancelFn = sess.cancelJob
+		cancelled = true
+		ts := time.Now().UTC().Format(time.RFC3339Nano)
+		frame, _ := json.Marshal(map[string]any{
+			"jsonrpc":   "2.0",
+			"method":    "session/update",
+			"timestamp": ts,
+			"params": map[string]any{
+				"sessionId":   sess.id,
+				"jobId":       jobID,
+				"timestamp":   ts,
+				"stop_reason": "cancelled",
+				"stopReason":  "cancelled",
+				"update": map[string]any{
+					"sessionUpdate": "turn_cancelled",
+					"timestamp":     ts,
+					"stop_reason":   "cancelled",
+					"stopReason":    "cancelled",
+					"content": map[string]any{
+						"type": "text",
+						"text": "Turn interrupted by user",
+					},
+				},
+			},
+		})
+		sess.appendEventLocked(frame)
+	}
+	running := sess.running
+	sess.mu.Unlock()
+
+	if cancelFn != nil {
+		cancelFn()
+	}
+
+	return CancelSessionResult{
+		SessionID:       sess.id,
+		Cancelled:       cancelled,
+		Running:         running,
+		NativeSessionID: nativeID,
+		StopReason:      "cancelled",
+	}, true
+}
+
 // SessionSnapshot is the JSON-serializable state returned by GET /sessions/{id}.
 type SessionSnapshot struct {
 	SessionID       string            `json:"session_id"`
@@ -368,7 +437,10 @@ func (b *Bridge) lookupOrHydrateSession(sessionID string) *managedSession {
 
 	if existing, ok := b.sessions[id]; ok {
 		// Also check if a restored agent-sessions.json populated a nativeSessionID after startup.
-		if existing.nativeSessionID == "" && b.store != nil {
+		existing.mu.Lock()
+		emptyNative := existing.nativeSessionID == ""
+		existing.mu.Unlock()
+		if emptyNative && b.store != nil {
 			if rec, found := b.store.Get(id); found && rec.NativeSessionID != "" {
 				existing.mu.Lock()
 				if existing.nativeSessionID == "" {
@@ -682,22 +754,16 @@ func (b *Bridge) serveNativeACP(_ context.Context, ws *websocket.Conn) error {
 				SessionID string `json:"sessionId"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
-			sess := b.lookupOrHydrateSession(params.SessionID)
-			cancelled := false
-			if sess != nil {
-				sess.mu.Lock()
-				if sess.cancelJob != nil && sess.running {
-					sess.cancelJob()
-					cancelled = true
-				}
-				sess.mu.Unlock()
-			}
+			cancelRes, _ := b.CancelSession(params.SessionID)
 			_ = writeJSON(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result": map[string]any{
-					"sessionId": params.SessionID,
-					"cancelled": cancelled,
+					"sessionId":       firstNonEmpty(cancelRes.SessionID, params.SessionID),
+					"cancelled":       cancelRes.Cancelled,
+					"nativeSessionId": cancelRes.NativeSessionID,
+					"stopReason":      "cancelled",
+					"stop_reason":     "cancelled",
 				},
 			})
 

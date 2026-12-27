@@ -44,6 +44,7 @@ import type {
   CredentialProvider,
   DataDiskType,
   DisplayMode,
+  InterruptWorkerResponse,
   ListWorkerArtifactsResponse,
   MachineOS,
   MachinePreset,
@@ -52,6 +53,8 @@ import type {
   PullWorkerArtifactResponse,
   PullWorkerArtifactsDirResponse,
   PushWorkerResult,
+  SteerWorkerResponse,
+  SyncWorkerMode,
   SyncWorkerResult,
   SpawnWorkerInput,
   WorkerArtifact,
@@ -89,7 +92,9 @@ interface WorkersGridPanelProps {
   onQueuePrompt?: (workerId: string, prompt: string) => Promise<void>;
   onClearQueue?: (workerId: string) => Promise<void>;
   onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
-  onSyncWorker?: (workerId: string) => Promise<SyncWorkerResult>;
+  onSyncWorker?: (workerId: string, mode?: SyncWorkerMode) => Promise<SyncWorkerResult>;
+  onInterruptWorker?: (workerId: string) => Promise<InterruptWorkerResponse>;
+  onSteerWorker?: (workerId: string, prompt: string) => Promise<SteerWorkerResponse>;
   onFetchWorkerLogs?: (workerId: string, since: number, tail?: number) => Promise<WorkerLogsResponse>;
   onListArtifacts?: (workerId: string) => Promise<ListWorkerArtifactsResponse>;
   onPullArtifact?: (workerId: string, path: string, filename?: string) => Promise<PullWorkerArtifactResponse>;
@@ -336,6 +341,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onClearQueue,
   onPushWorker,
   onSyncWorker,
+  onInterruptWorker,
+  onSteerWorker,
   onFetchWorkerLogs,
   onListArtifacts,
   onPullArtifact,
@@ -360,6 +367,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [syncingWorkerId, setSyncingWorkerId] = useState<string | null>(null);
   const [syncResults, setSyncResults] = useState<Record<string, SyncWorkerResult>>({});
   const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
+  const [interruptingWorkerId, setInterruptingWorkerId] = useState<string | null>(null);
+  const [steerOpenWorkerId, setSteerOpenWorkerId] = useState<string | null>(null);
+  const [steerDrafts, setSteerDrafts] = useState<Record<string, string>>({});
+  const [steeringWorkerId, setSteeringWorkerId] = useState<string | null>(null);
+  const [collabMessages, setCollabMessages] = useState<Record<string, string>>({});
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
   const [sendingPromptWorkerId, setSendingPromptWorkerId] = useState<string | null>(null);
   const [openQueueWorkerId, setOpenQueueWorkerId] = useState<string | null>(null);
@@ -614,7 +626,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     }
   };
 
-  const handleSyncMain = async (workerId: string) => {
+  const handleSyncMain = async (workerId: string, mode: SyncWorkerMode = 'fetch') => {
     if (!onSyncWorker) return;
     setSyncingWorkerId(workerId);
     setSyncErrors((prev) => {
@@ -623,7 +635,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       return next;
     });
     try {
-      const res = await onSyncWorker(workerId);
+      const res = await onSyncWorker(workerId, mode);
       setSyncResults((prev) => ({ ...prev, [workerId]: res }));
     } catch (err: unknown) {
       setSyncErrors((prev) => ({
@@ -632,6 +644,52 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       }));
     } finally {
       setSyncingWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
+  const handleInterruptClick = async (workerId: string) => {
+    if (!onInterruptWorker) return;
+    setInterruptingWorkerId(workerId);
+    try {
+      const res = await onInterruptWorker(workerId);
+      setCollabMessages((prev) => ({
+        ...prev,
+        [workerId]: res.interrupted
+          ? 'Interrupted active turn cleanly (session preserved).'
+          : 'No active turn running.',
+      }));
+    } catch (err: unknown) {
+      setCollabMessages((prev) => ({
+        ...prev,
+        [workerId]: err instanceof Error ? err.message : 'Failed to interrupt worker',
+      }));
+    } finally {
+      setInterruptingWorkerId((curr) => (curr === workerId ? null : curr));
+    }
+  };
+
+  const handleSteerSubmit = async (e: React.FormEvent, workerId: string) => {
+    e.preventDefault();
+    const text = (steerDrafts[workerId] ?? '').trim();
+    if (!text || !onSteerWorker) return;
+    setSteeringWorkerId(workerId);
+    try {
+      const res = await onSteerWorker(workerId, text);
+      setSteerDrafts((prev) => ({ ...prev, [workerId]: '' }));
+      setSteerOpenWorkerId(null);
+      setCollabMessages((prev) => ({
+        ...prev,
+        [workerId]: res.queued_next
+          ? 'Interrupted active turn and prioritized steer prompt next.'
+          : 'Steered agent onto new instruction cleanly.',
+      }));
+    } catch (err: unknown) {
+      setCollabMessages((prev) => ({
+        ...prev,
+        [workerId]: err instanceof Error ? err.message : 'Failed to steer worker',
+      }));
+    } finally {
+      setSteeringWorkerId((curr) => (curr === workerId ? null : curr));
     }
   };
 
@@ -1002,6 +1060,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           : ''}
                       </span>
                     )}
+                    {worker.active_prompt && (
+                      <div className="rounded bg-cyan-400/[0.07] border border-cyan-400/25 px-2.5 py-1.5 text-[11px] font-mono text-cyan-100">
+                        <span className="text-cyan-300 font-semibold mr-1.5">
+                          Running
+                          {worker.active_prompt.elapsed_sec !== undefined
+                            ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
+                            : ''}
+                          :
+                        </span>
+                        <span>{worker.active_prompt.preview || worker.active_prompt.prompt}</span>
+                      </div>
+                    )}
+
                     {(worker.prompt_queue?.length ?? 0) > 0 && (
                       <span
                         data-testid={`worker-queue-badge-${worker.worker_id}`}
@@ -1018,9 +1089,34 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </div>
                 </div>
 
-                {/* Branch / PR badge row when present */}
-                {(pushedPrUrl || pushedBranch) && (
+                {/* Branch / PR + accurate push status badge row when present */}
+                {(pushedPrUrl || pushedBranch || worker.last_push_status) && (
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                    {worker.last_push_status === 'pushed' && (
+                      <span
+                        data-testid={`worker-push-status-${worker.worker_id}`}
+                        className="px-2 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-emerald-300"
+                      >
+                        Pushed
+                      </span>
+                    )}
+                    {worker.last_push_status === 'no_changes' && (
+                      <span
+                        data-testid={`worker-push-status-${worker.worker_id}`}
+                        className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.1] text-slate-300"
+                      >
+                        Up to date
+                      </span>
+                    )}
+                    {worker.last_push_status === 'failed' && (
+                      <span
+                        data-testid={`worker-push-status-${worker.worker_id}`}
+                        title={worker.last_push_error || 'Last push failed'}
+                        className="px-2 py-0.5 rounded bg-rose-500/12 border border-rose-500/35 text-rose-300"
+                      >
+                        Push failed{worker.last_push_error ? `: ${worker.last_push_error}` : ''}
+                      </span>
+                    )}
                     {pushedPrUrl ? (
                       <a
                         href={pushedPrUrl}
@@ -1037,6 +1133,24 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {pushedBranch}
                       </span>
                     ) : null}
+                  </div>
+                )}
+
+                {worker.active_prompt && (
+                  <div
+                    data-testid={`worker-active-prompt-${worker.worker_id}`}
+                    className="rounded-md border border-cyan-400/25 bg-cyan-400/[0.05] px-3 py-2 text-xs text-cyan-100 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-300 mr-1.5">
+                        Running
+                        {worker.active_prompt.elapsed_sec !== undefined
+                          ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
+                          : ''}
+                        :
+                      </span>
+                      {worker.active_prompt.preview || worker.active_prompt.prompt}
+                    </span>
                   </div>
                 )}
 
@@ -1144,20 +1258,64 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
 
-                  {worker.state === 'running' && onSyncWorker && (
+                  {worker.state === 'running' && onInterruptWorker && (
                     <button
                       type="button"
-                      disabled={syncingWorkerId === worker.worker_id}
-                      onClick={() => void handleSyncMain(worker.worker_id)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-200 hover:text-white text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                      disabled={interruptingWorkerId === worker.worker_id}
+                      onClick={() => void handleInterruptClick(worker.worker_id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/35 text-amber-200 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
                     >
-                      {syncingWorkerId === worker.worker_id ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
+                      {interruptingWorkerId === worker.worker_id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
                       ) : (
-                        <RefreshCw className="w-3 h-3 text-cyan-400" />
+                        <Pause className="w-3 h-3" />
                       )}
-                      {syncingWorkerId === worker.worker_id ? 'Syncing...' : 'Sync Main'}
+                      Interrupt
                     </button>
+                  )}
+
+                  {worker.state === 'running' && onSteerWorker && (
+                    <button
+                      type="button"
+                      disabled={hardStopActive}
+                      onClick={() =>
+                        setSteerOpenWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
+                        steerOpenWorkerId === worker.worker_id
+                          ? 'bg-cyan-400/15 border-cyan-400/60 text-cyan-200'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-cyan-300'
+                      }`}
+                    >
+                      <Send className="w-3 h-3" />
+                      Steer
+                    </button>
+                  )}
+
+                  {worker.state === 'running' && onSyncWorker && (
+                    <div className="inline-flex items-center rounded-md border border-white/[0.08] bg-white/[0.03] overflow-hidden text-xs font-medium">
+                      <button
+                        type="button"
+                        disabled={syncingWorkerId === worker.worker_id}
+                        onClick={() => void handleSyncMain(worker.worker_id, 'fetch')}
+                        className="inline-flex items-center gap-1 px-2 py-1 hover:bg-white/[0.06] text-slate-200 hover:text-white disabled:opacity-40 transition cursor-pointer"
+                      >
+                        {syncingWorkerId === worker.worker_id ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
+                        ) : (
+                          <RefreshCw className="w-3 h-3 text-cyan-400" />
+                        )}
+                        Fetch
+                      </button>
+                      <button
+                        type="button"
+                        disabled={syncingWorkerId === worker.worker_id}
+                        onClick={() => void handleSyncMain(worker.worker_id, 'merge')}
+                        className="px-2 py-1 border-l border-white/[0.08] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 disabled:opacity-40 transition cursor-pointer"
+                      >
+                        Merge main
+                      </button>
+                    </div>
                   )}
 
                   {(worker.state === 'stopped' || worker.state === 'unreachable') && (
@@ -1277,6 +1435,46 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   )}
                 </div>
 
+                {steerOpenWorkerId === worker.worker_id && onSteerWorker && (
+                  <form
+                    data-testid={`worker-steer-form-${worker.worker_id}`}
+                    onSubmit={(e) => void handleSteerSubmit(e, worker.worker_id)}
+                    className="exorig-well rounded-md p-2.5 flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      aria-label={`Steer prompt for ${worker.name}`}
+                      value={steerDrafts[worker.worker_id] ?? ''}
+                      onChange={(e) =>
+                        setSteerDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
+                      }
+                      disabled={hardStopActive || steeringWorkerId === worker.worker_id}
+                      placeholder="Interrupt current turn and pivot immediately..."
+                      className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-cyan-400/35 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                    />
+                    <button
+                      type="submit"
+                      disabled={
+                        hardStopActive ||
+                        steeringWorkerId === worker.worker_id ||
+                        !(steerDrafts[worker.worker_id] ?? '').trim()
+                      }
+                      className="px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer shrink-0"
+                    >
+                      {steeringWorkerId === worker.worker_id ? 'Steering...' : 'Steer Now'}
+                    </button>
+                  </form>
+                )}
+
+                {collabMessages[worker.worker_id] && (
+                  <div
+                    data-testid={`worker-collab-msg-${worker.worker_id}`}
+                    className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-1.5 text-[11px] font-mono text-amber-200"
+                  >
+                    {collabMessages[worker.worker_id]}
+                  </div>
+                )}
+
                 {syncErrors[worker.worker_id] && (
                   <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
                     {syncErrors[worker.worker_id]}
@@ -1286,13 +1484,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 {syncResults[worker.worker_id] && (
                   <div
                     data-testid={`worker-sync-result-${worker.worker_id}`}
-                    className="rounded-md border border-cyan-500/30 bg-cyan-500/[0.06] px-3 py-2 text-[11px] font-mono text-cyan-200"
+                    className={`rounded-md px-3 py-2 text-[11px] font-mono ${
+                      syncResults[worker.worker_id].conflict
+                        ? 'border border-rose-500/35 bg-rose-500/[0.08] text-rose-200'
+                        : 'border border-cyan-500/30 bg-cyan-500/[0.06] text-cyan-200'
+                    }`}
                   >
                     {syncResults[worker.worker_id].repos && syncResults[worker.worker_id].repos!.length > 0
                       ? `Synced ${syncResults[worker.worker_id].repos!.length} repo(s): ${syncResults[worker.worker_id]
-                          .repos!.map((r) => `${r.alias || r.mount_path || 'repo'} (${r.head_sha?.slice(0, 7) || r.status || 'ok'})`)
+                          .repos!.map((r) => `${r.alias || r.mount_path || 'repo'} (${(r.head_after || r.head_sha)?.slice(0, 7) || r.status || 'ok'})`)
                           .join(', ')}`
-                      : syncResults[worker.worker_id].message || 'Synced origin refs cleanly.'}
+                      : syncResults[worker.worker_id].head_before && syncResults[worker.worker_id].head_after
+                        ? `${syncResults[worker.worker_id].mode || 'sync'}: ${syncResults[worker.worker_id].head_before!.slice(0, 7)} -> ${syncResults[worker.worker_id].head_after!.slice(0, 7)}${syncResults[worker.worker_id].message ? ` · ${syncResults[worker.worker_id].message}` : ''}`
+                        : syncResults[worker.worker_id].message || 'Synced origin refs cleanly.'}
                   </div>
                 )}
 
@@ -1378,6 +1582,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         Enqueue
                       </button>
                     </form>
+
+                    {worker.active_prompt && (
+                      <div className="rounded bg-cyan-400/[0.07] border border-cyan-400/25 px-2.5 py-1.5 text-[11px] font-mono text-cyan-100">
+                        <span className="text-cyan-300 font-semibold mr-1.5">
+                          Running
+                          {worker.active_prompt.elapsed_sec !== undefined
+                            ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
+                            : ''}
+                          :
+                        </span>
+                        <span>{worker.active_prompt.preview || worker.active_prompt.prompt}</span>
+                      </div>
+                    )}
 
                     {(worker.prompt_queue?.length ?? 0) > 0 && (
                       <ol className="space-y-1 text-[11px] font-mono text-slate-300">

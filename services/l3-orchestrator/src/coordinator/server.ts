@@ -42,6 +42,7 @@ import type {
   DisplayStreamOptions,
   MachineProviderKind,
   MachineSpec,
+  WorkerLifecycleEvent,
 } from '../types.js';
 import {
   AuthError,
@@ -99,6 +100,13 @@ interface WsClientRecord {
   ws: WebSocket;
   tenantId: string;
   sub: string;
+}
+
+interface SseClientRecord {
+  res: ServerResponse;
+  tenantId: string;
+  workerIdFilter?: string;
+  heartbeat: NodeJS.Timeout;
 }
 
 const ESTIMATED_HOURLY_USD: Record<ComputeClass, number> = {
@@ -273,6 +281,7 @@ export class ControlPlaneServer {
   private readonly httpServer: http.Server;
   private readonly wss: WebSocketServer;
   private readonly clients = new Set<WsClientRecord>();
+  private readonly sseClients = new Set<SseClientRecord>();
   private readonly dcvTickets = new Map<string, DcvTicketEntry>();
 
   constructor(config: ControlPlaneServerConfig) {
@@ -327,6 +336,11 @@ export class ControlPlaneServer {
       c.ws.close();
     }
     this.clients.clear();
+    for (const sse of this.sseClients) {
+      clearInterval(sse.heartbeat);
+      sse.res.end();
+    }
+    this.sseClients.clear();
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
     await new Promise<void>((resolve) => this.httpServer.close(() => resolve()));
   }
@@ -353,6 +367,26 @@ export class ControlPlaneServer {
         ...evt,
       });
     });
+    this.coordinator.on('worker_event', (evt: WorkerLifecycleEvent) => {
+      this.broadcastToTenant(evt.tenantId, evt);
+      this.broadcastSseEvent(evt);
+    });
+  }
+
+  private broadcastSseEvent(evt: WorkerLifecycleEvent): void {
+    const payload = `event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`;
+    for (const client of this.sseClients) {
+      if (client.tenantId !== evt.tenantId) continue;
+      if (client.workerIdFilter && client.workerIdFilter !== evt.workerId) {
+        continue;
+      }
+      if (client.res.writableEnded || client.res.destroyed) {
+        clearInterval(client.heartbeat);
+        this.sseClients.delete(client);
+        continue;
+      }
+      client.res.write(payload);
+    }
   }
 
   private broadcastToTenant(tenantId: string, event: unknown): void {
@@ -886,6 +920,42 @@ export class ControlPlaneServer {
         }
       }
 
+      // --- Tenant-scoped real-time SSE events stream ---
+      if (method === 'GET' && path === '/api/v1/events') {
+        const workerIdFilter =
+          (
+            url.searchParams.get('worker_id') ??
+            url.searchParams.get('workerId') ??
+            ''
+          ).trim() || undefined;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+          ...cors,
+        });
+        res.write(': connected\n\n');
+        const heartbeat = setInterval(() => {
+          if (!res.writableEnded && !res.destroyed) {
+            res.write(': ping\n\n');
+          }
+        }, 20_000);
+        heartbeat.unref?.();
+        const client: SseClientRecord = {
+          res,
+          tenantId,
+          workerIdFilter,
+          heartbeat,
+        };
+        this.sseClients.add(client);
+        req.on('close', () => {
+          clearInterval(heartbeat);
+          this.sseClients.delete(client);
+        });
+        return;
+      }
+
       // --- Worker & Coordinator routes (strictly tenant-scoped) ---
       if (method === 'GET' && path === '/api/v1/workers') {
         const projectFilter =
@@ -1123,17 +1193,78 @@ export class ControlPlaneServer {
           }
         }
 
+        if (method === 'POST' && subPath === '/interrupt') {
+          const result = await this.coordinator.interruptWorker(
+            tenantId,
+            workerId,
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/steer') {
+          const body = await readJsonBody<{
+            prompt: string;
+            model?: string;
+            effort?: string;
+          }>(req);
+          const result = await this.coordinator.steerWorker(
+            tenantId,
+            workerId,
+            {
+              prompt: body.prompt,
+              model: body.model,
+              effort: body.effort,
+            },
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+
+        if (method === 'GET' && subPath === '/wait') {
+          const timeoutRaw = Number(
+            url.searchParams.get('timeout_sec') ??
+              url.searchParams.get('timeoutSec') ??
+              '45',
+          );
+          const includeQueueRaw = (
+            url.searchParams.get('include_queue') ??
+            url.searchParams.get('includeQueue') ??
+            'false'
+          )
+            .trim()
+            .toLowerCase();
+          const includeQueue =
+            includeQueueRaw === 'true' || includeQueueRaw === '1';
+          const result = await this.coordinator.waitForWorker(
+            tenantId,
+            workerId,
+            {
+              timeoutSec: Number.isFinite(timeoutRaw) ? timeoutRaw : 45,
+              includeQueue,
+            },
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+
         if (method === 'POST' && subPath === '/sync') {
           const body = await readJsonBody<{
+            repo?: string;
             alias?: string;
             mount_path?: string;
             mountPath?: string;
             remote?: string;
+            mode?: 'fetch' | 'merge' | 'rebase';
+            ref?: string;
           }>(req);
           const result = await this.coordinator.syncWorker(tenantId, workerId, {
+            repo: body.repo,
             alias: body.alias,
             mount_path: body.mount_path ?? body.mountPath,
             remote: body.remote,
+            mode: body.mode,
+            ref: body.ref,
           });
           sendJson(res, 200, result, cors);
           return;

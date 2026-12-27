@@ -1,4 +1,5 @@
 import type {
+  ActivePromptInfo,
   ActivityEvent,
   ActualMachineProvider,
   AddRepoInput,
@@ -17,6 +18,7 @@ import type {
   GitHubAccessibleRepo,
   GitHubCallbackResult,
   GitHubConnectionStatus,
+  InterruptWorkerResponse,
   LargeFilePolicy,
   ListWorkerArtifactsResponse,
   MeResponse,
@@ -27,10 +29,12 @@ import type {
   PullWorkerArtifactsDirResponse,
   PushWorkerInput,
   PushWorkerResult,
+  SyncWorkerOptions,
   SyncWorkerResult,
   RedeemInviteResult,
   SemanticCheckpoint,
   SpawnWorkerInput,
+  SteerWorkerResponse,
   TenantInvite,
   TenantProfile,
   UpdateProjectInput,
@@ -38,6 +42,7 @@ import type {
   WorkerQueueResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
+  WorkspaceStreamEvent,
 } from '../types/exorig';
 
 export interface ControlPlaneClientConfig {
@@ -512,6 +517,28 @@ export class ExoRigApiClient {
         : raw.lastPrUrl
           ? String(raw.lastPrUrl)
           : undefined,
+      last_push_status: raw.last_push_status
+        ? String(raw.last_push_status)
+        : raw.lastPushStatus
+          ? String(raw.lastPushStatus)
+          : undefined,
+      last_push_at: raw.last_push_at
+        ? String(raw.last_push_at)
+        : raw.lastPushAt
+          ? String(raw.lastPushAt)
+          : undefined,
+      last_push_error: raw.last_push_error
+        ? String(raw.last_push_error)
+        : raw.lastPushError
+          ? String(raw.lastPushError)
+          : undefined,
+      active_turn:
+        raw.active_turn !== undefined
+          ? Boolean(raw.active_turn)
+          : raw.activeTurn !== undefined
+            ? Boolean(raw.activeTurn)
+            : undefined,
+      active_prompt: this.normalizeActivePrompt(raw.active_prompt ?? raw.activePrompt),
       model: raw.model ? String(raw.model) : undefined,
       effort: raw.effort ? String(raw.effort) : undefined,
       auto_push_branch: raw.auto_push_branch
@@ -693,13 +720,28 @@ export class ExoRigApiClient {
     };
   }
 
-  async syncWorker(workerId: string, alias?: string): Promise<SyncWorkerResult> {
-    const cleanAlias = alias?.trim();
+  async syncWorker(
+    workerId: string,
+    options?: string | SyncWorkerOptions,
+  ): Promise<SyncWorkerResult> {
+    const opts: SyncWorkerOptions =
+      typeof options === 'string' ? { alias: options } : (options ?? {});
+    const cleanAlias = opts.alias?.trim();
+    const cleanMode = opts.mode?.trim();
+    const cleanRef = opts.ref?.trim();
+    const body: Record<string, unknown> = {};
+    if (cleanAlias) {
+      body.alias = cleanAlias;
+      body.repo = cleanAlias;
+    }
+    if (cleanMode) body.mode = cleanMode;
+    if (cleanRef) body.ref = cleanRef;
+
     const raw = await this.request<Record<string, unknown>>(
       `/api/v1/workers/${encodeURIComponent(workerId)}/sync`,
       {
         method: 'POST',
-        body: JSON.stringify(cleanAlias ? { alias: cleanAlias, repo: cleanAlias } : {}),
+        body: JSON.stringify(body),
       },
     );
     const payload = (raw.result as Record<string, unknown> | undefined) ?? raw;
@@ -707,20 +749,170 @@ export class ExoRigApiClient {
       ? (payload.repos as Array<Record<string, unknown>>)
       : undefined;
     return {
+      ok: payload.ok !== undefined ? Boolean(payload.ok) : !Boolean(payload.conflict),
       worker_id: payload.worker_id ? String(payload.worker_id) : workerId,
       status: payload.status ? String(payload.status) : 'synced',
-      alias: payload.alias ? String(payload.alias) : undefined,
+      alias: payload.alias
+        ? String(payload.alias)
+        : payload.repo_alias
+          ? String(payload.repo_alias)
+          : undefined,
+      repo_alias: payload.repo_alias ? String(payload.repo_alias) : undefined,
       branch: payload.branch ? String(payload.branch) : undefined,
+      fetched_ref: payload.fetched_ref ? String(payload.fetched_ref) : undefined,
       head_sha: payload.head_sha ? String(payload.head_sha) : undefined,
+      head_before: payload.head_before ? String(payload.head_before) : undefined,
+      head_after: payload.head_after ? String(payload.head_after) : undefined,
+      mode: payload.mode ? String(payload.mode) : cleanMode,
+      merged: payload.merged !== undefined ? Boolean(payload.merged) : undefined,
+      rebased: payload.rebased !== undefined ? Boolean(payload.rebased) : undefined,
+      conflict: payload.conflict !== undefined ? Boolean(payload.conflict) : undefined,
       message: payload.message ? String(payload.message) : undefined,
       repos: reposRaw?.map((r) => ({
         alias: r.alias ? String(r.alias) : undefined,
         mount_path: r.mount_path ? String(r.mount_path) : undefined,
         branch: r.branch ? String(r.branch) : undefined,
         head_sha: r.head_sha ? String(r.head_sha) : undefined,
+        head_before: r.head_before ? String(r.head_before) : undefined,
+        head_after: r.head_after ? String(r.head_after) : undefined,
         status: r.status ? String(r.status) : undefined,
+        conflict: r.conflict !== undefined ? Boolean(r.conflict) : undefined,
         message: r.message ? String(r.message) : undefined,
       })),
+    };
+  }
+
+  async interruptWorker(workerId: string): Promise<InterruptWorkerResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/interrupt`,
+      { method: 'POST', body: JSON.stringify({}) },
+    );
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      interrupted: Boolean(raw.interrupted ?? false),
+      active_turn: Boolean(raw.active_turn ?? false),
+      queue_depth: Number(raw.queue_depth ?? 0),
+    };
+  }
+
+  async steerWorker(
+    workerId: string,
+    prompt: string,
+    options?: { model?: string; effort?: string },
+  ): Promise<SteerWorkerResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/steer`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt,
+          ...(options?.model?.trim() ? { model: options.model.trim() } : {}),
+          ...(options?.effort?.trim() ? { effort: options.effort.trim() } : {}),
+        }),
+      },
+    );
+    const nested = (raw.result as Record<string, unknown> | undefined) ?? undefined;
+    const mode = raw.mode ? String(raw.mode) : undefined;
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      steered: Boolean(raw.steered ?? true),
+      interrupted:
+        raw.interrupted !== undefined
+          ? Boolean(raw.interrupted)
+          : raw.interrupted_previous !== undefined
+            ? Boolean(raw.interrupted_previous)
+            : undefined,
+      queued_next:
+        raw.queued_next !== undefined
+          ? Boolean(raw.queued_next)
+          : mode === 'queued_next',
+      stop_reason: raw.stop_reason
+        ? String(raw.stop_reason)
+        : nested?.stop_reason
+          ? String(nested.stop_reason)
+          : nested?.stopReason
+            ? String(nested.stopReason)
+            : undefined,
+      output: raw.output ? String(raw.output) : nested?.output ? String(nested.output) : undefined,
+      summary: raw.summary ? String(raw.summary) : nested?.summary ? String(nested.summary) : undefined,
+      queue_depth: raw.queue_depth !== undefined ? Number(raw.queue_depth) : undefined,
+    };
+  }
+
+  subscribeEvents(
+    onEvent: (event: WorkspaceStreamEvent) => void,
+    onError?: (err: unknown) => void,
+  ): () => void {
+    const controller = new AbortController();
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
+    if (this.tenantId) headers['X-Tenant-Id'] = this.tenantId;
+
+    void (async () => {
+      try {
+        const resp = await fetch(`${this.baseUrl}/api/v1/events`, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          throw new Error(`SSE stream returned HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let currentEvent = '';
+        let dataLines: string[] = [];
+
+        const dispatch = () => {
+          if (dataLines.length === 0) {
+            currentEvent = '';
+            return;
+          }
+          const rawData = dataLines.join('\n');
+          dataLines = [];
+          try {
+            const parsed = JSON.parse(rawData) as WorkspaceStreamEvent;
+            if (!parsed.type && currentEvent) {
+              parsed.type = currentEvent;
+            }
+            onEvent(parsed);
+          } catch {
+            if (currentEvent) {
+              onEvent({ type: currentEvent, message: rawData });
+            }
+          }
+          currentEvent = '';
+        };
+
+        while (!controller.signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line === '') {
+              dispatch();
+            } else if (line.startsWith(':')) {
+              continue;
+            } else if (line.startsWith('event:')) {
+              currentEvent = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+        }
+        dispatch();
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          onError?.(err);
+        }
+      }
+    })();
+
+    return () => {
+      controller.abort();
     };
   }
 
@@ -773,20 +965,54 @@ export class ExoRigApiClient {
     return this.normalizeQueueResponse(workerId, raw);
   }
 
+  private normalizeActivePrompt(raw: unknown): ActivePromptInfo | null | undefined {
+    if (raw === null) return null;
+    if (!raw || typeof raw !== 'object') return undefined;
+    const obj = raw as Record<string, unknown>;
+    const prompt = obj.prompt ? String(obj.prompt) : '';
+    const preview = obj.preview ? String(obj.preview) : undefined;
+    if (!prompt && !preview) return null;
+    return {
+      prompt: prompt || preview || '',
+      preview,
+      started_at: obj.started_at
+        ? String(obj.started_at)
+        : obj.startedAt
+          ? String(obj.startedAt)
+          : undefined,
+      elapsed_sec:
+        obj.elapsed_sec !== undefined || obj.elapsedSec !== undefined
+          ? Number(obj.elapsed_sec ?? obj.elapsedSec)
+          : undefined,
+    };
+  }
+
   private normalizeQueueResponse(workerId: string, raw: Record<string, unknown>): WorkerQueueResponse {
-    const items = Array.isArray(raw.queue) ? (raw.queue as Array<Record<string, unknown>>) : [];
+    const rawItems = Array.isArray(raw.queue)
+      ? (raw.queue as Array<Record<string, unknown>>)
+      : Array.isArray(raw.pending)
+        ? (raw.pending as Array<Record<string, unknown>>)
+        : [];
+    const normalized = rawItems.map((it) => ({
+      id: String(it.id ?? ''),
+      prompt: String(it.prompt ?? ''),
+      model: it.model ? String(it.model) : undefined,
+      effort: it.effort ? String(it.effort) : undefined,
+      queued_at: it.queued_at ? String(it.queued_at) : it.queuedAt ? String(it.queuedAt) : undefined,
+    }));
     return {
       worker_id: String(raw.worker_id ?? workerId),
-      active_turn: raw.active_turn !== undefined ? Boolean(raw.active_turn) : undefined,
+      active_turn:
+        raw.active_turn !== undefined
+          ? Boolean(raw.active_turn)
+          : raw.activeTurn !== undefined
+            ? Boolean(raw.activeTurn)
+            : undefined,
+      active_prompt: this.normalizeActivePrompt(raw.active_prompt ?? raw.activePrompt),
       queued: raw.queued !== undefined ? Number(raw.queued) : undefined,
       cleared: raw.cleared !== undefined ? Number(raw.cleared) : undefined,
-      queue: items.map((it) => ({
-        id: String(it.id ?? ''),
-        prompt: String(it.prompt ?? ''),
-        model: it.model ? String(it.model) : undefined,
-        effort: it.effort ? String(it.effort) : undefined,
-        queued_at: it.queued_at ? String(it.queued_at) : it.queuedAt ? String(it.queuedAt) : undefined,
-      })),
+      pending: normalized,
+      queue: normalized,
     };
   }
 

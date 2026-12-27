@@ -213,6 +213,8 @@ func maybeNotifyUpdate(ctx context.Context, cmdName string, deps Dependencies) {
 		ReleaseBaseURL: version.ReleaseBaseURL(deps.Getenv),
 		CachePath:      cachePath,
 		ErrOut:         deps.ErrOut,
+		JSONOutput:     deps.JSON,
+		IsTTY:          deps.IsTTY,
 		HTTPClient:     deps.HTTPClient,
 		Now:            deps.Now,
 		Getenv:         deps.Getenv,

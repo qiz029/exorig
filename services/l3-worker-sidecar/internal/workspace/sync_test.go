@@ -104,4 +104,100 @@ func TestSyncFetchesRemoteRefsWithoutMutatingWorkingTreeOrGitConfig(t *testing.T
 	if strings.Contains(string(gitCfg), "ghs_transient_token_must_not_persist") {
 		t.Fatalf("transient auth token leaked into .git/config!")
 	}
+
+	// Wave 27: merge mode on dirty tree refuses safely with conflict=true
+	dirtyMergeRes, err := bs.Sync(ctx, SyncRequest{
+		Repo: "app",
+		Mode: "merge",
+		Ref:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Sync merge dirty returned err: %v", err)
+	}
+	if dirtyMergeRes.OK || !dirtyMergeRes.Conflict || dirtyMergeRes.Merged {
+		t.Fatalf("expected dirty merge to report conflict=true without error: %+v", dirtyMergeRes)
+	}
+
+	// Remove dirty file -> clean merge fast-forwards HEAD to remoteNewSHA!
+	if err := os.Remove(dirtyFile); err != nil {
+		t.Fatal(err)
+	}
+	mergeRes, err := bs.Sync(ctx, SyncRequest{
+		Repo: "app",
+		Mode: "merge",
+		Ref:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Sync merge clean failed: %v", err)
+	}
+	if !mergeRes.OK || !mergeRes.Merged || mergeRes.Conflict || mergeRes.HeadAfter != remoteNewSHA {
+		t.Fatalf("unexpected clean merge result: %+v (want HeadAfter=%s)", mergeRes, remoteNewSHA)
+	}
+
+	// Create diverging local commit + conflicting remote commit -> merge conflict aborts cleanly!
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("local-conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repoDir, "add", ".")
+	run(repoDir, "commit", "-m", "local change")
+
+	if err := os.WriteFile(filepath.Join(seedDir, "README.md"), []byte("remote-conflict\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(seedDir, "add", ".")
+	run(seedDir, "commit", "-m", "remote conflicting change")
+	run(seedDir, "push", "origin", "main")
+
+	conflictRes, err := bs.Sync(ctx, SyncRequest{
+		Repo: "app",
+		Mode: "merge",
+		Ref:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Sync conflicting merge returned err: %v", err)
+	}
+	if conflictRes.OK || !conflictRes.Conflict || conflictRes.Merged {
+		t.Fatalf("expected conflict=true on diverging merge: %+v", conflictRes)
+	}
+	// Working tree must be clean after merge --abort
+	if status := run(repoDir, "status", "--porcelain"); status != "" {
+		t.Fatalf("expected clean tree after merge --abort, got %q", status)
+	}
+
+	// Rebase conflict also aborts cleanly
+	rebaseConflictRes, err := bs.Sync(ctx, SyncRequest{
+		Repo: "app",
+		Mode: "rebase",
+		Ref:  "main",
+	})
+	if err != nil {
+		t.Fatalf("Sync conflicting rebase returned err: %v", err)
+	}
+	if rebaseConflictRes.OK || !rebaseConflictRes.Conflict || rebaseConflictRes.Rebased {
+		t.Fatalf("expected conflict=true on diverging rebase: %+v", rebaseConflictRes)
+	}
+
+	// Push returns latest_commit_subject and up_to_date: true on second committed-only push
+	pushRes1, err := bs.Push(ctx, PushRequest{
+		Alias:         "app",
+		Branch:        "feat/w27-subject",
+		CommittedOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("Push 1 failed: %v", err)
+	}
+	if pushRes1.Status != "pushed" || pushRes1.LatestCommitSubject != "local change" {
+		t.Fatalf("unexpected pushRes1: %+v", pushRes1)
+	}
+	pushRes2, err := bs.Push(ctx, PushRequest{
+		Alias:         "app",
+		Branch:        "feat/w27-subject",
+		CommittedOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("Push 2 failed: %v", err)
+	}
+	if pushRes2.Status != "no_changes" || !pushRes2.UpToDate {
+		t.Fatalf("expected no_changes + up_to_date=true on second push: %+v", pushRes2)
+	}
 }

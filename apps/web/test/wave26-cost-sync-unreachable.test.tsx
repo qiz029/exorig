@@ -272,16 +272,16 @@ describe('Wave 26 AWS Linux EC2 Cost Estimate, Auto-Push Interval, Sync Main & U
     expect(unreachableBanner).toBeDefined();
     expect(textContentOf(unreachableBanner)).toContain('Health checks failed 3 consecutive probes');
 
-    // Click Sync Main on running AWS worker
+    // Click Fetch on running AWS worker
     const syncBtn = findElements(
       tree,
-      (el) => el.type === 'button' && textContentOf(el).includes('Sync Main'),
+      (el) => el.type === 'button' && textContentOf(el).trim() === 'Fetch',
     )[0];
     expect(syncBtn).toBeDefined();
     await (syncBtn.props.onClick as () => Promise<void>)();
     tree = harness.render();
 
-    expect(onSyncWorker).toHaveBeenCalledWith('wrk-aws-26');
+    expect(onSyncWorker).toHaveBeenCalledWith('wrk-aws-26', 'fetch');
     const syncRes = findElements(
       tree,
       (el) => el.props['data-testid'] === 'worker-sync-result-wrk-aws-26',

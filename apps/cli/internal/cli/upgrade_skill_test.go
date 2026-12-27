@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -162,7 +163,8 @@ func TestCLIVersionSkillAndUpgradeCommands(t *testing.T) {
 		t.Fatalf("unexpected upgrade --yes result: %+v err=%v synced=%v", up, err, skillSynced)
 	}
 
-	// 4. Verify non-intrusive update notice writes ONLY to ErrOut (stderr), leaving --json stdout pure JSON!
+	// 4. Verify --json / non-TTY invocations stay 100% silent on stderr (Wave 27 anti-spam fix),
+	// while an interactive non-JSON TTY prints the hint once and throttles for 24h!
 	outBuf.Reset()
 	errBuf.Reset()
 	err = Execute(context.Background(), []string{"skill", "status", "--json"}, Dependencies{
@@ -172,16 +174,44 @@ func TestCLIVersionSkillAndUpgradeCommands(t *testing.T) {
 		SessionPath: filepath.Join(home, ".exorig", "session.json"),
 		HomeDir:     func() (string, error) { return home, nil },
 		Getenv:      envFn,
+		IsTTY:       func(io.Writer) bool { return true },
 		Now:         func() time.Time { return time.Date(2026, 12, 23, 22, 30, 0, 0, time.UTC) },
 	})
 	if err != nil {
-		t.Fatalf("skill status with update notice failed: %v", err)
+		t.Fatalf("skill status --json failed: %v", err)
 	}
 	var pureJSON skill.StatusResult
 	if err := json.Unmarshal(outBuf.Bytes(), &pureJSON); err != nil {
-		t.Fatalf("stdout was polluted by update notice! stdout=%q err=%v", outBuf.String(), err)
+		t.Fatalf("stdout was polluted! stdout=%q err=%v", outBuf.String(), err)
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("expected --json invocation to suppress update notice on stderr, got %q", errBuf.String())
+	}
+
+	// Interactive TTY without --json prints once, then stays silent on second invocation within 24h.
+	outBuf.Reset()
+	errBuf.Reset()
+	ttyDeps := Dependencies{
+		Out:         &outBuf,
+		ErrOut:      &errBuf,
+		HTTPClient:  relSrv.Client(),
+		SessionPath: filepath.Join(home, ".exorig", "session.json"),
+		HomeDir:     func() (string, error) { return home, nil },
+		Getenv:      envFn,
+		IsTTY:       func(io.Writer) bool { return true },
+		Now:         func() time.Time { return time.Date(2026, 12, 23, 22, 30, 0, 0, time.UTC) },
+	}
+	if err := Execute(context.Background(), []string{"skill", "status"}, ttyDeps); err != nil {
+		t.Fatalf("skill status (TTY) failed: %v", err)
 	}
 	if !strings.Contains(errBuf.String(), "0.9.0") {
-		t.Fatalf("expected update hint on stderr, got %q", errBuf.String())
+		t.Fatalf("expected update hint on interactive TTY stderr, got %q", errBuf.String())
+	}
+	errBuf.Reset()
+	if err := Execute(context.Background(), []string{"skill", "status"}, ttyDeps); err != nil {
+		t.Fatalf("second skill status (TTY) failed: %v", err)
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("expected second TTY call within 24h to stay silent, got %q", errBuf.String())
 	}
 }

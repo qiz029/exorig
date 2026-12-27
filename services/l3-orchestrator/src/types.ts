@@ -168,6 +168,37 @@ export interface QueuedPromptItem {
   queued_at?: string;
 }
 
+export interface ActivePromptInfo {
+  prompt: string;
+  preview: string;
+  started_at: string;
+  elapsed_sec: number;
+}
+
+export type WorkerPushStatus = 'pushed' | 'no_changes' | 'failed';
+
+export type WorkerEventType =
+  | 'turn_started'
+  | 'turn_completed'
+  | 'turn_interrupted'
+  | 'turn_failed'
+  | 'worker_pushed'
+  | 'worker_unreachable'
+  | 'worker_stopped'
+  | 'queue_updated';
+
+export interface WorkerLifecycleEvent {
+  type: WorkerEventType;
+  tenantId: string;
+  workerId: string;
+  worker_id: string;
+  state: WorkerState;
+  active_turn: boolean;
+  queue_depth: number;
+  timestamp: string;
+  [key: string]: unknown;
+}
+
 export interface WorkerRecord {
   workerId: string;
   tenantId: string;
@@ -213,12 +244,20 @@ export interface WorkerRecord {
   total_billed_seconds?: number;
   estimatedCostUsd?: number;
   estimated_cost_usd?: number;
+  hourlyRateUsd?: number;
+  hourly_rate_usd?: number;
   estimatedStorageUsdMonthly?: number;
   estimated_storage_usd_monthly?: number;
   lastPushedBranch?: string;
   last_pushed_branch?: string;
   lastPrUrl?: string;
   last_pr_url?: string;
+  lastPushStatus?: WorkerPushStatus;
+  last_push_status?: WorkerPushStatus;
+  lastPushAt?: string;
+  last_push_at?: string;
+  lastPushError?: string;
+  last_push_error?: string;
   pendingApprovals: PendingApproval[];
   objective: string;
   createdAt: string;

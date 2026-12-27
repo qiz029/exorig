@@ -13,27 +13,43 @@ import (
 )
 
 const (
-	// UpdateCheckTTL is the 24-hour cache interval between remote update manifest checks.
+	// UpdateCheckTTL is the 24-hour cache & notification throttle interval.
 	UpdateCheckTTL = 24 * time.Hour
 	// UpdateCheckTimeout bounds the non-intrusive background check so CLI latency stays low.
 	UpdateCheckTimeout = 1200 * time.Millisecond
 )
 
 type updateCache struct {
-	CheckedAt     time.Time `json:"checked_at"`
-	LatestVersion string    `json:"latest_version"`
+	CheckedAt      time.Time `json:"checked_at"`
+	LatestVersion  string    `json:"latest_version"`
+	LastNotifiedAt time.Time `json:"last_notified_at,omitempty"`
 }
 
-// NoticeOptions configures the non-intrusive 24h cached update notice.
+// NoticeOptions configures the non-intrusive 24h throttled TTY-only update notice.
 type NoticeOptions struct {
 	Command        string
 	CurrentVersion string
 	ReleaseBaseURL string
 	CachePath      string
 	ErrOut         io.Writer // Strictly stderr — NEVER stdout!
+	JSONOutput     bool
+	IsTTY          func(io.Writer) bool
 	HTTPClient     *http.Client
 	Now            func() time.Time
 	Getenv         func(string) string
+}
+
+// DefaultIsTTY reports whether w is an interactive character-device terminal.
+func DefaultIsTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok || f == nil {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
 // ShouldSkipUpdateCheck returns true for commands or env flags where update checks must never run.
@@ -53,14 +69,25 @@ func ShouldSkipUpdateCheck(command string, getenv func(string) string) bool {
 	}
 }
 
-// MaybePrintUpdateNotice checks the 24h local cache (or performs a <=1.2s manifest check)
-// and prints AT MOST ONE dim hint line to opts.ErrOut (stderr ONLY) when a newer release exists.
+// MaybePrintUpdateNotice prints AT MOST ONE update hint line to opts.ErrOut (stderr ONLY)
+// ONLY when:
+//  1. opts.JSONOutput is false,
+//  2. opts.ErrOut is an interactive TTY (non-TTY / piped / agent calls stay 100% silent), and
+//  3. at least 24h have elapsed since last_notified_at persisted in cache.
+//
 // It never writes to stdout and silently ignores all network/cache errors.
 func MaybePrintUpdateNotice(ctx context.Context, opts NoticeOptions) {
-	if opts.ErrOut == nil {
+	if opts.ErrOut == nil || opts.JSONOutput {
 		return
 	}
 	if ShouldSkipUpdateCheck(opts.Command, opts.Getenv) {
+		return
+	}
+	isTTY := opts.IsTTY
+	if isTTY == nil {
+		isTTY = DefaultIsTTY
+	}
+	if !isTTY(opts.ErrOut) {
 		return
 	}
 	if strings.TrimSpace(opts.CurrentVersion) == "" {
@@ -82,9 +109,20 @@ func MaybePrintUpdateNotice(ctx context.Context, opts NoticeOptions) {
 	now := nowFn().UTC()
 
 	cachePath := opts.CachePath
+	var cached updateCache
+	var hasCache bool
 	if cachePath != "" {
-		if cached, ok := readUpdateCache(cachePath); ok && now.Sub(cached.CheckedAt) < UpdateCheckTTL {
-			printHintIfNewer(opts.ErrOut, opts.CurrentVersion, cached.LatestVersion)
+		cached, hasCache = readUpdateCache(cachePath)
+		// Throttle notifications strictly to at most once every 24h.
+		if hasCache && !cached.LastNotifiedAt.IsZero() && now.Sub(cached.LastNotifiedAt) < UpdateCheckTTL {
+			return
+		}
+		if hasCache && now.Sub(cached.CheckedAt) < UpdateCheckTTL {
+			if IsNewer(cached.LatestVersion, opts.CurrentVersion) {
+				cached.LastNotifiedAt = now
+				_ = writeUpdateCache(cachePath, cached)
+				printHintIfNewer(opts.ErrOut, opts.CurrentVersion, cached.LatestVersion)
+			}
 			return
 		}
 	}
@@ -101,13 +139,22 @@ func MaybePrintUpdateNotice(ctx context.Context, opts NoticeOptions) {
 		return
 	}
 
-	if cachePath != "" {
-		_ = writeUpdateCache(cachePath, updateCache{
-			CheckedAt:     now,
-			LatestVersion: manifest.Version,
-		})
+	nextCache := updateCache{
+		CheckedAt:      now,
+		LatestVersion:  manifest.Version,
+		LastNotifiedAt: cached.LastNotifiedAt,
 	}
-	printHintIfNewer(opts.ErrOut, opts.CurrentVersion, manifest.Version)
+	shouldPrint := IsNewer(manifest.Version, opts.CurrentVersion) &&
+		(nextCache.LastNotifiedAt.IsZero() || now.Sub(nextCache.LastNotifiedAt) >= UpdateCheckTTL)
+	if shouldPrint {
+		nextCache.LastNotifiedAt = now
+	}
+	if cachePath != "" {
+		_ = writeUpdateCache(cachePath, nextCache)
+	}
+	if shouldPrint {
+		printHintIfNewer(opts.ErrOut, opts.CurrentVersion, manifest.Version)
+	}
 }
 
 func printHintIfNewer(errOut io.Writer, currentVersion, latestVersion string) {
