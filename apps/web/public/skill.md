@@ -151,10 +151,18 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
 
 ## Step 5: Launch First Cloud Agent & Open the Web Console
 
-1. Offer to launch the user's first cloud agent for the new project, asking them to pick an agent (`claude-code`, `codex`, or `antigravity`) and a machine preset:
-   - `code-cpu`: Linux 4 vCPU, headless (`--os linux --compute cpu-large --display headless`) — general engineering & builds
-   - `gpu-render`: Linux L4 GPU, headless (`--os linux --compute gpu-l4 --display headless`) — GPU compute & headless rendering
-   - `desktop-gpu`: Windows L4 GPU, virtual desktop (`--os windows --compute gpu-l4 --display virtual-gui`) — interactive GUI workflows
+1. Offer to launch the user's first cloud agent for the new project, asking them to pick an agent (`claude-code`, `codex`, or `antigravity`) and a named machine preset (inspect anytime with `exorig worker presets --json`):
+   - `4c8g` (alias `code-cpu`): Linux headless, 4 vCPU / 8 GB (`$0.18/h` OD / `~$0.07/h` `--spot`) — light coding, scripts, UI, unit tests
+   - `8c16g`: Linux headless, 8 vCPU / 16 GB (`$0.36/h` OD / `~$0.14/h` `--spot`) — heavy coding, parallel test suites, builds
+   - `16c32g`: Linux headless, 16 vCPU / 32 GB (`$0.71/h` OD / `~$0.29/h` `--spot`) — massive builds, compute-heavy simulations
+   - `gpu-4c16g` (alias `gpu-render`): Linux headless, NVIDIA L4 GPU, 4 vCPU / 16 GB (`$0.81/h` OD / `~$0.32/h` `--spot`) — GPU rendering & visual QA
+   - `gpu-8c32g`: Linux headless, NVIDIA L4 GPU, 8 vCPU / 32 GB (`$1.00/h` OD / `~$0.40/h` `--spot`) — heavy GPU rendering + parallel builds
+   - `win-gpu-8c32g` (alias `desktop-gpu`): Windows virtual desktop, NVIDIA L4 GPU, 8 vCPU / 32 GB (`$1.35/h` OD) — interactive Windows GPU desktop
+   - **Foreman Agent Machine-Selection Rule**:
+     - Use `--preset 4c8g --spot` (`~$0.07/h`) for light coding, scripts, UI tweaks, and unit tests.
+     - Use `--preset 8c16g --spot` (`~$0.14/h`) for heavy coding, builds, and parallel test suites.
+     - Use `--preset 8c16g` (on-demand, `$0.36/h`) for critical integration/merge tasks that must not be interrupted.
+     - Use `--preset gpu-4c16g` (on-demand, `$0.81/h`) for GPU rendering and visual QA (or `gpu-8c32g` when combining heavy builds + rendering).
    - Explain:
      - `--provider auto` automatically routes across available cloud compute providers (respecting quotas and cost).
      - `--credential auto` automatically balances across all synced accounts for the chosen agent.
@@ -164,9 +172,8 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
    exorig worker spawn \
      --project "<project-id>" \
      --agent "<claude-code|codex|antigravity>" \
-     --os "<linux|windows>" \
-     --compute "<cpu-small|cpu-large|gpu-l4|gpu-a10g>" \
-     --display "<headless|virtual-gui>" \
+     --preset "<4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g>" \
+     [--spot] \
      --provider auto \
      --credential auto \
      --json
