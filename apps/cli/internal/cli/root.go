@@ -21,6 +21,7 @@ import (
 	"github.com/exorig/cli/internal/auth"
 	"github.com/exorig/cli/internal/config"
 	"github.com/exorig/cli/internal/mcp"
+	"github.com/exorig/cli/internal/presets"
 	"github.com/exorig/cli/internal/version"
 )
 
@@ -35,7 +36,7 @@ var (
 	validPolicies      = []string{"inline", "git-lfs", "manifest-pointer"}
 	validBYOKProviders = []string{"anthropic", "openai", "google"}
 	validAuthProviders = []string{config.AuthProviderWorkOS, config.AuthProviderCognito}
-	validPresets       = []string{"code-cpu", "gpu-render", "desktop-gpu"}
+	validPresets       = presets.ValidNames()
 	validCredAuthModes = []string{"api_key", "oauth_token", "auth_bundle"}
 	validProviders     = []string{"auto", "aws-ec2", "modal"}
 )
@@ -191,7 +192,8 @@ Commands:
   byok list                            List legacy default BYOK LLM providers (masked last4 only)
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
-  worker spawn [flags]                 Provision a cloud worker (--vcpu, --image, --model, --effort, --auto-push-branch)
+  worker presets [--json]              List named machine presets, specs, and On-Demand/Spot hourly rates
+  worker spawn [flags]                 Provision a cloud worker (--preset 4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g, --spot)
   worker list                          List tenant workers and their compute state
   worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt, --model, --effort)
   worker queue add|list|clear <id>     Manage server-side prompt queue for autonomous multi-turn execution
@@ -803,6 +805,8 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return errors.New("worker requires a subcommand: spawn | list | inspect | prompt | interrupt | steer | wait | watch | queue | push | sync | logs | artifacts | pull-artifact | pull-artifacts | stop | resume | delete")
 	}
 	switch args[0] {
+	case "presets":
+		return runWorkerPresets(args[1:], deps)
 	case "spawn":
 		return runWorkerSpawn(ctx, args[1:], deps)
 	case "list":
@@ -840,8 +844,38 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 	case "delete":
 		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected spawn, list, inspect, prompt, interrupt, steer, wait, watch, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected presets, spawn, list, inspect, prompt, interrupt, steer, wait, watch, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
 	}
+}
+
+func runWorkerPresets(args []string, deps Dependencies) error {
+	fs := flag.NewFlagSet("worker presets", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, map[string]any{
+			"presets": presets.Canonical,
+		})
+	}
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "PRESET\tALIASES\tOS\tSPEC\tGPU\tON-DEMAND\tSPOT\tRECOMMENDED USE")
+	for _, p := range presets.Canonical {
+		aliasStr := "-"
+		if len(p.Aliases) > 0 {
+			aliasStr = strings.Join(p.Aliases, ",")
+		}
+		gpuStr := fallbackStr(p.GPU, "-")
+		spotStr := "-"
+		if p.SpotSupported && p.SpotUSDPerHr > 0 {
+			spotStr = fmt.Sprintf("~$%.2f/h", p.SpotUSDPerHr)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%dc / %dGB\t%s\t$%.2f/h\t%s\t%s\n",
+			p.Name, aliasStr, p.OS, p.VCPU, p.MemoryGB, gpuStr, p.OnDemandUSDPerHr, spotStr, p.RecommendedUse)
+	}
+	return tw.Flush()
 }
 
 func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error {
@@ -850,7 +884,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 
 	projectID := fs.String("project", "", "Optional project ID to associate this worker with")
 	agent := fs.String("agent", "claude-code", "Agent adapter: claude-code|codex|antigravity")
-	preset := fs.String("preset", "", "Optional machine preset: code-cpu|gpu-render|desktop-gpu")
+	preset := fs.String("preset", "", "Machine preset: 4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g (aliases: code-cpu|gpu-render|desktop-gpu)")
 	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
 	provider := fs.String("provider", "auto", "Compute provider: auto|aws-ec2|modal")
 	objective := fs.String("objective", "", "Optional initial objective/prompt for the worker")
@@ -865,6 +899,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
 	pricing := fs.String("pricing", "", "Pricing mode: on-demand|spot (default: on-demand)")
+	spot := fs.Bool("spot", false, "Shorthand for --pricing spot (~60% cheaper on Linux presets)")
 	name := fs.String("name", "", "Optional worker name")
 	imageRef := fs.String("image", "", "Optional custom container/environment image reference (e.g. ECR or registry tag)")
 	imageID := fs.String("image-id", "", "Alias for --image (optional container/AMI image reference)")
@@ -884,47 +919,39 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		return err
 	}
 
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
+
 	resolvedOS := *osName
 	resolvedCompute := *compute
 	resolvedDisplay := *display
 	resolvedScratch := *scratchNVMe
-	if *preset != "" {
-		if err := validateEnum("--preset", *preset, validPresets); err != nil {
-			return err
+	resolvedVCPU := *vcpu
+	resolvedMemoryGB := *memoryGB
+	if strings.TrimSpace(*preset) != "" {
+		p, ok := presets.Lookup(*preset)
+		if !ok {
+			return fmt.Errorf("invalid value %q for --preset (allowed: %s)", *preset, strings.Join(validPresets, ", "))
 		}
-		switch *preset {
-		case "code-cpu":
-			if resolvedOS == "" {
-				resolvedOS = "linux"
-			}
-			if resolvedCompute == "" {
-				resolvedCompute = "cpu-small"
-			}
-			if resolvedDisplay == "" {
-				resolvedDisplay = "headless"
-			}
-		case "gpu-render":
-			if resolvedOS == "" {
-				resolvedOS = "linux"
-			}
-			if resolvedCompute == "" {
-				resolvedCompute = "gpu-l4"
-			}
-			if resolvedDisplay == "" {
-				resolvedDisplay = "headless"
-			}
+		if resolvedOS == "" {
+			resolvedOS = p.OS
+		}
+		if resolvedCompute == "" {
+			resolvedCompute = p.Compute
+		}
+		if resolvedDisplay == "" {
+			resolvedDisplay = p.Display
+		}
+		if !explicit["scratch-nvme"] && p.ScratchNVMe {
 			resolvedScratch = true
-		case "desktop-gpu":
-			if resolvedOS == "" {
-				resolvedOS = "windows"
-			}
-			if resolvedCompute == "" {
-				resolvedCompute = "gpu-l4"
-			}
-			if resolvedDisplay == "" {
-				resolvedDisplay = "virtual-gui"
-			}
-			resolvedScratch = true
+		}
+		if !explicit["vcpu"] && p.VCPU > 0 {
+			resolvedVCPU = p.VCPU
+		}
+		if !explicit["memory-gb"] && p.MemoryGB > 0 {
+			resolvedMemoryGB = p.MemoryGB
 		}
 	}
 	if resolvedOS == "" {
@@ -936,7 +963,13 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if resolvedDisplay == "" {
 		resolvedDisplay = "headless"
 	}
-	resolvedPricing := strings.TrimSpace(*pricing)
+	resolvedPricing := strings.ToLower(strings.TrimSpace(*pricing))
+	if *spot {
+		if resolvedPricing != "" && resolvedPricing != "spot" {
+			return errors.New("cannot combine --spot with --pricing " + resolvedPricing)
+		}
+		resolvedPricing = "spot"
+	}
 	if resolvedPricing == "" {
 		resolvedPricing = "on-demand"
 	}
@@ -964,11 +997,11 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 			return err
 		}
 	}
-	if *vcpu < 1 || *vcpu > 16 {
-		return fmt.Errorf("invalid value %d for --vcpu (allowed range: 1..16, recommended: 4, 8, or 16)", *vcpu)
+	if resolvedVCPU < 1 || resolvedVCPU > 16 {
+		return fmt.Errorf("invalid value %d for --vcpu (allowed range: 1..16, recommended: 4, 8, or 16)", resolvedVCPU)
 	}
-	if *memoryGB < 0 || *memoryGB > 64 {
-		return fmt.Errorf("invalid value %d for --memory-gb (allowed range: 1..64)", *memoryGB)
+	if resolvedMemoryGB < 0 || resolvedMemoryGB > 64 {
+		return fmt.Errorf("invalid value %d for --memory-gb (allowed range: 1..64)", resolvedMemoryGB)
 	}
 	if *diskGB != 0 && (*diskGB < 150 || *diskGB > 2000) {
 		return fmt.Errorf("invalid value %d for --disk-gb (allowed range: 150..2000)", *diskGB)
@@ -1026,8 +1059,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Display:        resolvedDisplay,
 		Pricing:        resolvedPricing,
 		ImageID:        resolvedImage,
-		VCPU:                  *vcpu,
-		MemoryGB:              *memoryGB,
+		VCPU:                  resolvedVCPU,
+		MemoryGB:              resolvedMemoryGB,
 		RootDiskGB:            *diskGB,
 		DataDiskGB:            *dataDiskGB,
 		DataDiskType:          resolvedDataDiskType,

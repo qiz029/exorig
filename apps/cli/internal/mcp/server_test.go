@@ -1290,3 +1290,99 @@ func TestMCPWave28BoardToolsAndAccountOverview(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave281NamedPresetsAndSpotShorthand(t *testing.T) {
+	var spawns []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			spawns = append(spawns, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{"workerId": "wrk-p", "state": "running"},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w281",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w281",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	for _, want := range []string{"4c8g", "8c16g", "16c32g", "gpu-4c16g", "gpu-8c32g", "win-gpu-8c32g", "Foreman tier guide"} {
+		if !strings.Contains(toolsResp, want) {
+			t.Fatalf("expected %q in exorig_spawn_worker schema/description", want)
+		}
+	}
+
+	resp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"preset": "8c16g",
+				"spot":   true,
+				"wait":   false,
+			},
+		},
+	})
+	if strings.Contains(resp, `"isError":true`) || len(spawns) != 1 {
+		t.Fatalf("exorig_spawn_worker 8c16g spot failed: %s", resp)
+	}
+	ms, _ := spawns[0]["machineSpec"].(map[string]any)
+	if ms["compute"] != "cpu-large" || ms["vcpu"] != float64(8) || ms["memoryGb"] != float64(16) || spawns[0]["pricing"] != "spot" {
+		t.Fatalf("unexpected 8c16g spot payload: pricing=%v spec=%+v", spawns[0]["pricing"], ms)
+	}
+
+	resp = send(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"preset": "win-gpu-8c32g",
+				"wait":   false,
+			},
+		},
+	})
+	if strings.Contains(resp, `"isError":true`) || len(spawns) != 2 {
+		t.Fatalf("exorig_spawn_worker win-gpu-8c32g failed: %s", resp)
+	}
+	ms2, _ := spawns[1]["machineSpec"].(map[string]any)
+	if ms2["os"] != "windows" || ms2["display"] != "virtual-gui" || ms2["compute"] != "gpu-l4" || ms2["vcpu"] != float64(8) || ms2["memoryGb"] != float64(32) || spawns[1]["pricing"] != "on-demand" {
+		t.Fatalf("unexpected win-gpu-8c32g payload: pricing=%v spec=%+v", spawns[1]["pricing"], ms2)
+	}
+
+	_ = inW.Close()
+}

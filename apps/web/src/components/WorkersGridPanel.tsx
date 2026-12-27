@@ -209,48 +209,132 @@ function formatArtifactBytes(bytes: number): string {
 
 const PRESET_CARDS: Array<{
   id: MachinePreset;
+  legacyAlias?: MachinePreset;
   title: string;
   specs: string;
-  hint?: string;
-  price: string;
+  hint: string;
+  priceOd: string;
+  priceSpot?: string;
+  spotSupported: boolean;
   os: MachineOS;
   compute: ComputeTier;
   display: DisplayMode;
+  vcpu: number;
+  memory_gb: number;
   scratch_nvme: boolean;
 }> = [
   {
-    id: 'code-cpu',
-    title: 'Code CPU',
-    specs: 'Linux · 4–16 vCPU · AWS EC2 / Modal burst',
-    hint: 'AWS c7i.2xlarge $0.36/h OD ($0.14/h Spot) · Modal burst for short runs',
-    price: '~$0.18/h',
+    id: '4c8g',
+    legacyAlias: 'code-cpu',
+    title: '4c8g',
+    specs: 'Linux · 4 vCPU · 8 GB RAM',
+    hint: '$0.18/h OD ($0.07/h Spot) · Light coding, scripts, UI & unit tests',
+    priceOd: '$0.18/h',
+    priceSpot: '~$0.07/h',
+    spotSupported: true,
     os: 'linux',
     compute: 'cpu-small',
     display: 'headless',
+    vcpu: 4,
+    memory_gb: 8,
     scratch_nvme: false,
   },
   {
-    id: 'gpu-render',
-    title: 'GPU Render',
-    specs: 'Linux · L4 GPU · Headless',
-    price: '~$0.98/h',
+    id: '8c16g',
+    title: '8c16g',
+    specs: 'Linux · 8 vCPU · 16 GB RAM',
+    hint: '$0.36/h OD ($0.14/h Spot) · Heavy coding, parallel test suites & builds',
+    priceOd: '$0.36/h',
+    priceSpot: '~$0.14/h',
+    spotSupported: true,
+    os: 'linux',
+    compute: 'cpu-large',
+    display: 'headless',
+    vcpu: 8,
+    memory_gb: 16,
+    scratch_nvme: false,
+  },
+  {
+    id: '16c32g',
+    title: '16c32g',
+    specs: 'Linux · 16 vCPU · 32 GB RAM',
+    hint: '$0.71/h OD ($0.29/h Spot) · Massive builds & simulations',
+    priceOd: '$0.71/h',
+    priceSpot: '~$0.29/h',
+    spotSupported: true,
+    os: 'linux',
+    compute: 'cpu-large',
+    display: 'headless',
+    vcpu: 16,
+    memory_gb: 32,
+    scratch_nvme: false,
+  },
+  {
+    id: 'gpu-4c16g',
+    legacyAlias: 'gpu-render',
+    title: 'gpu-4c16g',
+    specs: 'Linux · L4 GPU · 4 vCPU · 16 GB',
+    hint: '$0.81/h OD ($0.32/h Spot) · GPU rendering & visual QA',
+    priceOd: '$0.81/h',
+    priceSpot: '~$0.32/h',
+    spotSupported: true,
     os: 'linux',
     compute: 'gpu-l4',
     display: 'headless',
+    vcpu: 4,
+    memory_gb: 16,
     scratch_nvme: true,
   },
   {
-    id: 'desktop-gpu',
-    title: 'Desktop GPU',
-    specs: 'Windows · L4 GPU · Remote Desktop',
-    hint: 'Persistent 150 GB disk · Stop pauses GPU billing while keeping installed apps',
-    price: '~$1.35/h',
+    id: 'gpu-8c32g',
+    title: 'gpu-8c32g',
+    specs: 'Linux · L4 GPU · 8 vCPU · 32 GB',
+    hint: '$1.00/h OD ($0.40/h Spot) · Heavy GPU rendering + builds',
+    priceOd: '$1.00/h',
+    priceSpot: '~$0.40/h',
+    spotSupported: true,
+    os: 'linux',
+    compute: 'gpu-l4',
+    display: 'headless',
+    vcpu: 8,
+    memory_gb: 32,
+    scratch_nvme: true,
+  },
+  {
+    id: 'win-gpu-8c32g',
+    legacyAlias: 'desktop-gpu',
+    title: 'Windows GPU 8c32g',
+    specs: 'Windows · L4 GPU · 8 vCPU · 32 GB · Remote Desktop',
+    hint: '$1.35/h OD · Persistent 150 GB disk · Stop pauses GPU billing while keeping installed apps',
+    priceOd: '$1.35/h',
+    spotSupported: false,
     os: 'windows',
     compute: 'gpu-l4',
     display: 'virtual-gui',
+    vcpu: 8,
+    memory_gb: 32,
     scratch_nvme: true,
   },
 ];
+
+function findPresetCard(presetId?: MachinePreset) {
+  return (
+    PRESET_CARDS.find((c) => c.id === presetId || c.legacyAlias === presetId) ?? PRESET_CARDS[0]
+  );
+}
+
+function isWindowsDesktopPreset(presetId?: MachinePreset): boolean {
+  return presetId === 'win-gpu-8c32g' || presetId === 'desktop-gpu';
+}
+
+function isCpuPreset(presetId?: MachinePreset): boolean {
+  return (
+    presetId === '4c8g' ||
+    presetId === '8c16g' ||
+    presetId === '16c32g' ||
+    presetId === 'code-cpu'
+  );
+}
 
 function estimateCodeCpuRateLabel(
   vcpu: number,
@@ -405,7 +489,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [compareSelectedKeys, setCompareSelectedKeys] = useState<string[]>([]);
   const [comparePair, setComparePair] = useState<[WorkerArtifact, WorkerArtifact] | null>(null);
 
-  const initialPreset = PRESET_CARDS.find((p) => p.id === defaultPreset) ?? PRESET_CARDS[0];
+  const initialPreset = findPresetCard(defaultPreset);
+  const initialIsDesktop = isWindowsDesktopPreset(defaultPreset);
   const [spawnForm, setSpawnForm] = useState<SpawnWorkerInput>({
     project_id: activeProjectId,
     name: 'agent-01',
@@ -416,16 +501,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     auto_push_committed_only: false,
     auto_collect_artifacts_dir: '',
     credential_id: 'auto',
-    preset: initialPreset.id,
+    preset: defaultPreset,
     provider: 'auto',
     os: initialPreset.os,
     compute: initialPreset.compute,
     display: initialPreset.display,
     pricing: 'on-demand',
     image_id: '',
-    vcpu: 4,
-    memory_gb: 8,
-    root_disk_gb: initialPreset.id === 'desktop-gpu' ? 150 : undefined,
+    vcpu: initialPreset.vcpu,
+    memory_gb: initialPreset.memory_gb,
+    root_disk_gb: initialIsDesktop ? 150 : undefined,
     data_disk_gb: 0,
     data_disk_type: 'st1',
     scratch_nvme: initialPreset.scratch_nvme,
@@ -547,17 +632,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         : workers;
 
   const selectPreset = (presetId: MachinePreset) => {
-    const p = PRESET_CARDS.find((c) => c.id === presetId) ?? PRESET_CARDS[0];
+    const p = findPresetCard(presetId);
+    const desktop = isWindowsDesktopPreset(p.id);
     setSpawnForm((prev) => ({
       ...prev,
       preset: p.id,
       os: p.os,
       compute: p.compute,
       display: p.display,
-      pricing: 'on-demand',
-      root_disk_gb: p.id === 'desktop-gpu' ? prev.root_disk_gb || 150 : undefined,
-      data_disk_gb: p.id === 'desktop-gpu' ? prev.data_disk_gb ?? 0 : 0,
-      data_disk_type: p.id === 'desktop-gpu' ? prev.data_disk_type ?? 'st1' : 'st1',
+      vcpu: p.vcpu,
+      memory_gb: p.memory_gb,
+      pricing: p.spotSupported ? prev.pricing : 'on-demand',
+      root_disk_gb: desktop ? prev.root_disk_gb || 150 : undefined,
+      data_disk_gb: desktop ? prev.data_disk_gb ?? 0 : 0,
+      data_disk_type: desktop ? prev.data_disk_type ?? 'st1' : 'st1',
       scratch_nvme: p.scratch_nvme,
     }));
   };
@@ -832,7 +920,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         ? Math.min(240, Math.max(0, parsedAutoPushInterval))
         : undefined;
     const resolvedAutoArtifactsDir = spawnForm.auto_collect_artifacts_dir?.trim() || undefined;
-    const isDesktop = spawnForm.preset === 'desktop-gpu';
+    const isDesktop = isWindowsDesktopPreset(spawnForm.preset);
     const resolvedRootDiskGb = isDesktop ? Math.min(2000, Math.max(150, spawnForm.root_disk_gb ?? 150)) : undefined;
     const resolvedDataDiskGb = isDesktop && (spawnForm.data_disk_gb ?? 0) > 0 ? spawnForm.data_disk_gb : undefined;
     const resolvedDataDiskType = resolvedDataDiskGb ? spawnForm.data_disk_type ?? 'st1' : undefined;
@@ -2222,41 +2310,71 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </select>
               </label>
 
-              {/* 3 Preset Machine Cards */}
-              <div className="space-y-2">
-                <span className="text-slate-300 font-medium block">Machine Preset</span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {/* 6 Named Preset Machine Cards + One-Click Spot Toggle */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-300 font-medium">Machine Preset</span>
+                  {spawnForm.os === 'linux' && (
+                    <button
+                      type="button"
+                      data-testid="spot-pricing-toggle"
+                      aria-pressed={spawnForm.pricing === 'spot'}
+                      onClick={() =>
+                        setSpawnForm((prev) => ({
+                          ...prev,
+                          pricing: prev.pricing === 'spot' ? 'on-demand' : 'spot',
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition cursor-pointer ${
+                        spawnForm.pricing === 'spot'
+                          ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-200'
+                          : 'bg-[#0A0D13] border-white/[0.1] text-slate-300 hover:border-white/[0.2]'
+                      }`}
+                    >
+                      <span>{spawnForm.pricing === 'spot' ? 'Spot (-60%) ON' : 'Spot (-60%)'}</span>
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {PRESET_CARDS.map((card) => {
-                    const selected = spawnForm.preset === card.id;
+                    const selected =
+                      spawnForm.preset === card.id ||
+                      (card.legacyAlias !== undefined && spawnForm.preset === card.legacyAlias);
+                    const showSpot = spawnForm.pricing === 'spot' && card.spotSupported && card.priceSpot;
                     return (
                       <button
                         key={card.id}
                         type="button"
+                        data-testid={`preset-card-${card.id}`}
                         onClick={() => selectPreset(card.id)}
-                        className={`p-3 rounded-lg border text-left transition cursor-pointer ${
+                        className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
                           selected
                             ? 'bg-cyan-400/[0.06] border-cyan-400/70 text-white'
                             : 'bg-[#0A0D13] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="font-semibold text-xs tracking-tight">{card.title}</span>
-                          <span className="font-mono tabular-nums text-[11px] text-cyan-400">{card.price}</span>
+                          <span className="font-mono font-semibold text-xs tracking-tight">{card.title}</span>
+                          <span
+                            className={`font-mono tabular-nums text-[11px] ${
+                              showSpot ? 'text-emerald-300' : 'text-cyan-400'
+                            }`}
+                          >
+                            {showSpot ? card.priceSpot : card.priceOd}
+                          </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-1.5 leading-snug">{card.specs}</div>
-                        {card.hint && (
-                          <div className="text-[10px] text-slate-400/90 mt-1.5 pt-1.5 border-t border-white/[0.06] leading-snug">
-                            {card.hint}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-400 mt-1 leading-snug">{card.specs}</div>
+                        <div className="text-[10px] text-slate-400/90 mt-1.5 pt-1.5 border-t border-white/[0.06] leading-snug">
+                          {card.hint}
+                        </div>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* Persistent Storage Config (Desktop GPU / Windows) */}
-              {spawnForm.preset === 'desktop-gpu' && (() => {
+              {/* Persistent Storage Config (Windows GPU Desktop) */}
+              {isWindowsDesktopPreset(spawnForm.preset) && (() => {
                 const rootGb = spawnForm.root_disk_gb ?? 150;
                 const dataGb = spawnForm.data_disk_gb ?? 0;
                 const dataType: DataDiskType = spawnForm.data_disk_type ?? 'st1';
@@ -2432,7 +2550,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       Fast NVMe Scratch
                     </label>
 
-                    {spawnForm.preset === 'code-cpu' && (
+                    {isCpuPreset(spawnForm.preset) && (
                       <div className="space-y-1.5 col-span-2 sm:col-span-5">
                         <span className="text-slate-400 block">CPU Cores (Code CPU)</span>
                         <div className="flex flex-wrap items-center gap-1.5">

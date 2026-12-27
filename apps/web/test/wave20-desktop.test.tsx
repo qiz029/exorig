@@ -306,10 +306,10 @@ describe('Wave 20 Live Open Desktop Browser Flow & Persistent Windows UX', () =>
       onSpawnWorker,
     });
 
-    // Click Desktop GPU preset card -> switches pricing to on-demand
+    // Click Windows GPU 8c32g preset card -> switches pricing to on-demand
     const desktopCardBtn = findElements(
       tree,
-      (el) => el.type === 'button' && textContentOf(el).includes('Desktop GPU'),
+      (el) => el.type === 'button' && textContentOf(el).includes('Windows GPU 8c32g'),
     )[0];
     expect(desktopCardBtn).toBeDefined();
     (desktopCardBtn.props.onClick as () => void)();
@@ -325,7 +325,7 @@ describe('Wave 20 Live Open Desktop Browser Flow & Persistent Windows UX', () =>
 
     expect(onSpawnWorker).toHaveBeenCalledWith(
       expect.objectContaining({
-        preset: 'desktop-gpu',
+        preset: 'win-gpu-8c32g',
         os: 'windows',
         display: 'virtual-gui',
         pricing: 'on-demand',

@@ -4,7 +4,16 @@ export type MachineOS = 'windows' | 'linux';
 export type ComputeTier = 'cpu-small' | 'cpu-large' | 'gpu-l4' | 'gpu-a10g';
 export type DisplayMode = 'headless' | 'virtual-gui';
 export type PricingMode = 'spot' | 'on-demand';
-export type MachinePreset = 'code-cpu' | 'gpu-render' | 'desktop-gpu';
+export type MachinePreset =
+  | '4c8g'
+  | '8c16g'
+  | '16c32g'
+  | 'gpu-4c16g'
+  | 'gpu-8c32g'
+  | 'win-gpu-8c32g'
+  | 'code-cpu'
+  | 'gpu-render'
+  | 'desktop-gpu';
 export type MachineProviderKind = 'auto' | 'aws-ec2' | 'modal';
 export type ActualMachineProvider = 'aws-ec2' | 'modal' | 'mock';
 

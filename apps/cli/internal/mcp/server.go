@@ -17,6 +17,7 @@ import (
 	"github.com/exorig/cli/internal/api"
 	"github.com/exorig/cli/internal/auth"
 	"github.com/exorig/cli/internal/config"
+	"github.com/exorig/cli/internal/presets"
 )
 
 const ProtocolVersion = "2024-11-05"
@@ -327,14 +328,15 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_spawn_worker",
-			Description: "Provision a cloud agent worker using a preset or explicit machine spec, compute provider, optional custom environment image_id, and account credential.",
+			Description: "Provision a cloud agent worker using a named machine preset or explicit spec. Foreman tier guide: 4c8g + spot (~$0.07/h) for light coding/scripts/UI/unit tests; 8c16g + spot (~$0.14/h) for heavy coding/parallel tests/builds; 8c16g on-demand ($0.36/h) for critical merges; 16c32g ($0.71/h OD / ~$0.29/h spot) for massive builds; gpu-4c16g ($0.81/h OD / ~$0.32/h spot) for GPU rendering & visual QA; gpu-8c32g ($1.00/h OD / ~$0.40/h spot) for heavy GPU rendering + builds; win-gpu-8c32g ($1.35/h OD) for interactive Windows GPU remote desktop.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"project_id":    map[string]any{"type": "string"},
 					"name":          map[string]any{"type": "string"},
 					"agent":         map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
-					"preset":        map[string]any{"type": "string", "enum": []string{"code-cpu", "gpu-render", "desktop-gpu"}},
+					"preset":        map[string]any{"type": "string", "enum": presets.ValidNames(), "description": "Named machine preset: 4c8g, 8c16g, 16c32g, gpu-4c16g, gpu-8c32g, win-gpu-8c32g (legacy aliases: code-cpu, gpu-render, desktop-gpu)"},
+					"spot":          map[string]any{"type": "boolean", "description": "Shorthand for pricing='spot' (~60% cheaper on Linux presets)"},
 					"os":            map[string]any{"type": "string", "enum": []string{"linux", "windows"}},
 					"compute":       map[string]any{"type": "string", "enum": []string{"cpu-small", "cpu-large", "gpu-l4", "gpu-a10g"}},
 					"display":       map[string]any{"type": "string", "enum": []string{"headless", "virtual-gui"}},
@@ -1036,40 +1038,30 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		osName := strArg(args, "os", "")
 		compute := strArg(args, "compute", "")
 		display := strArg(args, "display", "")
+		vcpu := intArg(args, "vcpu", 0)
+		memoryGB := intArg(args, "memory_gb", 0)
 		scratchNVMe := false
-		switch strArg(args, "preset", "") {
-		case "code-cpu":
+		if presetRaw := strings.TrimSpace(strArg(args, "preset", "")); presetRaw != "" {
+			p, ok := presets.Lookup(presetRaw)
+			if !ok {
+				return nil, fmt.Errorf("invalid preset %q (allowed: %s)", presetRaw, strings.Join(presets.ValidNames(), ", "))
+			}
 			if osName == "" {
-				osName = "linux"
+				osName = p.OS
 			}
 			if compute == "" {
-				compute = "cpu-small"
+				compute = p.Compute
 			}
 			if display == "" {
-				display = "headless"
+				display = p.Display
 			}
-		case "gpu-render":
-			if osName == "" {
-				osName = "linux"
+			if vcpu == 0 && p.VCPU > 0 {
+				vcpu = p.VCPU
 			}
-			if compute == "" {
-				compute = "gpu-l4"
+			if memoryGB == 0 && p.MemoryGB > 0 {
+				memoryGB = p.MemoryGB
 			}
-			if display == "" {
-				display = "headless"
-			}
-			scratchNVMe = true
-		case "desktop-gpu":
-			if osName == "" {
-				osName = "windows"
-			}
-			if compute == "" {
-				compute = "gpu-l4"
-			}
-			if display == "" {
-				display = "virtual-gui"
-			}
-			scratchNVMe = true
+			scratchNVMe = p.ScratchNVMe
 		}
 		if osName == "" {
 			osName = "linux"
@@ -1080,35 +1072,44 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if display == "" {
 			display = "headless"
 		}
-		pricing := strArg(args, "pricing", "on-demand")
+		pricing := strings.ToLower(strings.TrimSpace(strArg(args, "pricing", "")))
+		if boolArg(args, "spot", false) {
+			if pricing != "" && pricing != "spot" {
+				return nil, fmt.Errorf("cannot combine spot=true with pricing=%q", pricing)
+			}
+			pricing = "spot"
+		}
+		if pricing == "" {
+			pricing = "on-demand"
+		}
 		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
-			ProjectID:             strArg(args, "project_id", ""),
-			Name:                  strArg(args, "name", ""),
-			Agent:                 strArg(args, "agent", "claude-code"),
-			CredentialID:          strArg(args, "credential_id", "auto"),
-			Provider:              strArg(args, "provider", "auto"),
-			Objective:             strArg(args, "objective", ""),
-			Model:                 strArg(args, "model", ""),
-			Effort:                strArg(args, "effort", ""),
+			ProjectID:               strArg(args, "project_id", ""),
+			Name:                    strArg(args, "name", ""),
+			Agent:                   strArg(args, "agent", "claude-code"),
+			CredentialID:            strArg(args, "credential_id", "auto"),
+			Provider:                strArg(args, "provider", "auto"),
+			Objective:               strArg(args, "objective", ""),
+			Model:                   strArg(args, "model", ""),
+			Effort:                  strArg(args, "effort", ""),
 			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
 			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
 			AutoPushIntervalMinutes: optIntArg(args, "auto_push_interval_minutes"),
 			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 			Round:                   intArg(args, "round", 0),
-			Async:                 true,
-			OS:                    osName,
-			Compute:               compute,
-			Display:               display,
-			Pricing:               pricing,
-			ImageID:               strArg(args, "image_id", ""),
-			VCPU:                  intArg(args, "vcpu", 0),
-			MemoryGB:              intArg(args, "memory_gb", 0),
-			RootDiskGB:            intArg(args, "root_disk_gb", 0),
-			DataDiskGB:            intArg(args, "data_disk_gb", 0),
-			DataDiskType:          strArg(args, "data_disk_type", ""),
-			ScratchNVMe:           scratchNVMe,
-			TTLIdleMinutes:        20,
-			TTLMaxMinutes:         240,
+			Async:                   true,
+			OS:                      osName,
+			Compute:                 compute,
+			Display:                 display,
+			Pricing:                 pricing,
+			ImageID:                 strArg(args, "image_id", ""),
+			VCPU:                    vcpu,
+			MemoryGB:                memoryGB,
+			RootDiskGB:              intArg(args, "root_disk_gb", 0),
+			DataDiskGB:              intArg(args, "data_disk_gb", 0),
+			DataDiskType:            strArg(args, "data_disk_type", ""),
+			ScratchNVMe:             scratchNVMe,
+			TTLIdleMinutes:          20,
+			TTLMaxMinutes:           240,
 		})
 		if err != nil {
 			return nil, err

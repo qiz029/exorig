@@ -61,7 +61,7 @@ claude mcp add exorig -- exorig mcp
 - `exorig_create_project` — Create a project container
 - `exorig_add_project_repo` — Mount a Git repository into a project
 - `exorig_list_workers` — List cloud agents and machine states
-- `exorig_spawn_worker` — Launch a cloud agent with preset (`code-cpu`, `gpu-render`, `desktop-gpu`), `vcpu` (4/8/16), `memory_gb`, `model`, `effort`, `auto_push_branch`, custom `image_id`, provider (`auto`, `aws-ec2`, `modal`), and credential profile
+- `exorig_spawn_worker` — Launch a cloud agent with named preset (`4c8g`, `8c16g`, `16c32g`, `gpu-4c16g`, `gpu-8c32g`, `win-gpu-8c32g`; legacy aliases `code-cpu`, `gpu-render`, `desktop-gpu`), `spot: true` shorthand, `model`, `effort`, `auto_push_branch`, custom `image_id`, provider (`auto`, `aws-ec2`, `modal`), and credential profile
 - `exorig_prompt_worker` — Send a follow-up prompt instruction to a running cloud agent (supports `model` and `effort`)
 - `exorig_worker_interrupt` — Interrupt a running agent turn cleanly while preserving session history
 - `exorig_worker_steer` — Interrupt active turn and immediately steer worker onto a new prompt
@@ -124,9 +124,11 @@ exorig project create "Core Platform" --default-image <registry-tag>
 exorig project update <project-id> --default-image <registry-tag>
 exorig project repo add <project-id> --alias app --url https://github.com/org/app.git --mount app
 
-# Cloud agents, multi-core CPU, live logs, artifacts, branch push/PR & checkpoints
-exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-interval 15 --auto-push-committed-only
-exorig worker spawn --preset desktop-gpu --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1 --auto-artifacts-dir /workspace/output
+# Cloud agents, named machine presets (4c8g/8c16g/16c32g/gpu-4c16g/gpu-8c32g/win-gpu-8c32g), --spot shorthand, live logs & PRs
+exorig worker presets --json
+exorig worker spawn --project <project-id> --agent claude-code --preset 8c16g --spot --model claude-opus-4-7 --effort high --auto-push-branch exorig/work --auto-push-interval 15 --auto-push-committed-only
+exorig worker spawn --project <project-id> --agent claude-code --preset code-cpu --vcpu 8 --model claude-opus-4-7 --effort high
+exorig worker spawn --preset win-gpu-8c32g --disk-gb 500 --data-disk-gb 1000 --data-disk-type st1 --auto-artifacts-dir /workspace/output
 exorig worker prompt <worker-id> --prompt "Run test suite and fix failures" --model claude-opus-4-7 --effort high
 exorig worker interrupt <worker-id> --json
 exorig worker steer <worker-id> "Focus on the failing integration test" --json
