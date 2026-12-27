@@ -19,7 +19,7 @@ Guide the user through setting up their ExoRig cloud workstation workspace in **
 
 You can execute every step below using either:
 - The single-binary `exorig` CLI with `--json` for machine-readable output, **or**
-- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, and `exorig_export_checkpoint`.
+- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, and `exorig_account_overview`.
 
 ---
 
@@ -185,4 +185,24 @@ exorig worker watch [--worker <worker-id>] [--json]                         # St
 exorig worker queue list <worker-id>                                        # Inspect ACTIVE running prompt + PENDING queue
 exorig worker logs <worker-id> --readable --follow                          # Concise readable stream of agent actions
 exorig worker sync <worker-id> [--merge | --rebase] [--ref main] --json     # Fetch / merge / rebase latest GitHub refs
+```
+
+### Multi-Worker Project Event Board & Atomic Tasks
+
+Coordinate multiple cloud workers on a project using append-only events and atomic leased tasks (works from your terminal, MCP, Web Console, AND automatically inside cloud workers via `EXORIG_BOARD_TOKEN` with zero manual login):
+```bash
+exorig board state [--project <id>] [--round <n>] --json                    # Projected open / in-progress / pending-review board
+exorig board read [--project <id>] [--since <seq>] --json                   # Tail append-only board events
+exorig board wait [--project <id>] [--since <seq>] [--timeout 30m] --json   # Block until new board events arrive
+exorig board watch [--project <id>] [--since <seq>] [--json]                # Stream live SSE board events
+exorig board post [--project <id>] --message "..." [--corrects <seq>]       # Append a note or correction
+exorig board task create [--project <id>] --title "..." [--base-rev <rev>] [--lock <path>...] # Create open task (owner/foreman)
+exorig board task claim <task-id> [--ttl 600] [--lock <path>...] --json     # Atomically claim open task & get fenced lease_token
+exorig board task renew <task-id> --lease <token> [--ttl 600] --json        # Renew active lease
+exorig board task submit <task-id> --lease <token> --summary "..." [--rev <rev>] --json # Submit work (fenced by lease_token)
+exorig board task review <task-id> --decision approved|rejected|cancelled   # Approve/reject/cancel submission (owner/foreman)
+exorig board lock acquire --path <path>... [--task <id>] [--ttl 600] --json # Atomically lock non-mergeable files exclusively
+exorig board lock release [--path <path>...] [--task <id>] [--lease <tok>]  # Release exclusive file path locks
+exorig board round start|pause|resume|budget [--budget-usd 50] --json       # Manage project rounds & round spend caps
+exorig account overview --json                                              # Read-only cross-project & global machine cap overview
 ```
