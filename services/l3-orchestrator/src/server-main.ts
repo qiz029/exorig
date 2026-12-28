@@ -6,6 +6,15 @@ import {
   type BoardStore,
 } from './board/index.js';
 import {
+  AwsSecretsManagerToolSecretStore,
+  ConnectorService,
+  DynamoDbConnectorStore,
+  InMemoryConnectorStore,
+  InMemoryToolSecretStore,
+  type ConnectorStore,
+  type ToolSecretStore,
+} from './connectors/index.js';
+import {
   CognitoJwtVerifier,
   OidcJwtVerifier,
   detectAuthProvider,
@@ -483,6 +492,17 @@ async function main(): Promise<void> {
     : new InMemoryBoardStore();
   const boardService = new BoardService({ store: boardStore });
 
+  const connectorStore: ConnectorStore = tenantsTable
+    ? new DynamoDbConnectorStore({ tableName: tenantsTable, region })
+    : new InMemoryConnectorStore();
+  const toolSecretStore: ToolSecretStore = useAwsRuntime
+    ? new AwsSecretsManagerToolSecretStore({ region })
+    : new InMemoryToolSecretStore();
+  const connectorService = new ConnectorService({
+    store: connectorStore,
+    secretStore: toolSecretStore,
+  });
+
   coordinator.setArtifactService(artifactService);
   coordinator.setBoardService(
     boardService,
@@ -517,6 +537,7 @@ async function main(): Promise<void> {
     githubService,
     artifactService,
     boardService,
+    connectorService,
     authConfig: publicAuthConfig,
     l2GatewayUrl,
     publicApiBaseUrl: process.env.EXORIG_PUBLIC_API_URL,

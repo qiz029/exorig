@@ -16,6 +16,7 @@ import {
   Sparkles,
   ToggleLeft,
   ToggleRight,
+  Wrench,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { CliAuthPage } from './auth/CliAuthPage';
@@ -26,6 +27,7 @@ import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BoardPanel } from './components/BoardPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
+import { ConnectorsPanel } from './components/ConnectorsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
 import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -50,6 +52,10 @@ import type {
   BoardStateResponse,
   BoardTask,
   ByokProviderStatus,
+  ConnectorAuditEntry,
+  ConnectorRecord,
+  ConnectorTemplate,
+  CreateConnectorInput,
   CreateCredentialInput,
   CreateProjectInput,
   CredentialProfileMetadata,
@@ -73,13 +79,14 @@ import type {
   SpawnWorkerInput,
   TenantInvite,
   TenantProfile,
+  UpdateConnectorInput,
   UpdateProjectInput,
   WorkerLogsResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
 } from './types/exorig';
 
-type ConsoleTab = 'studio' | 'board' | 'checkpoints' | 'repos' | 'settings';
+type ConsoleTab = 'studio' | 'board' | 'connectors' | 'checkpoints' | 'repos' | 'settings';
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
@@ -1370,6 +1377,11 @@ export const ConsoleShell: React.FC = () => {
       icon: <ClipboardList className="w-4 h-4" />,
     },
     {
+      id: 'connectors',
+      label: 'Tools / Connectors',
+      icon: <Wrench className="w-4 h-4" />,
+    },
+    {
       id: 'checkpoints',
       label: 'Checkpoints',
       icon: <Layers className="w-4 h-4" />,
@@ -1840,6 +1852,77 @@ export const ConsoleShell: React.FC = () => {
                     head_seq: 0,
                   })),
                 };
+              }}
+            />
+          )}
+
+          {activeTab === 'connectors' && (
+            <ConnectorsPanel
+              projects={projects}
+              onFetchTemplates={async (): Promise<ConnectorTemplate[]> => {
+                if (apiClient) return apiClient.listConnectorTemplates();
+                return [];
+              }}
+              onFetchConnectors={async (): Promise<ConnectorRecord[]> => {
+                if (apiClient) return apiClient.listConnectors();
+                return [];
+              }}
+              onCreateConnector={async (input: CreateConnectorInput): Promise<ConnectorRecord> => {
+                if (apiClient) {
+                  const created = await apiClient.createConnector(input);
+                  notify(`Saved connector ${created.name}.`);
+                  return created;
+                }
+                const hint = `••••${input.secret.slice(-4)}`;
+                notify(`Saved connector ${input.name} (demo).`);
+                return {
+                  name: input.name,
+                  template: input.template,
+                  description: input.description,
+                  default_host: input.default_host || 'queue.fal.run',
+                  allowed_hosts: input.allowed_hosts?.length ? input.allowed_hosts : ['queue.fal.run'],
+                  auth_scheme: input.auth_scheme || 'header',
+                  enabled: input.enabled ?? true,
+                  project_ids: input.project_ids ?? [],
+                  rate_limit_rpm: input.rate_limit_rpm ?? 60,
+                  daily_call_limit: input.daily_call_limit ?? 1000,
+                  calls_today: 0,
+                  secret_hint: hint,
+                };
+              }}
+              onUpdateConnector={async (
+                name: string,
+                input: UpdateConnectorInput,
+              ): Promise<ConnectorRecord> => {
+                if (apiClient) {
+                  const updated = await apiClient.updateConnector(name, input);
+                  notify(`Updated connector ${updated.name}.`);
+                  return updated;
+                }
+                notify(`Updated connector ${name} (demo).`);
+                return {
+                  name,
+                  template: 'custom',
+                  default_host: input.default_host || 'queue.fal.run',
+                  allowed_hosts: input.allowed_hosts ?? ['queue.fal.run'],
+                  auth_scheme: input.auth_scheme || 'bearer',
+                  enabled: input.enabled ?? true,
+                  project_ids: input.project_ids ?? [],
+                  rate_limit_rpm: input.rate_limit_rpm ?? 60,
+                  daily_call_limit: input.daily_call_limit ?? 1000,
+                  calls_today: 0,
+                  secret_hint: input.secret ? `••••${input.secret.slice(-4)}` : '••••demo',
+                };
+              }}
+              onDeleteConnector={async (name: string) => {
+                if (apiClient) {
+                  await apiClient.deleteConnector(name);
+                }
+                notify(`Deleted connector ${name}.`);
+              }}
+              onFetchAudit={async (name: string, limit = 50): Promise<ConnectorAuditEntry[]> => {
+                if (apiClient) return apiClient.getConnectorAudit(name, limit);
+                return [];
               }}
             />
           )}

@@ -1386,3 +1386,105 @@ func TestMCPWave281NamedPresetsAndSpotShorthand(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave29ToolListToolCallAndConnectorList(t *testing.T) {
+	var lastHost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tools":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tools": []map[string]any{
+					{"name": "fal", "template": "fal", "default_host": "queue.fal.run", "allowed_hosts": []string{"queue.fal.run"}},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/schnell":
+			lastHost = r.Header.Get("X-Exorig-Target-Host")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"request_id": "mcp-fal-1"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/connectors":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"connectors": []map[string]any{
+					{"name": "fal", "template": "fal", "enabled": true, "secret_hint": "••••4321"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-mcp-w29",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-mcp-w29",
+		Email:       "mcp@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	for _, want := range []string{"exorig_tool_list", "exorig_tool_call", "exorig_connector_list"} {
+		if !strings.Contains(toolsResp, want) {
+			t.Fatalf("expected %s in tools/list", want)
+		}
+	}
+
+	r1 := send(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_tool_list", "arguments": map[string]any{}},
+	})
+	if strings.Contains(r1, `"isError":true`) || !strings.Contains(r1, "queue.fal.run") {
+		t.Fatalf("exorig_tool_list failed: %s", r1)
+	}
+
+	r2 := send(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_tool_call",
+			"arguments": map[string]any{
+				"connector": "fal",
+				"method":    "POST",
+				"path":      "/fal-ai/flux/schnell",
+				"host":      "queue.fal.run",
+				"data":      `{"prompt":"test"}`,
+			},
+		},
+	})
+	if strings.Contains(r2, `"isError":true`) || lastHost != "queue.fal.run" || !strings.Contains(r2, "mcp-fal-1") {
+		t.Fatalf("exorig_tool_call failed: host=%q resp=%s", lastHost, r2)
+	}
+
+	r3 := send(map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_connector_list", "arguments": map[string]any{}},
+	})
+	if strings.Contains(r3, `"isError":true`) || !strings.Contains(r3, "••••4321") {
+		t.Fatalf("exorig_connector_list failed: %s", r3)
+	}
+
+	_ = inW.Close()
+}

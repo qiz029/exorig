@@ -202,6 +202,25 @@ describe('ExorigL1MachineRuntimeStack', () => {
     expect(workerPoliciesJson).toContain('repository/exorig/*');
     expect(workerPoliciesJson).not.toContain('ecr:PutImage');
 
+    // Worker role explicitly denies access to Hub tool-connector secrets
+    const hasExplicitDenyToolConnectorSecrets = workerPolicies.some(([, policy]) => {
+      const statements = policy.Properties.PolicyDocument.Statement as Array<{
+        Sid?: string;
+        Effect: string;
+        Action: string | string[];
+        Resource?: unknown;
+      }>;
+      return statements.some((stmt) => {
+        const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+        return (
+          stmt.Effect === 'Deny' &&
+          actions.includes('secretsmanager:*') &&
+          JSON.stringify(stmt.Resource ?? '').includes('exorig/tool-connectors/*')
+        );
+      });
+    });
+    expect(hasExplicitDenyToolConnectorSecrets).toBe(true);
+
     template.hasResourceProperties('AWS::IAM::InstanceProfile', {
       InstanceProfileName: 'exorig-l1-worker-profile-us-east-2',
     });

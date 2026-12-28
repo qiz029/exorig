@@ -142,6 +142,10 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runWorker(ctx, args[1:], deps)
 	case "board":
 		cmdErr = runBoard(ctx, args[1:], deps)
+	case "connector", "connectors":
+		cmdErr = runConnector(ctx, args[1:], deps)
+	case "tool", "tools":
+		cmdErr = runTool(ctx, args[1:], deps)
 	case "account":
 		cmdErr = runAccount(ctx, args[1:], deps)
 	case "artifact":
@@ -213,6 +217,9 @@ Commands:
   board task create|claim|renew|release|submit|review  Atomic leased tasks with VCS revision & lock paths
   board lock acquire|release [flags]   Exclusive path locks for non-mergeable files
   board round start|pause|resume|budget  Manage project rounds and per-round USD spend caps
+  connector templates|list|add|update|delete|audit  Manage zero-leak external API tool connectors (owner/foreman)
+  tool list [--json]                   List authorized external API tools (auto-auths inside workers)
+  tool call <name> <METHOD> <path>     Call an external API through the zero-leak tool proxy (auto-auths inside workers)
   account overview [--json]            Read-only global machine cap & cross-project board rollups
   skill install [flags]                Install/sync embedded exorig-setup Skill to agent directories
   skill status                         Check embedded Skill sync status across agent directories

@@ -175,6 +175,18 @@ export class WorkerInstanceIdentity extends Construct {
       }),
     );
 
+    // Explicit defense-in-depth Deny: NO worker EC2 can ever access Hub tool-connector secrets.
+    this.role.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'DenyToolConnectorSecretsAccess',
+        effect: iam.Effect.DENY,
+        actions: ['secretsmanager:*'],
+        resources: [
+          `arn:${stack.partition}:secretsmanager:${stack.region}:${stack.account}:secret:exorig/tool-connectors/*`,
+        ],
+      }),
+    );
+
     this.instanceProfile = new iam.InstanceProfile(this, 'WorkerInstanceProfile', {
       instanceProfileName: `exorig-l1-worker-profile-${stack.region}`,
       role: this.role,

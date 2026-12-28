@@ -7,4 +7,5 @@ export * from './tenants/index.js';
 export * from './projects/index.js';
 export * from './github/index.js';
 export * from './board/index.js';
+export * from './connectors/index.js';
 export * from './coordinator/index.js';

@@ -249,6 +249,23 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
           ],
         }),
         new iam.PolicyStatement({
+          sid: 'AllowToolConnectorSecretsPrefixOnly',
+          effect: iam.Effect.ALLOW,
+          actions: [
+            'secretsmanager:CreateSecret',
+            'secretsmanager:PutSecretValue',
+            'secretsmanager:GetSecretValue',
+            'secretsmanager:DescribeSecret',
+            'secretsmanager:DeleteSecret',
+            'secretsmanager:TagResource',
+            'secretsmanager:UpdateSecret',
+            'secretsmanager:RestoreSecret',
+          ],
+          resources: [
+            `arn:${this.partition}:secretsmanager:${this.region}:${this.account}:secret:exorig/tool-connectors/*`,
+          ],
+        }),
+        new iam.PolicyStatement({
           sid: 'AllowReadPlatformModalSecretOnly',
           effect: iam.Effect.ALLOW,
           actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],

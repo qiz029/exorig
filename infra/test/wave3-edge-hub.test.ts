@@ -367,6 +367,7 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
   });
 });
 
+
 describe('Wave 3: Fallback mode without custom domain (enableDomain=false)', () => {
   const { edgeCertsTemplate, l0Template, webEdgeTemplate, hubTemplate } = synthWave3Stacks(false);
 
@@ -414,6 +415,7 @@ describe('Wave 3: Imported us-east-1 edgeCertificateArn mode (SCP-compatible us-
     });
   });
 });
+
 
 describe('Wave 5: Hub Runtime WorkOS AuthKit parameterization vs Cognito default', () => {
   function extractHubUserDataText(template: Template): string {
@@ -924,5 +926,128 @@ describe('Wave 28.2: Hub Control Plane EC2 Spot Lifecycle IAM', () => {
         ]),
       },
     });
+  });
+});
+
+describe('Wave 29: Zero-Leak Tool Connector Secrets Manager IAM & Worker Deny', () => {
+  it('grants HubControlPlanePolicy scoped Secrets Manager CRUD on exorig/tool-connectors/* + KMS encrypt/decrypt while L1 WorkerRole explicitly denies exorig/tool-connectors/*', () => {
+    const app = new cdk.App({ context: MOCK_CONTEXT });
+    const l0 = new ExorigL0SubstrateStack(app, 'TestWave29L0', {
+      env: PRIMARY_ENV,
+      auth: { baseDomain: 'exorig.dev', enablePrefixDomain: false },
+    });
+    const l1 = new ExorigL1MachineRuntimeStack(app, 'TestWave29L1', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      stateBucket: l0.storage.stateBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      machinesTable: l0.storage.machinesTable,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      tenantPermissionsBoundary: l0.tenantIsolation.tenantPermissionsBoundary,
+    });
+    const hub = new ExorigHubRuntimeStack(app, 'TestWave29Hub', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      userPool: l0.auth.userPool,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      webSpaClientId: l0.auth.webSpaClient.userPoolClientId,
+      cliClientId: l0.auth.cliClient.userPoolClientId,
+      stateBucket: l0.storage.stateBucket,
+      loreBlobsBucket: l0.storage.loreBlobsBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      tenantsTable: l0.storage.tenantsTable,
+      machinesTable: l0.storage.machinesTable,
+      leasesTable: l0.storage.leasesTable,
+      checkpointsTable: l0.storage.checkpointsTable,
+      workersTable: l0.storage.workersTable,
+      boardTable: l0.storage.boardTable,
+      hubSecurityGroup: l1.securityGroups.hubSecurityGroup,
+      workerSecurityGroup: l1.securityGroups.workerSecurityGroup,
+      workerRole: l1.workerIdentity.role,
+      workerInstanceProfileArn: l1.workerIdentity.instanceProfile.instanceProfileArn,
+      linuxLaunchTemplateId: l1.launchTemplates.linuxHeadlessTemplate.launchTemplateId ?? '',
+      windowsLaunchTemplateId: l1.launchTemplates.windowsVirtualGuiTemplate.launchTemplateId ?? '',
+      dcvConfigParameterName: l1.dcvGateway.configParameter.parameterName,
+      domainName: 'exorig.dev',
+    });
+
+    const hubTemplate = Template.fromStack(hub);
+    const l1Template = Template.fromStack(l1);
+
+    hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowToolConnectorSecretsPrefixOnly',
+            Effect: 'Allow',
+            Action: [
+              'secretsmanager:CreateSecret',
+              'secretsmanager:PutSecretValue',
+              'secretsmanager:GetSecretValue',
+              'secretsmanager:DescribeSecret',
+              'secretsmanager:DeleteSecret',
+              'secretsmanager:TagResource',
+              'secretsmanager:UpdateSecret',
+              'secretsmanager:RestoreSecret',
+            ],
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':secretsmanager:us-east-2:908244052941:secret:exorig/tool-connectors/*',
+                ],
+              ],
+            },
+          }),
+        ]),
+      },
+    });
+
+    // HubRole has KMS Encrypt/Decrypt/GenerateDataKey permissions
+    const hubPolicies = hubTemplate.findResources('AWS::IAM::Policy');
+    const hasHubKms = Object.values(hubPolicies).some((policy) => {
+      const statements = policy.Properties.PolicyDocument.Statement as Array<{
+        Effect: string;
+        Action: string | string[];
+      }>;
+      return statements.some((stmt) => {
+        if (stmt.Effect !== 'Allow') return false;
+        const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+        return (
+          actions.includes('kms:Decrypt') &&
+          actions.includes('kms:Encrypt') &&
+          actions.includes('kms:GenerateDataKey*')
+        );
+      });
+    });
+    expect(hasHubKms).toBe(true);
+
+    // L1 WorkerRole explicitly denies secretsmanager:* on exorig/tool-connectors/*
+    const l1Policies = l1Template.findResources('AWS::IAM::Policy');
+    const hasWorkerDeny = Object.values(l1Policies).some((policy) => {
+      const statements = policy.Properties.PolicyDocument.Statement as Array<{
+        Sid?: string;
+        Effect: string;
+        Action: string | string[];
+        Resource?: unknown;
+      }>;
+      return statements.some((stmt) => {
+        const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+        return (
+          stmt.Sid === 'DenyToolConnectorSecretsAccess' &&
+          stmt.Effect === 'Deny' &&
+          actions.includes('secretsmanager:*') &&
+          JSON.stringify(stmt.Resource ?? '').includes('exorig/tool-connectors/*')
+        );
+      });
+    });
+    expect(hasWorkerDeny).toBe(true);
   });
 });

@@ -17,6 +17,10 @@ import type {
   ByokProvider,
   ByokProviderStatus,
   CheckpointExportEntry,
+  ConnectorAuditEntry,
+  ConnectorRecord,
+  ConnectorTemplate,
+  CreateConnectorInput,
   CreateCredentialInput,
   CreateProjectInput,
   CredentialProfileMetadata,
@@ -44,6 +48,8 @@ import type {
   SpawnWorkerInput,
   SteerWorkerResponse,
   TenantInvite,
+  ToolDiscoveryEntry,
+  UpdateConnectorInput,
   TenantProfile,
   UpdateProjectInput,
   WorkerLogsResponse,
@@ -1437,5 +1443,64 @@ export class ExoRigApiClient {
 
   async getAccountOverview(): Promise<AccountOverviewResponse> {
     return this.request<AccountOverviewResponse>('/api/v1/account/overview');
+  }
+
+  // --- Wave 29: Zero-Leak Secret Store & Agent Tool Proxy ---
+
+  async listConnectorTemplates(): Promise<ConnectorTemplate[]> {
+    const raw = await this.request<ConnectorTemplate[] | { templates?: ConnectorTemplate[] }>(
+      '/api/v1/connectors/templates',
+    );
+    return Array.isArray(raw) ? raw : raw.templates ?? [];
+  }
+
+  async listConnectors(): Promise<ConnectorRecord[]> {
+    const raw = await this.request<ConnectorRecord[] | { connectors?: ConnectorRecord[] }>(
+      '/api/v1/connectors',
+    );
+    return Array.isArray(raw) ? raw : raw.connectors ?? [];
+  }
+
+  async createConnector(input: CreateConnectorInput): Promise<ConnectorRecord> {
+    const raw = await this.request<ConnectorRecord | { connector?: ConnectorRecord }>(
+      '/api/v1/connectors',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return 'connector' in raw && raw.connector ? raw.connector : (raw as ConnectorRecord);
+  }
+
+  async updateConnector(name: string, input: UpdateConnectorInput): Promise<ConnectorRecord> {
+    const raw = await this.request<ConnectorRecord | { connector?: ConnectorRecord }>(
+      `/api/v1/connectors/${encodeURIComponent(name)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+    );
+    return 'connector' in raw && raw.connector ? raw.connector : (raw as ConnectorRecord);
+  }
+
+  async deleteConnector(name: string): Promise<void> {
+    await this.request(`/api/v1/connectors/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getConnectorAudit(name: string, limit = 50): Promise<ConnectorAuditEntry[]> {
+    const raw = await this.request<
+      ConnectorAuditEntry[] | { entries?: ConnectorAuditEntry[]; audit?: ConnectorAuditEntry[] }
+    >(`/api/v1/connectors/${encodeURIComponent(name)}/audit?limit=${encodeURIComponent(String(limit))}`);
+    if (Array.isArray(raw)) return raw;
+    return raw.entries ?? raw.audit ?? [];
+  }
+
+  async listTools(): Promise<ToolDiscoveryEntry[]> {
+    const raw = await this.request<ToolDiscoveryEntry[] | { tools?: ToolDiscoveryEntry[] }>(
+      '/api/v1/tools',
+    );
+    return Array.isArray(raw) ? raw : raw.tools ?? [];
   }
 }

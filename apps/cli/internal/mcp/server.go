@@ -765,6 +765,33 @@ func (s *Server) listTools() []toolDefinition {
 			},
 		},
 		{
+			Name:        "exorig_tool_list",
+			Description: "List enabled external API tool connectors authorized for the current project (zero secrets; auto-authenticates inside cloud workers via EXORIG_BOARD_TOKEN).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "exorig_tool_call",
+			Description: "Call an authorized external API connector (e.g. fal, openai, replicate, elevenlabs, custom) through the zero-leak Hub tool proxy. Hub injects stored credentials on allowlisted HTTPS hosts so secrets never enter worker machines.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"connector", "method", "path"},
+				"properties": map[string]any{
+					"connector":   map[string]any{"type": "string", "description": "Connector name (e.g. fal, openai)"},
+					"method":      map[string]any{"type": "string", "description": "HTTP method (GET, POST, PUT, PATCH, DELETE)"},
+					"path":        map[string]any{"type": "string", "description": "Upstream URL path (and optional query string), e.g. /fal-ai/flux/schnell"},
+					"host":        map[string]any{"type": "string", "description": "Optional target host override (must be in connector allowed_hosts)"},
+					"data":        map[string]any{"type": "string", "description": "Optional JSON or text request body"},
+					"headers":     map[string]any{"type": "object", "description": "Optional key/value upstream HTTP headers"},
+					"output_file": map[string]any{"type": "string", "description": "Optional local file path to save binary/text response body"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_connector_list",
+			Description: "List workspace external API connectors with non-secret metadata, masked secret hints, rate limits, and daily usage (owner/foreman only).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
 			Name:        "exorig_account_overview",
 			Description: "Fetch read-only account overview with global machine cap, monthly budget, and cross-project board rollups.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
@@ -866,6 +893,9 @@ func strSliceArg(m map[string]any, key string) []string {
 func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) (any, error) {
 	if strings.HasPrefix(name, "exorig_board_") {
 		return s.dispatchBoardTool(ctx, name, args)
+	}
+	if name == "exorig_tool_list" || name == "exorig_tool_call" {
+		return s.dispatchProxyTool(ctx, name, args)
 	}
 	client, sess, err := s.loadClient(ctx)
 	if err != nil {
@@ -1407,9 +1437,90 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			TargetGitURL:    strArg(args, "target_git_url", ""),
 		})
 
+	case "exorig_connector_list":
+		connectors, err := client.ListConnectors(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"connectors": connectors}, nil
+
 	case "exorig_account_overview":
 		return client.GetAccountOverview(ctx)
 
+	default:
+		return nil, fmt.Errorf("unknown tool %q", name)
+	}
+}
+
+func (s *Server) dispatchProxyTool(ctx context.Context, name string, args map[string]any) (any, error) {
+	client, err := s.loadBoardClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch name {
+	case "exorig_tool_list":
+		tools, err := client.ListTools(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"tools": tools}, nil
+	case "exorig_tool_call":
+		connector := strings.TrimSpace(strArg(args, "connector", ""))
+		method := strings.ToUpper(strings.TrimSpace(strArg(args, "method", "")))
+		path := strings.TrimSpace(strArg(args, "path", ""))
+		if connector == "" || method == "" || path == "" {
+			return nil, errors.New("connector, method, and path are required")
+		}
+		var headers map[string]string
+		if rawHdrs, ok := args["headers"].(map[string]any); ok && len(rawHdrs) > 0 {
+			headers = make(map[string]string, len(rawHdrs))
+			for k, v := range rawHdrs {
+				if sv, ok := v.(string); ok {
+					headers[k] = sv
+				}
+			}
+		}
+		var body []byte
+		if dataStr := strArg(args, "data", ""); dataStr != "" {
+			body = []byte(dataStr)
+		} else if dataObj, ok := args["data"]; ok && dataObj != nil {
+			if encoded, merr := json.Marshal(dataObj); merr == nil {
+				body = encoded
+			}
+		}
+		resp, err := client.CallToolProxy(ctx, api.ToolProxyCallRequest{
+			Connector:  connector,
+			Method:     method,
+			Path:       path,
+			TargetHost: strArg(args, "host", ""),
+			Headers:    headers,
+			Body:       body,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if outPath := strings.TrimSpace(strArg(args, "output_file", "")); outPath != "" {
+			if err := os.WriteFile(outPath, resp.Body, 0o644); err != nil {
+				return nil, fmt.Errorf("write output_file: %w", err)
+			}
+			return map[string]any{
+				"status":       resp.StatusCode,
+				"content_type": resp.ContentType,
+				"output_file":  outPath,
+				"bytes":        len(resp.Body),
+			}, nil
+		}
+		out := map[string]any{
+			"status":       resp.StatusCode,
+			"content_type": resp.ContentType,
+		}
+		var parsed any
+		if len(strings.TrimSpace(string(resp.Body))) > 0 && json.Unmarshal(resp.Body, &parsed) == nil {
+			out["data"] = parsed
+		} else {
+			out["body"] = string(resp.Body)
+		}
+		return out, nil
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}

@@ -14,6 +14,13 @@ import {
   type BoardEvent,
 } from '../board/index.js';
 import {
+  ConnectorError,
+  ConnectorService,
+  type CreateConnectorInput,
+  type ToolProxyCaller,
+  type UpdateConnectorInput,
+} from '../connectors/index.js';
+import {
   GitHubError,
   type GitHubCallbackRequest,
   type GitHubService,
@@ -80,6 +87,7 @@ export interface ControlPlaneServerConfig {
   githubService?: GitHubService;
   artifactService?: ArtifactService;
   boardService?: BoardService;
+  connectorService?: ConnectorService;
   authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
   /** Public HTTPS base URL for remote desktop proxy links (env EXORIG_PUBLIC_API_URL). */
@@ -255,12 +263,16 @@ function estimateWorkerHourlyUsd(
   return Number((compute + osSurcharge).toFixed(4));
 }
 
-async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+async function readRawBody(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
-  const text = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+  const text = (await readRawBody(req)).toString('utf8').trim();
   if (!text) return {} as T;
   return JSON.parse(text) as T;
 }
@@ -288,6 +300,7 @@ export class ControlPlaneServer {
   private readonly githubService?: GitHubService;
   private readonly artifactService: ArtifactService;
   private readonly boardService: BoardService;
+  private readonly connectorService: ConnectorService;
   private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
   private readonly publicApiBaseUrl?: string;
@@ -310,6 +323,7 @@ export class ControlPlaneServer {
     this.artifactService = config.artifactService ?? new ArtifactService();
     this.coordinator.setArtifactService(this.artifactService);
     this.boardService = config.boardService ?? new BoardService();
+    this.connectorService = config.connectorService ?? new ConnectorService();
     this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.publicApiBaseUrl =
@@ -480,7 +494,8 @@ export class ControlPlaneServer {
       return {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Tenant-Id',
+        'Access-Control-Allow-Headers':
+          'Authorization, Content-Type, X-Tenant-Id, X-Exorig-Target-Host, X-Exorig-Project-Id',
         Vary: 'Origin',
       };
     }
@@ -620,6 +635,43 @@ export class ControlPlaneServer {
         if (!bound) {
           throw new AuthError('Invalid or revoked worker board token', 401);
         }
+
+        const workerCaller: ToolProxyCaller = {
+          tenantId: bound.tenantId,
+          actorId: `worker:${bound.workerId}`,
+          actorRole: 'worker',
+          workerId: bound.workerId,
+          projectId: bound.projectId,
+        };
+
+        if (method === 'GET' && path === '/api/v1/tools') {
+          const tools = await this.connectorService.listToolsForCaller(
+            workerCaller,
+            this.resolvePublicApiBase(req),
+          );
+          sendJson(res, 200, { tools }, cors);
+          return;
+        }
+
+        const workerToolProxyMatch = path.match(
+          /^\/api\/v1\/tool-proxy\/([^/]+)(\/.*)?$/,
+        );
+        if (workerToolProxyMatch) {
+          const connectorName = decodeURIComponent(workerToolProxyMatch[1]);
+          const upstreamPath = workerToolProxyMatch[2] || '/';
+          await this.handleToolProxyRoute(
+            req,
+            res,
+            url,
+            method,
+            connectorName,
+            upstreamPath,
+            workerCaller,
+            cors,
+          );
+          return;
+        }
+
         const workerBoardMatch = path.match(
           /^\/api\/v1\/projects\/([^/]+)\/board(\/.*)?$/,
         );
@@ -629,7 +681,7 @@ export class ControlPlaneServer {
             403,
             {
               error:
-                'Worker board tokens may only access their bound project board',
+                'Worker board tokens may only access their bound project board and authorized tools',
               code: 'forbidden',
             },
             cors,
@@ -889,6 +941,134 @@ export class ControlPlaneServer {
       if (method === 'GET' && path === '/api/v1/account/overview') {
         const overview = await this.buildAccountOverview(claims, tenantId);
         sendJson(res, 200, overview, cors);
+        return;
+      }
+
+      // --- Zero-Leak Secret Store & Agent Tool Proxy routes ---
+      if (method === 'GET' && path === '/api/v1/connectors/templates') {
+        const templates = this.connectorService.listTemplates();
+        sendJson(res, 200, { templates }, cors);
+        return;
+      }
+
+      if (method === 'GET' && path === '/api/v1/connectors') {
+        const connectors = await this.connectorService.listConnectors(tenantId);
+        sendJson(res, 200, { tenant_id: tenantId, connectors }, cors);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/v1/connectors') {
+        const body = await readJsonBody<CreateConnectorInput>(req);
+        const connector = await this.connectorService.createConnector(
+          tenantId,
+          body,
+        );
+        sendJson(res, 201, { connector }, cors);
+        return;
+      }
+
+      const connectorAuditMatch = path.match(
+        /^\/api\/v1\/connectors\/([^/]+)\/audit$/,
+      );
+      if (method === 'GET' && connectorAuditMatch) {
+        const connectorName = decodeURIComponent(connectorAuditMatch[1]);
+        const limitRaw = Number(url.searchParams.get('limit') ?? '50');
+        const limit =
+          Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 50;
+        const entries = await this.connectorService.listAudit(
+          tenantId,
+          connectorName,
+          limit,
+        );
+        sendJson(
+          res,
+          200,
+          { tenant_id: tenantId, connector: connectorName, entries },
+          cors,
+        );
+        return;
+      }
+
+      const connectorMatch = path.match(/^\/api\/v1\/connectors\/([^/]+)$/);
+      if (connectorMatch) {
+        const connectorName = decodeURIComponent(connectorMatch[1]);
+        if (method === 'GET') {
+          const connector = await this.connectorService.getConnector(
+            tenantId,
+            connectorName,
+          );
+          sendJson(res, 200, { connector }, cors);
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody<UpdateConnectorInput>(req);
+          const connector = await this.connectorService.updateConnector(
+            tenantId,
+            connectorName,
+            body,
+          );
+          sendJson(res, 200, { connector }, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          await this.connectorService.deleteConnector(tenantId, connectorName);
+          sendJson(
+            res,
+            200,
+            { deleted: true, name: connectorName },
+            cors,
+          );
+          return;
+        }
+      }
+
+      if (method === 'GET' && path === '/api/v1/tools') {
+        const userActor = this.buildUserBoardActor(claims, tenantId);
+        const projectFilter =
+          (
+            url.searchParams.get('project_id') ??
+            url.searchParams.get('projectId') ??
+            ''
+          ).trim() || undefined;
+        const tools = await this.connectorService.listToolsForCaller(
+          {
+            tenantId,
+            actorId: userActor.actorId,
+            actorRole: userActor.actorRole === 'owner' ? 'owner' : 'foreman',
+            ...(projectFilter ? { projectId: projectFilter } : {}),
+          },
+          this.resolvePublicApiBase(req),
+        );
+        sendJson(res, 200, { tools }, cors);
+        return;
+      }
+
+      const toolProxyMatch = path.match(
+        /^\/api\/v1\/tool-proxy\/([^/]+)(\/.*)?$/,
+      );
+      if (toolProxyMatch) {
+        const connectorName = decodeURIComponent(toolProxyMatch[1]);
+        const upstreamPath = toolProxyMatch[2] || '/';
+        const userActor = this.buildUserBoardActor(claims, tenantId);
+        const projectHeader =
+          typeof req.headers['x-exorig-project-id'] === 'string'
+            ? req.headers['x-exorig-project-id'].trim()
+            : undefined;
+        await this.handleToolProxyRoute(
+          req,
+          res,
+          url,
+          method,
+          connectorName,
+          upstreamPath,
+          {
+            tenantId,
+            actorId: userActor.actorId,
+            actorRole: userActor.actorRole === 'owner' ? 'owner' : 'foreman',
+            ...(projectHeader ? { projectId: projectHeader } : {}),
+          },
+          cors,
+        );
         return;
       }
 
@@ -1781,6 +1961,19 @@ export class ControlPlaneServer {
         );
         return;
       }
+      if (err instanceof ConnectorError) {
+        sendJson(
+          res,
+          err.statusCode,
+          {
+            error: err.message,
+            code: err.code,
+            ...(err.details ?? {}),
+          },
+          cors,
+        );
+        return;
+      }
       if (
         err instanceof InviteError ||
         err instanceof ProjectError ||
@@ -1798,6 +1991,39 @@ export class ControlPlaneServer {
       const status = message.includes('not found') ? 404 : 400;
       sendJson(res, status, { error: message }, cors);
     }
+  }
+
+  private async handleToolProxyRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: string,
+    connectorName: string,
+    upstreamPath: string,
+    caller: ToolProxyCaller,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const body =
+      method === 'GET' || method === 'HEAD'
+        ? undefined
+        : await readRawBody(req);
+    const proxyRes = await this.connectorService.executeProxy(
+      caller,
+      connectorName,
+      {
+        method,
+        upstreamPath,
+        rawQuery: url.search,
+        headers: req.headers,
+        body,
+      },
+    );
+    res.writeHead(proxyRes.status, {
+      ...proxyRes.headers,
+      'Content-Length': String(proxyRes.body.length),
+      ...cors,
+    });
+    res.end(proxyRes.body);
   }
 
   private buildUserBoardActor(
