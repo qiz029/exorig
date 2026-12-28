@@ -124,6 +124,10 @@ export interface MachineProvider {
     machineId: string,
     options?: WaitUntilReadyOptions,
   ): Promise<MachineHandle>;
+  decideRoute?(spec: MachineSpec): {
+    target: 'aws-ec2' | 'modal';
+    reason: string;
+  };
   registerHydratedMachine?(
     machineId: string,
     provider: 'aws-ec2' | 'modal',

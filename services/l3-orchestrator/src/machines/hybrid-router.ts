@@ -26,6 +26,8 @@ export interface HybridMachineRouterConfig {
   shortBurstMaxMinutes?: number;
   /** Whether an AWS Linux worker AMI is configured (env EXORIG_LINUX_AMI_ID). When false, headless Linux CPU routes to Modal. */
   awsLinuxAmiReady?: boolean;
+  /** Whether an AWS Linux GPU worker AMI is configured (env EXORIG_LINUX_GPU_AMI_ID). When false, headless Linux GPU routes to Modal. */
+  awsLinuxGpuAmiReady?: boolean;
 }
 
 export interface RoutingDecision {
@@ -82,6 +84,7 @@ export class HybridMachineRouter implements MachineProvider {
   private readonly modalMaxConcurrentGpus: number;
   private readonly shortBurstMaxMinutes: number;
   private readonly awsLinuxAmiReady: boolean;
+  private readonly awsLinuxGpuAmiReady: boolean;
   private readonly tracked = new Map<string, TrackedMachine>();
 
   constructor(config: HybridMachineRouterConfig) {
@@ -99,6 +102,7 @@ export class HybridMachineRouter implements MachineProvider {
     );
     this.shortBurstMaxMinutes = config.shortBurstMaxMinutes ?? 30;
     this.awsLinuxAmiReady = config.awsLinuxAmiReady ?? true;
+    this.awsLinuxGpuAmiReady = config.awsLinuxGpuAmiReady ?? true;
   }
 
   getActiveAwsGpuVcpus(): number {
@@ -152,6 +156,10 @@ export class HybridMachineRouter implements MachineProvider {
       gpuVcpus: isGpu ? (gpuVcpusForSpec(resolvedSpec) || 4) : 0,
       isGpu,
     });
+  }
+
+  previewRoute(spec: MachineSpec): RoutingDecision {
+    return this.decideRoute(spec);
   }
 
   decideRoute(spec: MachineSpec): RoutingDecision {
@@ -225,6 +233,14 @@ export class HybridMachineRouter implements MachineProvider {
     const isShortBurst = spec.ttlMaxMinutes <= this.shortBurstMaxMinutes;
 
     if (isGpu) {
+      // Linux GPU requires a configured GPU AMI on AWS EC2; otherwise route to Modal
+      if (spec.os === 'linux' && !this.awsLinuxGpuAmiReady) {
+        return {
+          target: 'modal',
+          reason: 'aws_linux_gpu_ami_not_configured_use_modal',
+        };
+      }
+
       // Zero AWS GPU quota -> immediate Modal spillover
       if (this.awsGpuQuotaVcpus === 0) {
         return {

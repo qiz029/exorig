@@ -30,6 +30,7 @@ import {
 } from '../snapshot/index.js';
 import type {
   ActivePromptInfo,
+  ActualMachineProvider,
   AgentProfileId,
   DisplayStreamOptions,
   DisplayStreamTicket,
@@ -1402,6 +1403,7 @@ export class CoordinatorEngine extends EventEmitter {
           : undefined;
     const trimmedAutoCollectDir =
       input.autoCollectArtifactsDir?.trim() || undefined;
+    const plannedRoute = this.resolvePlannedProvider(input.machineSpec);
     const record: WorkerRecord = {
       workerId,
       tenantId: input.tenantId,
@@ -1418,6 +1420,18 @@ export class CoordinatorEngine extends EventEmitter {
             credentialId: input.credentialId,
             credential_id: input.credentialId,
             credential_label: input.credentialLabel,
+          }
+        : {}),
+      ...(plannedRoute?.target
+        ? {
+            actualProvider: plannedRoute.target,
+            actual_provider: plannedRoute.target,
+          }
+        : {}),
+      ...(plannedRoute?.reason
+        ? {
+            routingReason: plannedRoute.reason,
+            routing_reason: plannedRoute.reason,
           }
         : {}),
       agentProfile: input.agentProfile,
@@ -3394,6 +3408,12 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.routingReason = reason;
         rt.record.routing_reason = reason;
       }
+      if (handle.spec?.pricing && handle.spec.pricing !== rt.record.machineSpec.pricing) {
+        rt.record.machineSpec = {
+          ...rt.record.machineSpec,
+          pricing: handle.spec.pricing,
+        };
+      }
       if (
         isMeteredCloudProvider(
           rt.record.actualProvider ?? rt.record.actual_provider,
@@ -4378,6 +4398,29 @@ export class CoordinatorEngine extends EventEmitter {
     return false;
   }
 
+  private resolvePlannedProvider(
+    spec: MachineSpec,
+  ): { target: ActualMachineProvider; reason?: string } | undefined {
+    if (this.machineProvider.decideRoute) {
+      try {
+        const decision = this.machineProvider.decideRoute(spec);
+        return { target: decision.target, reason: decision.reason };
+      } catch {
+        // Fall through to explicit/driver fallback
+      }
+    }
+    if (spec.provider === 'aws-ec2' || spec.provider === 'modal') {
+      return { target: spec.provider };
+    }
+    if (
+      this.machineProvider.driverName === 'aws-ec2' ||
+      this.machineProvider.driverName === 'modal'
+    ) {
+      return { target: this.machineProvider.driverName };
+    }
+    return undefined;
+  }
+
   private toLivePublicWorkerRecord(
     rt: WorkerRuntime,
     nowMs = Date.now(),
@@ -4408,10 +4451,11 @@ export class CoordinatorEngine extends EventEmitter {
     const effectiveRateProvider =
       provider === 'aws-ec2' || provider === 'modal'
         ? provider
-        : rt.record.machineSpec.os === 'windows' ||
-            rt.record.machineSpec.display === 'virtual-gui'
-          ? 'aws-ec2'
-          : 'modal';
+        : this.resolvePlannedProvider(rt.record.machineSpec)?.target ??
+          (rt.record.machineSpec.os === 'windows' ||
+          rt.record.machineSpec.display === 'virtual-gui'
+            ? 'aws-ec2'
+            : 'modal');
     const hourlyRateUsd = workerHourlyRateUsd(
       rt.record.machineSpec,
       effectiveRateProvider,

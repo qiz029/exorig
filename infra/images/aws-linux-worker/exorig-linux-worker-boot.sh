@@ -69,12 +69,33 @@ chown 1000:1000 \
   /var/lib/exorig/home/.claude \
   /var/lib/exorig/home/.codex
 
-# Optional GPU passthrough if host has an NVIDIA GPU and container runtime
+# Optional GPU passthrough (CUDA + hardware Vulkan/OpenGL/EGL) if host has an NVIDIA GPU and container runtime
 GPU_ARGS=()
-if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
-  if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -qi 'nvidia'; then
-    echo "[exorig-linux-worker-boot] NVIDIA GPU and container runtime detected; enabling --gpus all."
-    GPU_ARGS=(--gpus all)
+if command -v nvidia-smi >/dev/null 2>&1; then
+  # Warm up NVIDIA device nodes (/dev/nvidia*, /dev/nvidia-uvm) on fresh boot
+  if command -v nvidia-modprobe >/dev/null 2>&1; then
+    nvidia-modprobe -u -c=0 >/dev/null 2>&1 || true
+  fi
+  if nvidia-smi >/dev/null 2>&1; then
+    if docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -qi 'nvidia'; then
+      echo "[exorig-linux-worker-boot] NVIDIA GPU and container runtime detected; enabling --gpus all with full graphics/Vulkan/compute capabilities."
+      GPU_ARGS=(
+        --gpus all
+        -e NVIDIA_VISIBLE_DEVICES=all
+        -e NVIDIA_DRIVER_CAPABILITIES=all
+      )
+      if [[ -d /dev/dri ]]; then
+        GPU_ARGS+=(--device /dev/dri:/dev/dri)
+        for dev_node in /dev/dri/renderD128 /dev/dri/card0; do
+          if [[ -e "${dev_node}" ]]; then
+            dev_gid="$(stat -c '%g' "${dev_node}" 2>/dev/null || true)"
+            if [[ -n "${dev_gid}" && "${dev_gid}" != "0" ]]; then
+              GPU_ARGS+=(--group-add "${dev_gid}")
+            fi
+          fi
+        done
+      fi
+    fi
   fi
 fi
 

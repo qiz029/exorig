@@ -433,3 +433,28 @@ describe('Wave 29.1: worker-linux pre-registered exorig MCP setup', () => {
     }
   });
 });
+
+describe('Wave 30: L1 AWS Linux GPU Golden AMI & Vulkan/Graphics passthrough', () => {
+  const awsLinuxDir = path.resolve(__dirname, '../images/aws-linux-worker');
+  const bootScriptPath = path.join(awsLinuxDir, 'exorig-linux-worker-boot.sh');
+  const gpuAmiScriptPath = path.join(awsLinuxDir, 'build-linux-gpu-ami.sh');
+
+  it('enables full NVIDIA graphics/Vulkan/compute capabilities and /dev/dri passthrough in boot script', () => {
+    const bootScript = fs.readFileSync(bootScriptPath, 'utf8');
+    expect(bootScript).toContain('--gpus all');
+    expect(bootScript).toContain('NVIDIA_VISIBLE_DEVICES=all');
+    expect(bootScript).toContain('NVIDIA_DRIVER_CAPABILITIES=all');
+    expect(bootScript).toContain('--device /dev/dri:/dev/dri');
+    expect(bootScript).toContain('nvidia-modprobe');
+    execFileSync('bash', ['-n', bootScriptPath]);
+  });
+
+  it('provides a valid L1 generic Linux GPU AMI builder configuring nvidia-container-toolkit and verifying Vulkan L4', () => {
+    const gpuScript = fs.readFileSync(gpuAmiScriptPath, 'utf8');
+    expect(gpuScript).toContain('nvidia-container-toolkit');
+    expect(gpuScript).toContain('nvidia-ctk runtime configure --runtime=docker');
+    expect(gpuScript).toContain('vulkaninfo --summary');
+    expect(gpuScript).toContain('exorig-linux-gpu-worker-ubuntu2404-v1');
+    execFileSync('bash', ['-n', gpuAmiScriptPath]);
+  });
+});

@@ -45,6 +45,10 @@ export interface AwsEc2MachineProviderConfig {
   defaultLinuxAmiId?: string;
   /** Alias for defaultLinuxAmiId. */
   linuxAmiId?: string;
+  /** Default Linux GPU Worker AMI ID with NVIDIA drivers + container toolkit (env EXORIG_LINUX_GPU_AMI_ID). */
+  defaultLinuxGpuAmiId?: string;
+  /** Alias for defaultLinuxGpuAmiId. */
+  linuxGpuAmiId?: string;
   /** Default Linux worker container image pulled by EC2 cloud-init when spec.imageId is empty or ami-*. */
   defaultLinuxContainerImage?: string;
   /** Root EBS volume size in GiB for stateful Windows / virtual-gui machines (default 150). */
@@ -121,9 +125,9 @@ export function awsEc2HourlyRateUsd(spec: MachineSpec): number {
   switch (spec.compute) {
     case 'gpu-l4':
       if ((spec.vcpu ?? 0) >= 8) {
-        onDemandRate = isWindows ? 1.35 : 1.0;
+        onDemandRate = isWindows ? 1.35 : 0.978; // g6.2xlarge
       } else {
-        onDemandRate = isWindows ? 1.0 : 0.81;
+        onDemandRate = isWindows ? 1.0 : 0.805; // g6.xlarge
       }
       break;
     case 'gpu-a10g':
@@ -402,18 +406,32 @@ export class AwsEc2MachineProvider implements MachineProvider {
     if (explicit.startsWith('ami-')) {
       return explicit;
     }
+    const isGpu = spec.compute === 'gpu-l4' || spec.compute === 'gpu-a10g';
     const fallback =
       spec.os === 'windows'
         ? this.config.defaultWindowsAmiId?.trim()
-        : (this.config.defaultLinuxAmiId ?? this.config.linuxAmiId)?.trim();
+        : isGpu
+          ? (
+              this.config.defaultLinuxGpuAmiId ??
+              this.config.linuxGpuAmiId ??
+              this.config.defaultLinuxAmiId ??
+              this.config.linuxAmiId
+            )?.trim()
+          : (this.config.defaultLinuxAmiId ?? this.config.linuxAmiId)?.trim();
     if (fallback && fallback.length > 0) {
       return fallback;
     }
     if (explicit.length > 0) {
       return explicit;
     }
+    const envHint =
+      spec.os === 'windows'
+        ? 'EXORIG_WINDOWS_AMI_ID'
+        : isGpu
+          ? 'EXORIG_LINUX_GPU_AMI_ID'
+          : 'EXORIG_LINUX_AMI_ID';
     throw new Error(
-      `No AWS EC2 AMI configured for os="${spec.os}" (set ${spec.os === 'windows' ? 'EXORIG_WINDOWS_AMI_ID' : 'EXORIG_LINUX_AMI_ID'})`,
+      `No AWS EC2 AMI configured for os="${spec.os}" compute="${spec.compute}" (set ${envHint})`,
     );
   }
 

@@ -234,6 +234,7 @@ async function main(): Promise<void> {
         process.env.EXORIG_WORKER_INSTANCE_PROFILE_ARN,
       defaultWindowsAmiId: process.env.EXORIG_WINDOWS_AMI_ID,
       defaultLinuxAmiId: process.env.EXORIG_LINUX_AMI_ID,
+      defaultLinuxGpuAmiId: process.env.EXORIG_LINUX_GPU_AMI_ID,
       defaultLinuxContainerImage:
         process.env.EXORIG_MODAL_DEFAULT_IMAGE || 'debian:bookworm-slim',
       dcvGatewayBaseUrl: process.env.EXORIG_DCV_GATEWAY_URL,
@@ -254,6 +255,9 @@ async function main(): Promise<void> {
     });
 
   const awsLinuxAmiReady = Boolean(process.env.EXORIG_LINUX_AMI_ID?.trim());
+  const awsLinuxGpuAmiReady = Boolean(
+    process.env.EXORIG_LINUX_GPU_AMI_ID?.trim(),
+  );
 
   let machineProvider: MachineProvider;
   switch (machineProviderMode) {
@@ -264,6 +268,7 @@ async function main(): Promise<void> {
         awsGpuQuotaVcpus,
         modalMaxConcurrentGpus: modalMaxGpus,
         awsLinuxAmiReady,
+        awsLinuxGpuAmiReady,
       });
       break;
     }
@@ -557,6 +562,7 @@ async function main(): Promise<void> {
       awsGpuQuotaVcpus,
       modalMaxGpus,
       awsLinuxAmiReady,
+      awsLinuxGpuAmiReady,
       workersTable: workersTable ?? 'in-memory',
       hydratedWorkers,
       autoSnapshotIntervalMinutes,
