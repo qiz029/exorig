@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/exorig/l3-worker-sidecar/internal/acpbridge"
 	"github.com/exorig/l3-worker-sidecar/internal/creds"
@@ -57,14 +59,15 @@ func (s *credentialRuntimeState) Inject(p creds.Payload) (*creds.InjectedCredent
 
 func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 	allowed := map[string]bool{
-		"EXORIG_BOARD_API_URL": true,
-		"EXORIG_BOARD_TOKEN":   true,
-		"EXORIG_PROJECT_ID":    true,
-		"EXORIG_WORKER_ID":     true,
+		"EXORIG_BOARD_API_URL":   true,
+		"EXORIG_BOARD_TOKEN":     true,
+		"EXORIG_PROJECT_ID":      true,
+		"EXORIG_WORKER_ID":       true,
+		"EXORIG_DEADLINE_AT":     true,
+		"EXORIG_TTL_MAX_MINUTES": true,
 	}
 	s.mu.Lock()
 	var keys []string
-	var exportLines []string
 	for k, v := range env {
 		key := strings.TrimSpace(k)
 		val := strings.TrimSpace(v)
@@ -73,13 +76,25 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 		}
 		s.envMap[key] = val
 		keys = append(keys, key)
-		escaped := strings.ReplaceAll(val, "'", "'\"'\"'")
-		exportLines = append(exportLines, fmt.Sprintf("export %s='%s'", key, escaped))
+	}
+	var exportLines []string
+	for _, key := range []string{
+		"EXORIG_BOARD_API_URL",
+		"EXORIG_BOARD_TOKEN",
+		"EXORIG_PROJECT_ID",
+		"EXORIG_WORKER_ID",
+		"EXORIG_DEADLINE_AT",
+		"EXORIG_TTL_MAX_MINUTES",
+	} {
+		if val, ok := s.envMap[key]; ok && val != "" {
+			escaped := strings.ReplaceAll(val, "'", "'\"'\"'")
+			exportLines = append(exportLines, fmt.Sprintf("export %s='%s'", key, escaped))
+		}
 	}
 	homeDir := s.homeDir
 	s.mu.Unlock()
 
-	if len(exportLines) > 0 {
+	if len(keys) > 0 && len(exportLines) > 0 {
 		content := strings.Join(exportLines, "\n") + "\n"
 		// Best-effort persist for login/interactive shells inside container (ignore permission errors)
 		_ = os.WriteFile("/etc/profile.d/exorig-board.sh", []byte(content), 0o600)
@@ -214,6 +229,7 @@ func (s *sidecarServer) registerRoutes() {
 	s.mux.Handle("/acp", s.requireBearer(s.bridge, true))
 	s.mux.Handle("/sessions/", s.requireBearer(http.HandlerFunc(s.handleSessionGet), false))
 	s.mux.Handle("/credentials", s.requireBearer(http.HandlerFunc(s.handleCredentials), false))
+	s.mux.Handle("/ttl", s.requireBearer(http.HandlerFunc(s.handleTTL), false))
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
 	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
 	s.mux.Handle("/workspace/sync", s.requireBearer(http.HandlerFunc(s.handleWorkspaceSync), false))
@@ -266,6 +282,13 @@ func (s *sidecarServer) handleCredentials(w http.ResponseWriter, r *http.Request
 	var boardEnvKeys []string
 	if len(req.BoardEnv) > 0 {
 		boardEnvKeys = s.credState.SetBoardEnv(req.BoardEnv)
+		if deadline := strings.TrimSpace(req.BoardEnv["EXORIG_DEADLINE_AT"]); deadline != "" {
+			ttlMax, _ := strconv.Atoi(strings.TrimSpace(req.BoardEnv["EXORIG_TTL_MAX_MINUTES"]))
+			s.writeTTLFiles(ttlRequest{
+				DeadlineAt:    deadline,
+				TTLMaxMinutes: ttlMax,
+			})
+		}
 	}
 
 	// Allow board_env-only injection without provider credentials
@@ -306,6 +329,125 @@ func (s *sidecarServer) handleCredentials(w http.ResponseWriter, r *http.Request
 		resp["board_env_keys"] = boardEnvKeys
 	}
 	writeJSONResponse(w, http.StatusOK, resp)
+}
+
+type ttlRequest struct {
+	DeadlineAt       string `json:"deadline_at"`
+	TTLMaxMinutes    int    `json:"ttl_max_minutes,omitempty"`
+	WarningActive    bool   `json:"warning_active,omitempty"`
+	RemainingMinutes int    `json:"remaining_minutes,omitempty"`
+	Message          string `json:"message,omitempty"`
+}
+
+type ttlFileRecord struct {
+	DeadlineAt       string `json:"deadline_at"`
+	TTLMaxMinutes    int    `json:"ttl_max_minutes,omitempty"`
+	WarningActive    bool   `json:"warning_active"`
+	RemainingMinutes int    `json:"remaining_minutes,omitempty"`
+	Message          string `json:"message,omitempty"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".ttl-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (s *sidecarServer) writeTTLFiles(req ttlRequest) []string {
+	rec := ttlFileRecord{
+		DeadlineAt:       strings.TrimSpace(req.DeadlineAt),
+		TTLMaxMinutes:    req.TTLMaxMinutes,
+		WarningActive:    req.WarningActive,
+		RemainingMinutes: req.RemainingMinutes,
+		Message:          strings.TrimSpace(req.Message),
+		UpdatedAt:        time.Now().UTC().Format(time.RFC3339),
+	}
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return nil
+	}
+	raw = append(raw, '\n')
+
+	var written []string
+	stateDir := s.cfg.resolvedStateDir()
+	if stateDir == "" {
+		stateDir = "/state"
+	}
+	statePath := filepath.Join(stateDir, "ttl.json")
+	if err := atomicWriteFile(statePath, raw, 0o644); err == nil {
+		written = append(written, statePath)
+	}
+	homeDir := s.credState.HomeDir()
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	if homeDir != "" {
+		homePath := filepath.Join(homeDir, ".exorig-ttl.json")
+		if err := atomicWriteFile(homePath, raw, 0o644); err == nil {
+			written = append(written, homePath)
+		}
+	}
+	return written
+}
+
+func (s *sidecarServer) handleTTL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req ttlRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	req.DeadlineAt = strings.TrimSpace(req.DeadlineAt)
+	if req.DeadlineAt == "" {
+		writeJSONError(w, http.StatusBadRequest, "deadline_at is required")
+		return
+	}
+
+	envUpdate := map[string]string{
+		"EXORIG_DEADLINE_AT": req.DeadlineAt,
+	}
+	if req.TTLMaxMinutes > 0 {
+		envUpdate["EXORIG_TTL_MAX_MINUTES"] = strconv.Itoa(req.TTLMaxMinutes)
+	}
+	s.credState.SetBoardEnv(envUpdate)
+	paths := s.writeTTLFiles(req)
+
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"status":         "updated",
+		"deadline_at":    req.DeadlineAt,
+		"ttl_max_minutes": req.TTLMaxMinutes,
+		"warning_active": req.WarningActive,
+		"paths":          paths,
+	})
 }
 
 func (s *sidecarServer) handleWorkspaceBootstrap(w http.ResponseWriter, r *http.Request) {

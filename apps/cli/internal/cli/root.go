@@ -206,6 +206,8 @@ Commands:
   worker artifacts <worker-id>         List S3 artifacts with preview URLs for a worker
   worker pull-artifact <id> --path <p> Pull a file from worker /workspace or /scratch into S3 artifacts
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
+  worker ttl [<worker-id>] [--json]    Inspect worker TTL deadline & remaining lifetime (auto-auths inside workers)
+  worker extend <id> --add-minutes N   Dynamically extend a running worker's max TTL deadline (owner/foreman)
   worker resume <worker-id> [flags]    Restore worker asynchronously (--agent, --model, --effort, --auto-push-branch)
   worker delete <worker-id>            Permanently remove a stopped worker record
   artifact upload <file> --worker <id> Upload a local file directly to a worker's S3 artifact store
@@ -848,12 +850,16 @@ func runWorker(ctx context.Context, args []string, deps Dependencies) error {
 		return runWorkerPullArtifacts(ctx, args[1:], deps)
 	case "stop":
 		return runWorkerStop(ctx, args[1:], deps)
+	case "ttl":
+		return runWorkerTTL(ctx, args[1:], deps)
+	case "extend":
+		return runWorkerExtend(ctx, args[1:], deps)
 	case "resume":
 		return runWorkerResume(ctx, args[1:], deps)
 	case "delete":
 		return runWorkerDelete(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown worker subcommand %q (expected presets, spawn, list, inspect, prompt, interrupt, steer, wait, watch, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, resume, or delete)", args[0])
+		return fmt.Errorf("unknown worker subcommand %q (expected presets, spawn, list, inspect, prompt, interrupt, steer, wait, watch, queue, push, sync, logs, artifacts, pull-artifact, pull-artifacts, stop, ttl, extend, resume, or delete)", args[0])
 	}
 }
 
@@ -1184,6 +1190,14 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 	fmt.Fprintf(deps.Out, "Agent:       %s (model=%s, effort=%s)\n", wk.Agent, fallbackStr(wk.Model, "default"), fallbackStr(wk.Effort, "default"))
 	fmt.Fprintf(deps.Out, "Spec:        os=%s compute=%s display=%s pricing=%s\n", wk.Spec.OS, wk.Spec.Compute, wk.Spec.Display, fallbackStr(wk.Spec.Pricing, "on-demand"))
 	fmt.Fprintf(deps.Out, "Snapshots:   #%d (est. cost %s)\n", wk.SnapshotSeq, formatUSD(wk.EstimatedCostUSD))
+	if wk.DeadlineAt != "" {
+		rem := formatRemainingTTL(wk.DeadlineAt, deps.Now())
+		warnSuffix := ""
+		if wk.TTLWarningSentAt != "" {
+			warnSuffix = " [15m warning sent]"
+		}
+		fmt.Fprintf(deps.Out, "Deadline:    %s (%s remaining)%s\n", wk.DeadlineAt, rem, warnSuffix)
+	}
 	if wk.AutoPushBranch != "" {
 		intervalStr := "15m (default)"
 		if wk.AutoPushIntervalMinutes != nil {
@@ -1209,6 +1223,104 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 		fmt.Fprintf(deps.Out, "Error:       %s\n", wk.ErrorMessage)
 	}
 	return nil
+}
+
+func runWorkerTTL(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker ttl", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = firstNonEmptyStr(workerID, deps.Getenv("EXORIG_WORKER_ID"))
+	if workerID == "" {
+		return errors.New("usage: exorig worker ttl [<worker-id>] [--json] (defaults to EXORIG_WORKER_ID inside cloud workers)")
+	}
+	client, err := loadBoardClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.GetWorkerTTL(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	warnStr := ""
+	if res.WarningSent {
+		warnStr = " [WARNING: <=15m remaining]"
+	}
+	fmt.Fprintf(deps.Out, "Sandbox %s · Deadline: %s · Remaining: %dm (%ds) · Max TTL: %dm · Idle TTL: %dm%s\n",
+		res.WorkerID, fallbackStr(res.DeadlineAt, "-"), res.RemainingMinutes, res.RemainingSeconds,
+		res.TTLMaxMinutes, res.TTLIdleMinutes, warnStr)
+	if len(res.ActiveTaskLeases) > 0 {
+		fmt.Fprintf(deps.Out, "Active Task Leases (%d):\n", len(res.ActiveTaskLeases))
+		tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "TASK_ID\tROUND\tLEASE_EXPIRES\tREMAINING\tTITLE")
+		for _, lease := range res.ActiveTaskLeases {
+			fmt.Fprintf(tw, "%s\t#%d\t%s\t%ds\t%s\n",
+				lease.TaskID, lease.Round, fallbackStr(lease.LeaseExpiresAt, "-"), lease.RemainingSeconds, fallbackStr(lease.Title, "-"))
+		}
+		return tw.Flush()
+	}
+	return nil
+}
+
+func runWorkerExtend(ctx context.Context, args []string, deps Dependencies) error {
+	workerID, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("worker extend", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	addMinutes := fs.Int("add-minutes", 0, "Minutes to add to the worker's deadline (15..1440)")
+	ttlMax := fs.Int("ttl-max", 0, "Optional new total max TTL in minutes")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if workerID == "" && fs.NArg() > 0 {
+		workerID = fs.Arg(0)
+	}
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" || (*addMinutes <= 0 && *ttlMax <= 0) {
+		return errors.New("usage: exorig worker extend <worker-id> --add-minutes <N> [--ttl-max <M>] [--json]")
+	}
+	client, _, err := loadAuthenticatedClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.ExtendWorkerTTL(ctx, workerID, api.ExtendWorkerTTLRequest{
+		AddMinutes:    *addMinutes,
+		TTLMaxMinutes: *ttlMax,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	fmt.Fprintf(deps.Out, "Extended worker %s · New deadline: %s (%dm remaining, max=%dm)\n",
+		res.WorkerID, fallbackStr(res.DeadlineAt, "-"), res.RemainingMinutes, res.TTLMaxMinutes)
+	return nil
+}
+
+func formatRemainingTTL(deadlineAt string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(deadlineAt))
+	if err != nil {
+		return "-"
+	}
+	d := t.Sub(now)
+	if d <= 0 {
+		return "0m"
+	}
+	mins := int(d.Minutes())
+	if mins >= 60 {
+		return fmt.Sprintf("%dh%02dm", mins/60, mins%60)
+	}
+	return fmt.Sprintf("%dm", mins)
 }
 
 func runWorkerInterrupt(ctx context.Context, args []string, deps Dependencies) error {
@@ -3508,7 +3620,8 @@ func formatWorkerHourlyRate(wk api.Worker) string {
 
 func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tRATE\tDISPLAY\tGPU_PAUSED")
+	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tRATE\tTTL_LEFT\tDISPLAY\tGPU_PAUSED")
+	now := time.Now().UTC()
 	for _, wk := range workers {
 		prov := wk.ActualProvider
 		if prov == "" {
@@ -3522,9 +3635,13 @@ func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 				modelCol = modelCol + " (" + wk.Effort + ")"
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
+		ttlCol := "-"
+		if wk.DeadlineAt != "" && wk.State == "running" {
+			ttlCol = formatRemainingTTL(wk.DeadlineAt, now)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
 			wk.WorkerID, wk.Name, wk.Agent, modelCol, prov, formatWorkerStateLabel(wk.State),
-			wk.Spec.OS, wk.Spec.Compute, formatWorkerHourlyRate(wk), wk.Spec.Display, wk.GPUPaused)
+			wk.Spec.OS, wk.Spec.Compute, formatWorkerHourlyRate(wk), ttlCol, wk.Spec.Display, wk.GPUPaused)
 	}
 	return tw.Flush()
 }

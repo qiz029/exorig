@@ -1158,6 +1158,34 @@ export const ConsoleShell: React.FC = () => {
     return { worker_id: workerId, steered: true, interrupted: true };
   };
 
+  const handleExtendWorkerTtl = async (workerId: string, addMinutes: number): Promise<void> => {
+    if (apiClient) {
+      const res = await apiClient.extendWorkerTtl(workerId, { add_minutes: addMinutes });
+      setWorkers((prev) =>
+        prev.map((w) =>
+          w.worker_id === workerId
+            ? res.worker ?? {
+                ...w,
+                deadline_at: res.deadline_at ?? w.deadline_at,
+                ttl_warning_sent_at: res.warning_sent ? w.ttl_warning_sent_at : undefined,
+              }
+            : w,
+        ),
+      );
+      notify(`Extended ${workerId} deadline (+${addMinutes}m).`);
+      return;
+    }
+    setWorkers((prev) =>
+      prev.map((w) => {
+        if (w.worker_id !== workerId) return w;
+        const baseMs = w.deadline_at ? Date.parse(w.deadline_at) : Date.now();
+        const nextIso = new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + addMinutes * 60_000).toISOString();
+        return { ...w, deadline_at: nextIso, ttl_warning_sent_at: undefined };
+      }),
+    );
+    notify(`Extended ${workerId} deadline (+${addMinutes}m).`);
+  };
+
   const handleEmergencyStopAll = () => {
     setWorkers((prev) =>
       prev.map((w) => ({
@@ -1746,6 +1774,7 @@ export const ConsoleShell: React.FC = () => {
                     onPullArtifact={handlePullWorkerArtifact}
                     onPullArtifactsDir={handlePullWorkerArtifactsDir}
                     onStopWorker={handleStopWorker}
+                    onExtendWorkerTtl={handleExtendWorkerTtl}
                     onResumeWorker={handleResumeWorker}
                     onDeleteWorker={handleDeleteWorker}
                     onSpawnWorker={(inp) => void handleSpawnWorker(inp)}

@@ -357,7 +357,32 @@ func (s *Server) listTools() []toolDefinition {
 					"auto_push_interval_minutes": map[string]any{"type": "integer", "description": "Optional periodic auto-push interval in minutes (default 15, 0 to disable)"},
 					"auto_collect_artifacts_dir": map[string]any{"type": "string", "description": "Optional container directory to automatically collect artifacts from after each completed turn"},
 					"round":                      map[string]any{"type": "integer", "description": "Optional project board round number to bind this worker to"},
+					"ttl_idle_minutes":           map[string]any{"type": "integer", "description": "Idle auto-stop timeout in minutes (default 20)"},
+					"ttl_max_minutes":            map[string]any{"type": "integer", "description": "Maximum worker lifetime in minutes before graceful auto-stop (default 240)"},
 					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_worker_ttl",
+			Description: "Inspect BOTH the current sandbox/machine remaining TTL (deadline_at, remaining_minutes, remaining_seconds, warning_sent) AND any active claimed board task leases (active_task_leases with lease_expires_at and remaining_seconds). Requires zero arguments inside a cloud worker (defaults worker_id to EXORIG_WORKER_ID).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"worker_id": map[string]any{"type": "string", "description": "Optional worker ID (defaults to EXORIG_WORKER_ID inside cloud workers)"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_worker_extend",
+			Description: "Dynamically extend a running worker's maximum TTL deadline without restarting it (owner/foreman only).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"worker_id"},
+				"properties": map[string]any{
+					"worker_id":       map[string]any{"type": "string"},
+					"add_minutes":     map[string]any{"type": "integer", "description": "Minutes to add to current deadline (15..1440)"},
+					"ttl_max_minutes": map[string]any{"type": "integer", "description": "Optional new total max TTL in minutes"},
 				},
 			},
 		},
@@ -926,6 +951,20 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	if name == "exorig_tool_list" || name == "exorig_tool_guide" || name == "exorig_tool_call" || name == "exorig_tool_run" {
 		return s.dispatchProxyTool(ctx, name, args)
 	}
+	if name == "exorig_worker_ttl" {
+		client, err := s.loadBoardClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		wid := strings.TrimSpace(strArg(args, "worker_id", ""))
+		if wid == "" {
+			wid = strings.TrimSpace(s.opts.Getenv("EXORIG_WORKER_ID"))
+		}
+		if wid == "" {
+			return nil, errors.New("worker_id is required (or set EXORIG_WORKER_ID)")
+		}
+		return client.GetWorkerTTL(ctx, wid)
+	}
 	client, sess, err := s.loadClient(ctx)
 	if err != nil {
 		return nil, err
@@ -1141,6 +1180,14 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if pricing == "" {
 			pricing = "on-demand"
 		}
+		ttlIdle := intArg(args, "ttl_idle_minutes", 20)
+		if ttlIdle <= 0 {
+			ttlIdle = 20
+		}
+		ttlMax := intArg(args, "ttl_max_minutes", 240)
+		if ttlMax <= 0 {
+			ttlMax = 240
+		}
 		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
 			ProjectID:               strArg(args, "project_id", ""),
 			Name:                    strArg(args, "name", ""),
@@ -1167,8 +1214,8 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			DataDiskGB:              intArg(args, "data_disk_gb", 0),
 			DataDiskType:            strArg(args, "data_disk_type", ""),
 			ScratchNVMe:             scratchNVMe,
-			TTLIdleMinutes:          20,
-			TTLMaxMinutes:           240,
+			TTLIdleMinutes:          ttlIdle,
+			TTLMaxMinutes:           ttlMax,
 		})
 		if err != nil {
 			return nil, err
@@ -1220,6 +1267,18 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Prompt: prompt,
 			Model:  strArg(args, "model", ""),
 			Effort: strArg(args, "effort", ""),
+		})
+
+	case "exorig_worker_extend":
+		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
+		addMin := intArg(args, "add_minutes", 0)
+		maxMin := intArg(args, "ttl_max_minutes", 0)
+		if workerID == "" || (addMin <= 0 && maxMin <= 0) {
+			return nil, errors.New("worker_id and add_minutes (or ttl_max_minutes) are required")
+		}
+		return client.ExtendWorkerTTL(ctx, workerID, api.ExtendWorkerTTLRequest{
+			AddMinutes:    addMin,
+			TTLMaxMinutes: maxMin,
 		})
 
 	case "exorig_worker_interrupt":

@@ -149,6 +149,9 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
   const lastPushStatus = record.lastPushStatus ?? record.last_push_status;
   const lastPushAt = record.lastPushAt ?? record.last_push_at;
   const lastPushError = record.lastPushError ?? record.last_push_error;
+  const deadlineAt = record.deadlineAt ?? record.deadline_at;
+  const ttlWarningSentAt =
+    record.ttlWarningSentAt ?? record.ttl_warning_sent_at;
   const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
   const autoPushCommittedOnly =
     record.autoPushCommittedOnly ?? record.auto_push_committed_only;
@@ -298,6 +301,18 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           lastPushError,
           last_push_error: lastPushError,
+        }
+      : {}),
+    ...(deadlineAt
+      ? {
+          deadlineAt,
+          deadline_at: deadlineAt,
+        }
+      : {}),
+    ...(ttlWarningSentAt
+      ? {
+          ttlWarningSentAt,
+          ttl_warning_sent_at: ttlWarningSentAt,
         }
       : {}),
     pendingApprovals: structuredClone(record.pendingApprovals ?? []),

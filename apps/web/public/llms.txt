@@ -61,7 +61,9 @@ claude mcp add exorig -- exorig mcp
 - `exorig_create_project` — Create a project container
 - `exorig_add_project_repo` — Mount a Git repository into a project
 - `exorig_list_workers` — List cloud agents and machine states
-- `exorig_spawn_worker` — Launch a cloud agent with named preset (`4c8g`, `8c16g`, `16c32g`, `gpu-4c16g`, `gpu-8c32g`, `win-gpu-8c32g`; legacy aliases `code-cpu`, `gpu-render`, `desktop-gpu`), `spot: true` shorthand, `model`, `effort`, `auto_push_branch`, custom `image_id`, provider (`auto`, `aws-ec2`, `modal`), and credential profile
+- `exorig_spawn_worker` — Launch a cloud agent with named preset (`4c8g`, `8c16g`, `16c32g`, `gpu-4c16g`, `gpu-8c32g`, `win-gpu-8c32g`; legacy aliases `code-cpu`, `gpu-render`, `desktop-gpu`), `spot: true` shorthand, `ttl_max_minutes` / `ttl_idle_minutes`, `model`, `effort`, `auto_push_branch`, custom `image_id`, provider (`auto`, `aws-ec2`, `modal`), and credential profile
+- `exorig_worker_ttl` — Inspect both current sandbox remaining TTL and any active claimed task lease TTLs (zero arguments required inside cloud workers)
+- `exorig_worker_extend` — Dynamically extend a running worker's maximum TTL deadline without restarting (owner/foreman)
 - `exorig_prompt_worker` — Send a follow-up prompt instruction to a running cloud agent (supports `model` and `effort`)
 - `exorig_worker_interrupt` — Interrupt a running agent turn cleanly while preserving session history
 - `exorig_worker_steer` — Interrupt active turn and immediately steer worker onto a new prompt
@@ -153,6 +155,8 @@ exorig worker sync <worker-id> [--repo <alias>] [--merge | --rebase] [--ref main
 exorig worker inspect <worker-id> --json
 exorig worker list --json
 exorig worker stop <worker-id>
+exorig worker ttl [<worker-id>] --json
+exorig worker extend <worker-id> --add-minutes 120 --json
 exorig worker resume <worker-id>
 exorig worker delete <worker-id>
 exorig desktop open <worker-id> [--no-browser]

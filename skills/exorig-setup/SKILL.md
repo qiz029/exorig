@@ -19,7 +19,7 @@ Guide the user through setting up their ExoRig cloud workstation workspace in **
 
 You can execute every step below using either:
 - The single-binary `exorig` CLI with `--json` for machine-readable output, **or**
-- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, `exorig_tool_list`, `exorig_tool_guide`, `exorig_tool_call`, `exorig_tool_run`, `exorig_connector_list`, and `exorig_account_overview`.
+- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker` (supports `ttl_max_minutes` & `ttl_idle_minutes`), `exorig_worker_ttl`, `exorig_worker_extend`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, `exorig_tool_list`, `exorig_tool_guide`, `exorig_tool_call`, `exorig_tool_run`, `exorig_connector_list`, and `exorig_account_overview`.
 
 ---
 
@@ -192,7 +192,15 @@ exorig worker watch [--worker <worker-id>] [--json]                         # St
 exorig worker queue list <worker-id>                                        # Inspect ACTIVE running prompt + PENDING queue
 exorig worker logs <worker-id> --readable --follow                          # Concise readable stream of agent actions
 exorig worker sync <worker-id> [--merge | --rebase] [--ref main] --json     # Fetch / merge / rebase latest GitHub refs
+exorig worker ttl [<worker-id>] --json                                      # Inspect Sandbox remaining TTL + active claimed task lease TTLs (auto-auths inside workers)
+exorig worker extend <worker-id> --add-minutes 120 --json                   # Extend running worker max TTL deadline without restart (owner/foreman)
 ```
+
+### Worker TTL Awareness & Graceful Wind-Down
+
+Cloud workers automatically receive `EXORIG_DEADLINE_AT`, `EXORIG_TTL_MAX_MINUTES`, and `/state/ttl.json` (plus `$HOME/.exorig-ttl.json`). At 15 minutes remaining, ExoRig sends a graceful wind-down warning so agents can commit, push, and save artifacts cleanly:
+- **Single combined check (inside a worker, zero arguments required)**: call MCP tool **`exorig_worker_ttl`** or run **`exorig worker ttl --json`** to inspect both the **Sandbox remaining TTL** (`deadline_at`, `remaining_minutes`, `warning_sent`) and any **Active Task Lease remaining TTL** (`active_task_leases`).
+- **Extend without restart (owner/foreman)**: call MCP **`exorig_worker_extend`** or run `exorig worker extend <worker-id> --add-minutes 120` (or pass `ttl_max_minutes` / `ttl_idle_minutes` at spawn time via `exorig_spawn_worker`).
 
 ### Multi-Worker Project Event Board & Atomic Tasks
 

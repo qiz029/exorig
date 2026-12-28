@@ -112,7 +112,7 @@ claude mcp add exorig -- exorig mcp
 - \`exorig worker wait <worker-id> [--timeout 30m] [--all]\` / \`exorig worker watch [--worker <id>]\` — Block until turn/queue finishes or stream live workspace events
 - \`exorig worker push <worker-id> --branch <name> [--committed-only] [--no-pr]\` / \`exorig worker sync <worker-id> [--merge | --rebase] [--ref main]\`
 - \`exorig worker logs <worker-id> --readable --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
-- \`exorig worker list --json\` / \`exorig worker stop <worker-id>\` / \`exorig worker resume <worker-id>\` / \`exorig worker delete <worker-id>\`
+- \`exorig worker list --json\` / \`exorig worker ttl [<worker-id>] --json\` / \`exorig worker extend <worker-id> --add-minutes 120\` / \`exorig worker stop|resume|delete <worker-id>\`
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
 - \`exorig board state|read|wait|watch|post [--project <id>]\` — Per-project append-only event board (auto-authenticates inside cloud workers via \`EXORIG_BOARD_TOKEN\`)
 - \`exorig board task create|claim|renew|release|submit|review\` / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
@@ -140,7 +140,9 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_create_project', purpose: 'Create a logical project container for repos, activity stream, and checkpoints' },
   { name: 'exorig_add_project_repo', purpose: 'Mount an external Git repository into a project at /workspace/<path>' },
   { name: 'exorig_list_workers', purpose: 'List cloud agents and machine states (optionally filtered by project_id)' },
-  { name: 'exorig_spawn_worker', purpose: 'Launch a cloud agent with named preset (4c8g, 8c16g, 16c32g, gpu-4c16g, gpu-8c32g, win-gpu-8c32g), spot shorthand, model/effort, custom image_id, auto-push branch, and provider routing' },
+  { name: 'exorig_spawn_worker', purpose: 'Launch a cloud agent with named preset (4c8g..win-gpu-8c32g), spot shorthand, ttl_max_minutes/ttl_idle_minutes, model/effort, custom image_id, auto-push branch, and provider routing' },
+  { name: 'exorig_worker_ttl', purpose: 'Inspect both sandbox remaining TTL and active claimed task lease TTLs (zero arguments inside workers)' },
+  { name: 'exorig_worker_extend', purpose: 'Dynamically extend a running worker max TTL deadline without restarting (owner/foreman)' },
   { name: 'exorig_prompt_worker', purpose: 'Send a follow-up prompt instruction to a running cloud agent (supports model/effort overrides)' },
   { name: 'exorig_worker_interrupt', purpose: 'Interrupt a running agent turn cleanly while preserving session history' },
   { name: 'exorig_worker_steer', purpose: 'Interrupt any active turn and steer the agent immediately onto a new prompt' },
@@ -198,7 +200,7 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig worker logs <id> [--readable] --follow', description: 'Stream concise readable or raw worker logs with automatic token refresh' },
   { cmd: 'exorig worker artifacts / pull-artifacts <id> --dir <dir>', description: 'List preview artifacts or pull single files / entire folders directly from a running worker' },
   { cmd: 'exorig artifact upload-dir <dir> --worker <id> [--ext ...]', description: 'Batch-upload matching local files (PNG, MP4, GLB, JSON reports) via presigned URLs' },
-  { cmd: 'exorig worker list / stop / resume / delete', description: 'Inspect, snapshot-stop, async-resume, and delete cloud agent machines' },
+  { cmd: 'exorig worker list / ttl / extend / stop / resume / delete', description: 'Inspect workers & remaining sandbox/task TTL, extend live deadlines (+add-minutes), snapshot-stop, resume, and delete' },
   { cmd: 'exorig board state / read / wait / watch / post', description: 'Coordinate multiple workers via per-project append-only event board (auto-auth inside workers)' },
   { cmd: 'exorig board task create|claim|renew|submit|review', description: 'Atomic leased task handoff with VCS revision tracking (--base-rev/--rev), --lock paths, and approval review' },
   { cmd: 'exorig board lock acquire|release --path <p>...', description: 'Acquire or release atomic exclusive file locks on non-mergeable project paths' },

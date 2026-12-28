@@ -26,6 +26,7 @@ import type {
   CredentialProfileMetadata,
   CredentialProvider,
   DisplayStreamTicket,
+  ExtendWorkerTTLResponse,
   FileLock,
   GitHubAccessibleRepo,
   GitHubCallbackResult,
@@ -56,6 +57,7 @@ import type {
   WorkerLogsResponse,
   WorkerQueueResponse,
   WorkerRecord,
+  WorkerTTLResponse,
   WorkspaceBudgetUsage,
   WorkspaceStreamEvent,
 } from '../types/exorig';
@@ -573,6 +575,16 @@ export class ExoRigApiClient {
         : raw.autoCollectArtifactsDir
           ? String(raw.autoCollectArtifactsDir)
           : undefined,
+      deadline_at: raw.deadline_at
+        ? String(raw.deadline_at)
+        : raw.deadlineAt
+          ? String(raw.deadlineAt)
+          : undefined,
+      ttl_warning_sent_at: raw.ttl_warning_sent_at
+        ? String(raw.ttl_warning_sent_at)
+        : raw.ttlWarningSentAt
+          ? String(raw.ttlWarningSentAt)
+          : undefined,
       prompt_queue: Array.isArray(raw.prompt_queue ?? raw.promptQueue)
         ? ((raw.prompt_queue ?? raw.promptQueue) as Array<Record<string, unknown>>).map((it) => ({
             id: String(it.id ?? ''),
@@ -1036,6 +1048,39 @@ export class ExoRigApiClient {
     await this.request(`/api/v1/workers/${encodeURIComponent(workerId)}`, {
       method: 'DELETE',
     });
+  }
+
+  async getWorkerTtl(workerId: string): Promise<WorkerTTLResponse> {
+    return this.request<WorkerTTLResponse>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/ttl`,
+    );
+  }
+
+  async extendWorkerTtl(
+    workerId: string,
+    input: { add_minutes?: number; ttl_max_minutes?: number },
+  ): Promise<ExtendWorkerTTLResponse> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}/extend`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    const workerRaw = raw.worker as Record<string, unknown> | undefined;
+    return {
+      worker_id: String(raw.worker_id ?? workerId),
+      deadline_at: raw.deadline_at ? String(raw.deadline_at) : undefined,
+      ttl_max_minutes: Number(raw.ttl_max_minutes ?? 240),
+      ttl_idle_minutes: Number(raw.ttl_idle_minutes ?? 20),
+      remaining_seconds: Number(raw.remaining_seconds ?? 0),
+      remaining_minutes: Number(raw.remaining_minutes ?? 0),
+      warning_sent: Boolean(raw.warning_sent ?? false),
+      ...(Array.isArray(raw.active_task_leases)
+        ? { active_task_leases: raw.active_task_leases as WorkerTTLResponse['active_task_leases'] }
+        : {}),
+      ...(workerRaw ? { worker: this.normalizeWorker(workerRaw) } : {}),
+    };
   }
 
   async listWorkerArtifacts(workerId: string): Promise<ListWorkerArtifactsResponse> {

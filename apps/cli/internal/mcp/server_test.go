@@ -1600,3 +1600,155 @@ func TestMCPWave291ToolGuideAndToolRun(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave301SpawnTTLParamsWorkerTTLAndExtend(t *testing.T) {
+	var spawnBody map[string]any
+	var extendBody map[string]any
+	var ttlAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{"workerId": "wrk-301", "state": "running"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers/wrk-301/ttl":
+			ttlAuth = r.Header.Get("Authorization")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":         "wrk-301",
+				"deadline_at":       "2026-12-28T06:00:00Z",
+				"ttl_max_minutes":   480,
+				"ttl_idle_minutes":  45,
+				"remaining_seconds": 600,
+				"remaining_minutes": 10,
+				"warning_sent":      true,
+				"active_task_leases": []map[string]any{
+					{"task_id": "tsk-7", "title": "Build pass", "round": 1, "lease_expires_at": "2026-12-28T05:55:00Z", "remaining_seconds": 300},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-301/extend":
+			_ = json.NewDecoder(r.Body).Decode(&extendBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":         "wrk-301",
+				"deadline_at":       "2026-12-28T08:00:00Z",
+				"ttl_max_minutes":   600,
+				"ttl_idle_minutes":  45,
+				"remaining_seconds": 7800,
+				"remaining_minutes": 130,
+				"warning_sent":      false,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Operator session: spawn with custom ttl_max_minutes & ttl_idle_minutes + extend
+	sessPath := filepath.Join(t.TempDir(), "owner.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "tok-owner-301",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-301",
+		Email:       "owner@example.com",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   sessPath,
+		HTTPClient:    srv.Client(),
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	for _, want := range []string{"ttl_max_minutes", "ttl_idle_minutes", "exorig_worker_ttl", "exorig_worker_extend"} {
+		if !strings.Contains(toolsResp, want) {
+			t.Fatalf("expected %q in tools/list", want)
+		}
+	}
+
+	spawnResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"preset":           "8c16g",
+				"ttl_max_minutes":  480,
+				"ttl_idle_minutes": 45,
+				"wait":             false,
+			},
+		},
+	})
+	ms, _ := spawnBody["machineSpec"].(map[string]any)
+	if strings.Contains(spawnResp, `"isError":true`) || ms["ttlMaxMinutes"] != float64(480) || ms["ttlIdleMinutes"] != float64(45) {
+		t.Fatalf("exorig_spawn_worker custom TTL failed: resp=%s spec=%+v", spawnResp, ms)
+	}
+
+	extResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_worker_extend",
+			"arguments": map[string]any{"worker_id": "wrk-301", "add_minutes": 120},
+		},
+	})
+	if strings.Contains(extResp, `"isError":true`) || extendBody["add_minutes"] != float64(120) || !strings.Contains(extResp, "130") {
+		t.Fatalf("exorig_worker_extend failed: resp=%s body=%+v", extResp, extendBody)
+	}
+	_ = inW.Close()
+
+	// 2. Worker-internal MCP call with ZERO arguments (`exorig_worker_ttl` auto-auths + defaults worker_id to EXORIG_WORKER_ID!)
+	wInR, wInW := io.Pipe()
+	wOutR, wOutW := io.Pipe()
+	workerMCP := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing.json"),
+		HTTPClient:    srv.Client(),
+		Getenv: func(k string) string {
+			switch k {
+			case "EXORIG_BOARD_TOKEN":
+				return "exb_worker_mcp_301"
+			case "EXORIG_BOARD_API_URL":
+				return srv.URL
+			case "EXORIG_WORKER_ID":
+				return "wrk-301"
+			default:
+				return ""
+			}
+		},
+	})
+	go func() {
+		_ = workerMCP.Serve(context.Background(), wInR, wOutW)
+		_ = wOutW.Close()
+	}()
+	wsc := bufio.NewScanner(wOutR)
+	b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_worker_ttl", "arguments": map[string]any{}},
+	})
+	_, _ = wInW.Write(append(b, '\n'))
+	if !wsc.Scan() {
+		t.Fatal("missing response from worker exorig_worker_ttl")
+	}
+	wResp := wsc.Text()
+	if strings.Contains(wResp, `"isError":true`) || ttlAuth != "Bearer exb_worker_mcp_301" || !strings.Contains(wResp, "active_task_leases") || !strings.Contains(wResp, "tsk-7") {
+		t.Fatalf("worker exorig_worker_ttl failed: auth=%q resp=%s", ttlAuth, wResp)
+	}
+	_ = wInW.Close()
+}

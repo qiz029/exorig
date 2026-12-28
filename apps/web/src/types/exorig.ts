@@ -173,6 +173,8 @@ export interface WorkerRecord {
   auto_push_committed_only?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
+  deadline_at?: string;
+  ttl_warning_sent_at?: string;
   round?: number;
   active_turn?: boolean;
   active_prompt?: ActivePromptInfo | null;
@@ -491,6 +493,8 @@ export interface SpawnWorkerInput {
   auto_push_committed_only?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
+  deadline_at?: string;
+  ttl_warning_sent_at?: string;
   round?: number;
   credential_id?: string;
   preset: MachinePreset;
@@ -877,4 +881,27 @@ export interface ToolGuideResponse {
   daily_call_limit: number;
   calls_today: number;
   usage_guide: string;
+}
+
+export interface WorkerActiveTaskLease {
+  task_id: string;
+  title?: string;
+  round?: number;
+  lease_expires_at: string;
+  remaining_seconds: number;
+}
+
+export interface WorkerTTLResponse {
+  worker_id: string;
+  deadline_at?: string;
+  ttl_max_minutes: number;
+  ttl_idle_minutes: number;
+  remaining_seconds: number;
+  remaining_minutes: number;
+  warning_sent: boolean;
+  active_task_leases?: WorkerActiveTaskLease[];
+}
+
+export interface ExtendWorkerTTLResponse extends WorkerTTLResponse {
+  worker?: WorkerRecord;
 }

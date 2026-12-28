@@ -40,6 +40,7 @@ import type {
   QueuedPromptItem,
   ResumeMode,
   SnapshotManifest,
+  WorkerActiveTaskLease,
   WorkerBootPhase,
   WorkerEventType,
   WorkerLifecycleEvent,
@@ -47,6 +48,7 @@ import type {
   WorkerLogsResponse,
   WorkerRecord,
   WorkerState,
+  WorkerTtlInfo,
 } from '../types.js';
 import { assertTransition, type StateTransitionEvent } from './state-machine.js';
 import {
@@ -226,6 +228,17 @@ export interface WorkerPushTarget {
   authToken?: string;
 }
 
+export interface WorkerExtendTtlInput {
+  add_minutes?: number;
+  addMinutes?: number;
+  ttl_max_minutes?: number;
+  ttlMaxMinutes?: number;
+}
+
+export interface WorkerExtendTtlResult extends WorkerTtlInfo {
+  worker: WorkerRecord;
+}
+
 export interface WorkerArtifactUploadItem {
   key: string;
   filename: string;
@@ -263,6 +276,8 @@ export interface CoordinatorConfig {
   autoSnapshotIntervalMinutes?: number;
   /** Modal cost metering loop interval in ms (0 = disabled; default 0 for unit tests). */
   costMeterIntervalMs?: number;
+  /** Lead time before deadlineAt to send graceful TTL wind-down warning (default 15 minutes). */
+  ttlWarningLeadMinutes?: number;
   acpClientFactory?: (url: string, authToken?: string) => AcpClient;
   resolveCredentialPayload?: (
     tenantId: string,
@@ -519,6 +534,10 @@ const MAX_IN_MEMORY_LOG_MESSAGE_BYTES = 8 * 1024;
 const UNREACHABLE_FAILURE_THRESHOLD = 3;
 const DEFAULT_PERIODIC_SNAPSHOT_MINUTES = 15;
 const DEFAULT_AUTO_PUSH_INTERVAL_MINUTES = 15;
+const DEFAULT_TTL_WARNING_LEAD_MINUTES = 15;
+const MIN_EXTEND_TTL_MINUTES = 15;
+const MAX_EXTEND_TTL_MINUTES = 1440;
+const TTL_WARNING_PROMPT_PREFIX = '[TTL WARNING]';
 
 function isActiveTurnConflictError(err: unknown): boolean {
   if (!err) return false;
@@ -721,6 +740,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly sidecarAuthToken?: string;
   private readonly autoSnapshotIntervalMinutes: number;
   private readonly costMeterIntervalMs: number;
+  private readonly ttlWarningLeadMinutes: number;
   private readonly acpClientFactory: (
     url: string,
     authToken?: string,
@@ -762,6 +782,12 @@ export class CoordinatorEngine extends EventEmitter {
       config.autoSnapshotIntervalMinutes ?? DEFAULT_PERIODIC_SNAPSHOT_MINUTES,
     );
     this.costMeterIntervalMs = Math.max(0, config.costMeterIntervalMs ?? 0);
+    this.ttlWarningLeadMinutes = Math.max(
+      1,
+      Math.floor(
+        config.ttlWarningLeadMinutes ?? DEFAULT_TTL_WARNING_LEAD_MINUTES,
+      ),
+    );
     this.acpClientFactory =
       config.acpClientFactory ??
       ((url, authToken) => new AcpClient({ url, authToken }));
@@ -994,6 +1020,7 @@ export class CoordinatorEngine extends EventEmitter {
         void this.runCostMeteringTick().catch(() => undefined);
         void this.runReconnectSweep().catch(() => undefined);
         void this.runPeriodicAutoPushSweep().catch(() => undefined);
+        void this.runTtlSweep().catch(() => undefined);
       }, intervalMs);
       this.costMeterTimer.unref?.();
     }
@@ -1239,6 +1266,344 @@ export class CoordinatorEngine extends EventEmitter {
     }
   }
 
+  private resolveWorkerDeadlineMs(rt: WorkerRuntime): number {
+    const rawDeadline = rt.record.deadlineAt ?? rt.record.deadline_at;
+    if (rawDeadline) {
+      const parsed = Date.parse(rawDeadline);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    const createdMs = Date.parse(rt.record.createdAt);
+    const baseMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+    const ttlMaxMin = Math.max(1, rt.record.machineSpec.ttlMaxMinutes || 240);
+    return baseMs + ttlMaxMin * 60_000;
+  }
+
+  private async pushSidecarTtl(
+    rt: WorkerRuntime,
+    payload: {
+      deadline_at: string;
+      ttl_max_minutes: number;
+      warning_active?: boolean;
+      remaining_minutes?: number;
+      message?: string;
+    },
+  ): Promise<void> {
+    if (!rt.sidecarHttpUrl) return;
+    await this.postSidecarJsonResponse(
+      rt.sidecarHttpUrl,
+      '/ttl',
+      rt.sidecarAuthToken,
+      payload,
+    ).catch(() => undefined);
+  }
+
+  async getWorkerTtl(
+    tenantId: string,
+    workerId: string,
+    nowMs = Date.now(),
+  ): Promise<WorkerTtlInfo> {
+    const rt = this.requireWorker(tenantId, workerId);
+    const deadlineMs = this.resolveWorkerDeadlineMs(rt);
+    const deadlineIso = new Date(deadlineMs).toISOString();
+    const remainingMs = Math.max(0, deadlineMs - nowMs);
+    const remainingSeconds = Math.floor(remainingMs / 1_000);
+    const remainingMinutes =
+      remainingMs <= 0 ? 0 : Math.ceil(remainingMs / 60_000);
+    const warningSentAt =
+      rt.record.ttlWarningSentAt ?? rt.record.ttl_warning_sent_at;
+
+    const activeTaskLeases: WorkerActiveTaskLease[] = [];
+    const projectId = rt.record.project_id ?? rt.record.projectId;
+    if (this.boardService && projectId) {
+      try {
+        const state = await this.boardService.getState(
+          {
+            actorId: 'system:exorig',
+            actorRole: 'system',
+            tenantId,
+          },
+          projectId,
+          { nowMs },
+        );
+        for (const task of state.in_progress_tasks) {
+          if (
+            task.owner_worker_id !== workerId &&
+            task.owner_worker_id !== `worker:${workerId}`
+          ) {
+            continue;
+          }
+          if (!task.lease_expires_at) continue;
+          const leaseExpMs = Date.parse(task.lease_expires_at);
+          const leaseRemSec = Number.isFinite(leaseExpMs)
+            ? Math.max(0, Math.floor((leaseExpMs - nowMs) / 1_000))
+            : 0;
+          activeTaskLeases.push({
+            task_id: task.task_id,
+            title: task.title,
+            round: task.round,
+            lease_expires_at: task.lease_expires_at,
+            remaining_seconds: leaseRemSec,
+          });
+        }
+      } catch {
+        // Best-effort board lease projection; never fail /ttl
+      }
+    }
+
+    return {
+      worker_id: rt.record.workerId,
+      deadline_at: deadlineIso,
+      ttl_max_minutes: rt.record.machineSpec.ttlMaxMinutes,
+      ttl_idle_minutes: rt.record.machineSpec.ttlIdleMinutes,
+      remaining_seconds: remainingSeconds,
+      remaining_minutes: remainingMinutes,
+      warning_sent: Boolean(warningSentAt),
+      ...(warningSentAt ? { ttl_warning_sent_at: warningSentAt } : {}),
+      active_task_leases: activeTaskLeases,
+    };
+  }
+
+  async extendWorkerTtl(
+    tenantId: string,
+    workerId: string,
+    input: WorkerExtendTtlInput,
+    nowMs = Date.now(),
+  ): Promise<WorkerExtendTtlResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (rt.record.state === 'stopped' || rt.record.state === 'unreachable') {
+      throw new Error(
+        `Worker "${workerId}" cannot have its TTL extended from state "${rt.record.state}"`,
+      );
+    }
+
+    const rawAdd = input.add_minutes ?? input.addMinutes;
+    const rawTargetMax = input.ttl_max_minutes ?? input.ttlMaxMinutes;
+    const currentDeadlineMs = this.resolveWorkerDeadlineMs(rt);
+    const createdMs = Date.parse(rt.record.createdAt);
+    const baseCreatedMs = Number.isFinite(createdMs) ? createdMs : nowMs;
+
+    let newDeadlineMs: number;
+    let newTtlMaxMinutes: number;
+
+    if (typeof rawAdd === 'number' && Number.isFinite(rawAdd)) {
+      const clampedAdd = Math.min(
+        MAX_EXTEND_TTL_MINUTES,
+        Math.max(MIN_EXTEND_TTL_MINUTES, Math.round(rawAdd)),
+      );
+      newDeadlineMs = Math.max(nowMs, currentDeadlineMs) + clampedAdd * 60_000;
+      newTtlMaxMinutes = Math.max(
+        rt.record.machineSpec.ttlMaxMinutes + clampedAdd,
+        Math.ceil((newDeadlineMs - baseCreatedMs) / 60_000),
+      );
+    } else if (
+      typeof rawTargetMax === 'number' &&
+      Number.isFinite(rawTargetMax) &&
+      rawTargetMax > 0
+    ) {
+      const targetMax = Math.round(rawTargetMax);
+      const proposedDeadlineMs = baseCreatedMs + targetMax * 60_000;
+      const minAllowedMs = Math.max(nowMs, currentDeadlineMs) + MIN_EXTEND_TTL_MINUTES * 60_000;
+      const maxAllowedMs = Math.max(nowMs, currentDeadlineMs) + MAX_EXTEND_TTL_MINUTES * 60_000;
+      if (proposedDeadlineMs <= nowMs) {
+        throw new Error(
+          `ttl_max_minutes (${targetMax}) would result in a deadline in the past`,
+        );
+      }
+      newDeadlineMs = Math.min(
+        maxAllowedMs,
+        Math.max(minAllowedMs, proposedDeadlineMs),
+      );
+      newTtlMaxMinutes = Math.max(
+        targetMax,
+        Math.ceil((newDeadlineMs - baseCreatedMs) / 60_000),
+      );
+    } else {
+      throw new Error('add_minutes or ttl_max_minutes is required');
+    }
+
+    const newDeadlineIso = new Date(newDeadlineMs).toISOString();
+    const newRemainingMs = Math.max(0, newDeadlineMs - nowMs);
+    const newRemainingMinutes = Math.ceil(newRemainingMs / 60_000);
+
+    rt.record.deadlineAt = newDeadlineIso;
+    rt.record.deadline_at = newDeadlineIso;
+    rt.record.machineSpec = {
+      ...rt.record.machineSpec,
+      ttlMaxMinutes: newTtlMaxMinutes,
+    };
+    const leadMs = this.ttlWarningLeadMinutes * 60_000;
+    if (newRemainingMs > leadMs) {
+      rt.record.ttlWarningSentAt = undefined;
+      rt.record.ttl_warning_sent_at = undefined;
+    }
+    rt.record.updatedAt = new Date(nowMs).toISOString();
+
+    this.appendLog(
+      rt,
+      'hub',
+      'info',
+      `Worker TTL extended: deadline=${newDeadlineIso} (ttl_max_minutes=${newTtlMaxMinutes}, remaining=${newRemainingMinutes}m)`,
+    );
+    await this.persistWorker(rt);
+
+    await this.pushSidecarTtl(rt, {
+      deadline_at: newDeadlineIso,
+      ttl_max_minutes: newTtlMaxMinutes,
+      warning_active: newRemainingMs <= leadMs,
+      remaining_minutes: newRemainingMinutes,
+      message: `TTL extended to ${newDeadlineIso} (${newRemainingMinutes}m remaining)`,
+    });
+
+    this.emitWorkerEvent(rt, 'worker_ttl_extended', {
+      deadline_at: newDeadlineIso,
+      ttl_max_minutes: newTtlMaxMinutes,
+      remaining_minutes: newRemainingMinutes,
+    });
+
+    const projectId = rt.record.project_id ?? rt.record.projectId;
+    if (this.boardService && projectId) {
+      await this.boardService
+        .emitSystemEvent(
+          tenantId,
+          projectId,
+          'system.ttl_extended',
+          `Worker ${workerId} TTL extended to ${newDeadlineIso} (${newRemainingMinutes}m remaining)`,
+          {
+            round: rt.record.round,
+            data: {
+              worker_id: workerId,
+              deadline_at: newDeadlineIso,
+              ttl_max_minutes: newTtlMaxMinutes,
+              remaining_minutes: newRemainingMinutes,
+            },
+          },
+        )
+        .catch(() => undefined);
+    }
+
+    return {
+      ...(await this.getWorkerTtl(tenantId, workerId, nowMs)),
+      worker: this.toLivePublicWorkerRecord(rt, nowMs),
+    };
+  }
+
+  async runTtlSweep(
+    nowMs = Date.now(),
+  ): Promise<{ warned: string[]; stopped: string[] }> {
+    const warned: string[] = [];
+    const stopped: string[] = [];
+    const leadMs = this.ttlWarningLeadMinutes * 60_000;
+
+    for (const rt of Array.from(this.workers.values())) {
+      if (rt.record.state !== 'running') continue;
+      const deadlineMs = this.resolveWorkerDeadlineMs(rt);
+      const deadlineIso = new Date(deadlineMs).toISOString();
+      if (!rt.record.deadlineAt) {
+        rt.record.deadlineAt = deadlineIso;
+        rt.record.deadline_at = deadlineIso;
+      }
+
+      const remainingMs = deadlineMs - nowMs;
+
+      if (remainingMs <= 0) {
+        this.appendLog(
+          rt,
+          'system',
+          'warn',
+          `Worker reached max TTL deadline (${deadlineIso}); initiating graceful auto-shutdown`,
+        );
+        const autoPushBranch = (
+          rt.record.autoPushBranch ?? rt.record.auto_push_branch
+        )?.trim();
+        if (autoPushBranch && rt.sidecarHttpUrl) {
+          await this.pushWorker(rt.record.tenantId, rt.record.workerId, {
+            branch: autoPushBranch,
+            committed_only: Boolean(
+              rt.record.autoPushCommittedOnly ??
+                rt.record.auto_push_committed_only,
+            ),
+            create_pr: !rt.record.lastPrUrl,
+          }).catch(() => undefined);
+        }
+        await this.stopWorker(rt.record.tenantId, rt.record.workerId, {
+          reason: 'ttl_max_exceeded',
+        }).catch(() => undefined);
+        stopped.push(rt.record.workerId);
+        continue;
+      }
+
+      const alreadyWarned = Boolean(
+        rt.record.ttlWarningSentAt ?? rt.record.ttl_warning_sent_at,
+      );
+      if (remainingMs <= leadMs && !alreadyWarned) {
+        const nowIso = new Date(nowMs).toISOString();
+        const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+        rt.record.ttlWarningSentAt = nowIso;
+        rt.record.ttl_warning_sent_at = nowIso;
+        rt.record.updatedAt = nowIso;
+
+        const windDownMessage = `${TTL_WARNING_PROMPT_PREFIX} This worker has ~${remainingMinutes} minute(s) remaining before automatic shutdown at ${deadlineIso}. Please wrap up cleanly: commit and push your work, post your status or submit your board task, and do not start large new tasks. If more time is needed, an operator can run \`exorig worker extend ${rt.record.workerId} --add-minutes 120\`.`;
+
+        const queue = rt.record.promptQueue ?? [];
+        const hasExistingTtlPrompt = queue.some((item) =>
+          item.prompt.startsWith(TTL_WARNING_PROMPT_PREFIX),
+        );
+        if (!hasExistingTtlPrompt) {
+          const item: QueuedPromptItem = {
+            id: `ttl-${crypto.randomBytes(4).toString('hex')}`,
+            prompt: windDownMessage,
+            queuedAt: nowIso,
+            queued_at: nowIso,
+          };
+          queue.unshift(item);
+          rt.record.promptQueue = queue;
+          rt.record.prompt_queue = queue;
+        }
+
+        this.appendLog(rt, 'system', 'warn', windDownMessage);
+        await this.persistWorker(rt).catch(() => undefined);
+
+        await this.pushSidecarTtl(rt, {
+          deadline_at: deadlineIso,
+          ttl_max_minutes: rt.record.machineSpec.ttlMaxMinutes,
+          warning_active: true,
+          remaining_minutes: remainingMinutes,
+          message: windDownMessage,
+        });
+
+        this.emitWorkerEvent(rt, 'worker_ttl_warning', {
+          deadline_at: deadlineIso,
+          ttl_max_minutes: rt.record.machineSpec.ttlMaxMinutes,
+          remaining_minutes: remainingMinutes,
+        });
+
+        const projectId = rt.record.project_id ?? rt.record.projectId;
+        if (this.boardService && projectId) {
+          await this.boardService
+            .emitSystemEvent(
+              rt.record.tenantId,
+              projectId,
+              'system.ttl_warning',
+              `Worker ${rt.record.workerId} has ${remainingMinutes}m remaining before TTL auto-shutdown (${deadlineIso})`,
+              {
+                round: rt.record.round,
+                data: {
+                  worker_id: rt.record.workerId,
+                  deadline_at: deadlineIso,
+                  remaining_minutes: remainingMinutes,
+                },
+              },
+            )
+            .catch(() => undefined);
+        }
+
+        warned.push(rt.record.workerId);
+      }
+    }
+
+    return { warned, stopped };
+  }
+
   listWorkers(tenantId: string, projectId?: string): WorkerRecord[] {
     const result: WorkerRecord[] = [];
     for (const rt of this.workers.values()) {
@@ -1390,7 +1755,11 @@ export class CoordinatorEngine extends EventEmitter {
       throw new Error(`Worker "${workerId}" already exists`);
     }
 
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const initialDeadlineIso = new Date(
+      nowMs + Math.max(1, input.machineSpec.ttlMaxMinutes || 240) * 60_000,
+    ).toISOString();
     const trimmedModel = input.model?.trim() || undefined;
     const trimmedEffort = input.effort?.trim() || undefined;
     const trimmedAutoPushBranch = input.autoPushBranch?.trim() || undefined;
@@ -1469,6 +1838,8 @@ export class CoordinatorEngine extends EventEmitter {
       snapshotSeq: 0,
       snapshot_seq: 0,
       pendingApprovals: [],
+      deadlineAt: initialDeadlineIso,
+      deadline_at: initialDeadlineIso,
       objective: input.objective,
       createdAt: now,
       updatedAt: now,
@@ -1631,6 +2002,15 @@ export class CoordinatorEngine extends EventEmitter {
     if (input.sidecarAuthToken) {
       rt.sidecarAuthToken = input.sidecarAuthToken;
     }
+
+    const refreshedDeadlineIso = new Date(
+      Date.now() +
+        Math.max(1, rt.record.machineSpec.ttlMaxMinutes || 240) * 60_000,
+    ).toISOString();
+    rt.record.deadlineAt = refreshedDeadlineIso;
+    rt.record.deadline_at = refreshedDeadlineIso;
+    rt.record.ttlWarningSentAt = undefined;
+    rt.record.ttl_warning_sent_at = undefined;
 
     // Resume on a fresh or restarted machine
     const spawnNew = !rt.record.machineId || Boolean(input.machineSpec);
@@ -3437,18 +3817,30 @@ export class CoordinatorEngine extends EventEmitter {
       // Real cloud sidecar bootstrap sequence (strict order: creds -> workspace/bootstrap -> snapshot/restore)
       // so workspace overlays apply cleanly onto freshly cloned repos and injected credentials are never overwritten.
       if (rt.sidecarHttpUrl) {
-        // 1. Inject fresh decrypted credentials + worker-scoped board env vars
+        // 1. Inject fresh decrypted credentials + worker-scoped board & TTL env vars
         const credId = rt.record.credential_id ?? rt.record.credentialId;
         const boardProjectId = rt.record.project_id ?? rt.record.projectId;
-        const boardEnv =
+        const deadlineIso = new Date(
+          this.resolveWorkerDeadlineMs(rt),
+        ).toISOString();
+        rt.record.deadlineAt = deadlineIso;
+        rt.record.deadline_at = deadlineIso;
+        const ttlEnv: Record<string, string> = {
+          EXORIG_DEADLINE_AT: deadlineIso,
+          EXORIG_TTL_MAX_MINUTES: String(
+            Math.max(1, rt.record.machineSpec.ttlMaxMinutes || 240),
+          ),
+        };
+        const boardEnv: Record<string, string> | undefined =
           rt.boardToken && boardProjectId
             ? {
                 EXORIG_BOARD_API_URL: this.publicApiBaseUrl,
                 EXORIG_BOARD_TOKEN: rt.boardToken,
                 EXORIG_PROJECT_ID: boardProjectId,
                 EXORIG_WORKER_ID: rt.record.workerId,
+                ...ttlEnv,
               }
-            : undefined;
+            : ttlEnv;
         let injectedCreds = false;
         if (credId && this.resolveCredentialPayload) {
           const payload = await this.resolveCredentialPayload(

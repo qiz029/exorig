@@ -185,6 +185,8 @@ export type WorkerEventType =
   | 'worker_pushed'
   | 'worker_unreachable'
   | 'worker_stopped'
+  | 'worker_ttl_warning'
+  | 'worker_ttl_extended'
   | 'queue_updated';
 
 export interface WorkerLifecycleEvent {
@@ -259,6 +261,10 @@ export interface WorkerRecord {
   last_push_at?: string;
   lastPushError?: string;
   last_push_error?: string;
+  deadlineAt?: string;
+  deadline_at?: string;
+  ttlWarningSentAt?: string;
+  ttl_warning_sent_at?: string;
   pendingApprovals: PendingApproval[];
   objective: string;
   createdAt: string;
@@ -272,6 +278,26 @@ export interface WorkerLogEntry {
   level: 'info' | 'warn' | 'error';
   message: string;
   replayed?: boolean;
+}
+
+export interface WorkerActiveTaskLease {
+  task_id: string;
+  title: string;
+  round: number;
+  lease_expires_at: string;
+  remaining_seconds: number;
+}
+
+export interface WorkerTtlInfo {
+  worker_id: string;
+  deadline_at: string;
+  ttl_max_minutes: number;
+  ttl_idle_minutes: number;
+  remaining_seconds: number;
+  remaining_minutes: number;
+  warning_sent: boolean;
+  ttl_warning_sent_at?: string;
+  active_task_leases: WorkerActiveTaskLease[];
 }
 
 export interface WorkerLogsResponse {

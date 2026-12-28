@@ -104,6 +104,7 @@ interface WorkersGridPanelProps {
     options?: { extensions?: string[]; max_files?: number },
   ) => Promise<PullWorkerArtifactsDirResponse>;
   onDeleteWorker?: (workerId: string) => Promise<void>;
+  onExtendWorkerTtl?: (workerId: string, addMinutes: number) => Promise<void>;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
   onSpawnWorker: (input: SpawnWorkerInput) => void;
@@ -198,6 +199,19 @@ function formatRuntimeDuration(totalSeconds?: number, uptimeMinutes?: number): s
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m ${s}s`;
   return `${s}s`;
+}
+
+function formatRemainingTtlMinutes(deadlineAt?: string): { minutes: number; label: string } | null {
+  if (!deadlineAt) return null;
+  const ms = Date.parse(deadlineAt);
+  if (!Number.isFinite(ms)) return null;
+  const remMin = Math.max(0, Math.floor((ms - Date.now()) / 60_000));
+  if (remMin >= 60) {
+    const h = Math.floor(remMin / 60);
+    const m = remMin % 60;
+    return { minutes: remMin, label: m > 0 ? `${h}h ${m}m left` : `${h}h left` };
+  }
+  return { minutes: remMin, label: `${remMin}m left` };
 }
 
 function formatArtifactBytes(bytes: number): string {
@@ -432,6 +446,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onPullArtifact,
   onPullArtifactsDir,
   onDeleteWorker,
+  onExtendWorkerTtl,
   onStopWorker,
   onResumeWorker,
   onSpawnWorker,
@@ -484,6 +499,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [pullMode, setPullMode] = useState<'file' | 'folder'>('file');
   const [pullPathDraft, setPullPathDraft] = useState('');
   const [pullingArtifact, setPullingArtifact] = useState(false);
+  const [extendingTtlId, setExtendingTtlId] = useState<string | null>(null);
   const [lightboxArtifact, setLightboxArtifact] = useState<WorkerArtifact | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compareSelectedKeys, setCompareSelectedKeys] = useState<string[]>([]);
@@ -1127,6 +1143,44 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <Clock className="w-2.5 h-2.5 text-slate-500" />
                       {runtimeStr}
                     </span>
+                    {worker.state === 'running' && worker.deadline_at && (() => {
+                      const ttl = formatRemainingTtlMinutes(worker.deadline_at);
+                      if (!ttl) return null;
+                      const isLow = ttl.minutes <= 15 || Boolean(worker.ttl_warning_sent_at);
+                      return (
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            data-testid={`worker-ttl-badge-${worker.worker_id}`}
+                            title={`Deadline: ${worker.deadline_at}`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                              isLow
+                                ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                                : 'bg-white/[0.03] border-white/[0.08] text-slate-300'
+                            }`}
+                          >
+                            <Clock className={`w-2.5 h-2.5 ${isLow ? 'text-amber-400' : 'text-cyan-400'}`} />
+                            {ttl.label}
+                          </span>
+                          {onExtendWorkerTtl && (
+                            <button
+                              type="button"
+                              data-testid={`worker-extend-ttl-${worker.worker_id}`}
+                              disabled={extendingTtlId === worker.worker_id}
+                              onClick={() => {
+                                setExtendingTtlId(worker.worker_id);
+                                void onExtendWorkerTtl(worker.worker_id, 120).finally(() =>
+                                  setExtendingTtlId((cur) => (cur === worker.worker_id ? null : cur)),
+                                );
+                              }}
+                              title="Extend worker deadline by +2 hours"
+                              className="px-1.5 py-0.5 rounded border border-cyan-400/35 bg-cyan-400/[0.08] hover:bg-cyan-400/20 text-cyan-200 disabled:opacity-40 cursor-pointer"
+                            >
+                              +2h
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })()}
                     {worker.estimated_cost_usd !== undefined && (
                       <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-cyan-300">
                         Est. {formatUsd(worker.estimated_cost_usd)}

@@ -138,8 +138,46 @@ type Worker struct {
 	AutoPushIntervalMinutes *int           `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string         `json:"auto_collect_artifacts_dir,omitempty"`
 	Round                   int            `json:"round,omitempty"`
+	DeadlineAt              string         `json:"deadline_at,omitempty"`
+	TTLWarningSentAt        string         `json:"ttl_warning_sent_at,omitempty"`
 	PromptQueue             []QueuedPrompt `json:"prompt_queue,omitempty"`
 	GPUPaused               bool           `json:"gpu_paused"`
+}
+
+type WorkerActiveTaskLease struct {
+	TaskID           string `json:"task_id"`
+	Title            string `json:"title,omitempty"`
+	Round            int    `json:"round,omitempty"`
+	LeaseExpiresAt   string `json:"lease_expires_at"`
+	RemainingSeconds int    `json:"remaining_seconds"`
+}
+
+type WorkerTTLResponse struct {
+	WorkerID         string                  `json:"worker_id"`
+	DeadlineAt       string                  `json:"deadline_at,omitempty"`
+	TTLMaxMinutes    int                     `json:"ttl_max_minutes"`
+	TTLIdleMinutes   int                     `json:"ttl_idle_minutes"`
+	RemainingSeconds int                     `json:"remaining_seconds"`
+	RemainingMinutes int                     `json:"remaining_minutes"`
+	WarningSent      bool                    `json:"warning_sent"`
+	ActiveTaskLeases []WorkerActiveTaskLease `json:"active_task_leases,omitempty"`
+}
+
+type ExtendWorkerTTLRequest struct {
+	AddMinutes    int `json:"add_minutes,omitempty"`
+	TTLMaxMinutes int `json:"ttl_max_minutes,omitempty"`
+}
+
+type ExtendWorkerTTLResponse struct {
+	WorkerID         string                  `json:"worker_id"`
+	DeadlineAt       string                  `json:"deadline_at,omitempty"`
+	TTLMaxMinutes    int                     `json:"ttl_max_minutes"`
+	TTLIdleMinutes   int                     `json:"ttl_idle_minutes"`
+	RemainingSeconds int                     `json:"remaining_seconds"`
+	RemainingMinutes int                     `json:"remaining_minutes"`
+	WarningSent      bool                    `json:"warning_sent"`
+	ActiveTaskLeases []WorkerActiveTaskLease `json:"active_task_leases,omitempty"`
+	Worker           *Worker                 `json:"worker,omitempty"`
 }
 
 type QueuedPrompt struct {
@@ -935,6 +973,8 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		AutoPushCommittedOnly   bool    `json:"autoPushCommittedOnly"`
 		AutoPushIntervalMinutes *int    `json:"autoPushIntervalMinutes"`
 		AutoCollectArtifactsDir string  `json:"autoCollectArtifactsDir"`
+		DeadlineAt              string  `json:"deadlineAt"`
+		TTLWarningSentAt        string  `json:"ttlWarningSentAt"`
 		PromptQueue           []struct {
 			ID            string `json:"id"`
 			Prompt        string `json:"prompt"`
@@ -1055,6 +1095,12 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.AutoCollectArtifactsDir == "" && camel.AutoCollectArtifactsDir != "" {
 			w.AutoCollectArtifactsDir = camel.AutoCollectArtifactsDir
+		}
+		if w.DeadlineAt == "" && camel.DeadlineAt != "" {
+			w.DeadlineAt = camel.DeadlineAt
+		}
+		if w.TTLWarningSentAt == "" && camel.TTLWarningSentAt != "" {
+			w.TTLWarningSentAt = camel.TTLWarningSentAt
 		}
 		if len(w.PromptQueue) == 0 && len(camel.PromptQueue) > 0 {
 			w.PromptQueue = make([]QueuedPrompt, 0, len(camel.PromptQueue))
@@ -2365,4 +2411,22 @@ func (c *Client) SetGitHubPAT(ctx context.Context, token string) (*SetGitHubPATR
 
 func (c *Client) DeleteGitHubPAT(ctx context.Context) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/tenant/github/pat", nil, nil)
+}
+
+func (c *Client) GetWorkerTTL(ctx context.Context, workerID string) (*WorkerTTLResponse, error) {
+	path := fmt.Sprintf("/api/v1/workers/%s/ttl", url.PathEscape(workerID))
+	var resp WorkerTTLResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func (c *Client) ExtendWorkerTTL(ctx context.Context, workerID string, req ExtendWorkerTTLRequest) (*ExtendWorkerTTLResponse, error) {
+	path := fmt.Sprintf("/api/v1/workers/%s/extend", url.PathEscape(workerID))
+	var resp ExtendWorkerTTLResponse
+	if err := c.doJSON(ctx, http.MethodPost, path, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }

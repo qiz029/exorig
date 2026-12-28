@@ -39,7 +39,9 @@ export type BoardEventType =
   | 'system.worker_stopped'
   | 'system.worker_unreachable'
   | 'system.worker_pushed'
-  | 'system.budget_exceeded';
+  | 'system.budget_exceeded'
+  | 'system.ttl_warning'
+  | 'system.ttl_extended';
 
 export interface BoardEvent {
   seq: number;

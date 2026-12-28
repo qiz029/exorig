@@ -686,6 +686,32 @@ export class ControlPlaneServer {
           return;
         }
 
+        const workerTtlMatch = path.match(
+          /^\/api\/v1\/workers\/([^/]+)\/ttl$/,
+        );
+        if (method === 'GET' && workerTtlMatch) {
+          const reqWorkerId = decodeURIComponent(workerTtlMatch[1]);
+          if (reqWorkerId !== bound.workerId) {
+            sendJson(
+              res,
+              403,
+              {
+                error:
+                  'Worker board tokens may only inspect TTL for their own worker_id',
+                code: 'forbidden',
+              },
+              cors,
+            );
+            return;
+          }
+          const ttlInfo = await this.coordinator.getWorkerTtl(
+            bound.tenantId,
+            bound.workerId,
+          );
+          sendJson(res, 200, ttlInfo, cors);
+          return;
+        }
+
         const workerArtifactPresignMatch = path.match(
           /^\/api\/v1\/workers\/([^/]+)\/artifacts\/presign$/,
         );
@@ -1911,6 +1937,31 @@ export class ControlPlaneServer {
             },
             cors,
           );
+          return;
+        }
+
+        if (method === 'GET' && subPath === '/ttl') {
+          const ttlInfo = await this.coordinator.getWorkerTtl(
+            tenantId,
+            workerId,
+          );
+          sendJson(res, 200, ttlInfo, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/extend') {
+          const body = await readJsonBody<{
+            add_minutes?: number;
+            addMinutes?: number;
+            ttl_max_minutes?: number;
+            ttlMaxMinutes?: number;
+          }>(req);
+          const result = await this.coordinator.extendWorkerTtl(
+            tenantId,
+            workerId,
+            body,
+          );
+          sendJson(res, 200, result, cors);
           return;
         }
 
