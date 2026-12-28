@@ -780,6 +780,7 @@ export interface ConnectorTemplate {
   header_name?: string;
   header_prefix?: string;
   query_param?: string;
+  usage_guide?: string;
 }
 
 export interface ConnectorRecord {
@@ -799,6 +800,7 @@ export interface ConnectorRecord {
   calls_today: number;
   calls_today_date?: string;
   secret_hint: string;
+  usage_guide?: string;
   created_at?: string;
   updated_at?: string;
   last_used_at?: string;
@@ -819,6 +821,7 @@ export interface CreateConnectorInput {
   project_ids?: string[];
   rate_limit_rpm?: number;
   daily_call_limit?: number;
+  usage_guide?: string;
 }
 
 export interface UpdateConnectorInput {
@@ -834,6 +837,7 @@ export interface UpdateConnectorInput {
   project_ids?: string[];
   rate_limit_rpm?: number;
   daily_call_limit?: number;
+  usage_guide?: string;
 }
 
 export interface ConnectorAuditEntry {
@@ -859,4 +863,18 @@ export interface ToolDiscoveryEntry {
   daily_call_limit: number;
   calls_today: number;
   proxy_base_url?: string;
+  has_guide?: boolean;
+}
+
+export interface ToolGuideResponse {
+  name: string;
+  template: string;
+  description?: string;
+  default_host: string;
+  allowed_hosts: string[];
+  proxy_base_url?: string;
+  rate_limit_rpm: number;
+  daily_call_limit: number;
+  calls_today: number;
+  usage_guide: string;
 }

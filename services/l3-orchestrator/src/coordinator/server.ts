@@ -653,6 +653,20 @@ export class ControlPlaneServer {
           return;
         }
 
+        const workerToolGuideMatch = path.match(
+          /^\/api\/v1\/tools\/([^/]+)\/guide$/,
+        );
+        if (method === 'GET' && workerToolGuideMatch) {
+          const connectorName = decodeURIComponent(workerToolGuideMatch[1]);
+          const guide = await this.connectorService.getToolGuide(
+            workerCaller,
+            connectorName,
+            this.resolvePublicApiBase(req),
+          );
+          sendJson(res, 200, guide, cors);
+          return;
+        }
+
         const workerToolProxyMatch = path.match(
           /^\/api\/v1\/tool-proxy\/([^/]+)(\/.*)?$/,
         );
@@ -669,6 +683,39 @@ export class ControlPlaneServer {
             workerCaller,
             cors,
           );
+          return;
+        }
+
+        const workerArtifactPresignMatch = path.match(
+          /^\/api\/v1\/workers\/([^/]+)\/artifacts\/presign$/,
+        );
+        if (method === 'POST' && workerArtifactPresignMatch) {
+          const reqWorkerId = decodeURIComponent(workerArtifactPresignMatch[1]);
+          if (reqWorkerId !== bound.workerId) {
+            sendJson(
+              res,
+              403,
+              {
+                error:
+                  'Worker board tokens may only presign artifacts for their own worker_id',
+                code: 'forbidden',
+              },
+              cors,
+            );
+            return;
+          }
+          const body = await readJsonBody<{
+            filename?: string;
+            content_type?: string;
+            contentType?: string;
+          }>(req);
+          const presigned = await this.artifactService.presignUpload(
+            bound.tenantId,
+            bound.workerId,
+            body.filename ?? '',
+            body.content_type ?? body.contentType,
+          );
+          sendJson(res, 200, presigned, cors);
           return;
         }
 
@@ -1040,6 +1087,32 @@ export class ControlPlaneServer {
           this.resolvePublicApiBase(req),
         );
         sendJson(res, 200, { tools }, cors);
+        return;
+      }
+
+      const toolGuideMatch = path.match(/^\/api\/v1\/tools\/([^/]+)\/guide$/);
+      if (method === 'GET' && toolGuideMatch) {
+        const connectorName = decodeURIComponent(toolGuideMatch[1]);
+        const userActor = this.buildUserBoardActor(claims, tenantId);
+        const projectFilter =
+          (
+            url.searchParams.get('project_id') ??
+            url.searchParams.get('projectId') ??
+            (typeof req.headers['x-exorig-project-id'] === 'string'
+              ? req.headers['x-exorig-project-id']
+              : '')
+          ).trim() || undefined;
+        const guide = await this.connectorService.getToolGuide(
+          {
+            tenantId,
+            actorId: userActor.actorId,
+            actorRole: userActor.actorRole === 'owner' ? 'owner' : 'foreman',
+            ...(projectFilter ? { projectId: projectFilter } : {}),
+          },
+          connectorName,
+          this.resolvePublicApiBase(req),
+        );
+        sendJson(res, 200, guide, cors);
         return;
       }
 

@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { describe, expect, it } from 'vitest';
@@ -312,5 +316,120 @@ describe('Idle Reaper TTL decision logic', () => {
     );
     expect(decision.shouldReap).toBe(true);
     expect(decision.reason).toBe('max_ttl_exceeded');
+  });
+});
+
+describe('Wave 29.1: worker-linux pre-registered exorig MCP setup', () => {
+  const workerLinuxDir = path.resolve(__dirname, '../images/worker-linux');
+  const dockerfilePath = path.join(workerLinuxDir, 'Dockerfile');
+  const entrypointPath = path.join(workerLinuxDir, 'exorig-worker-entrypoint.sh');
+
+  it('wires non-clobbering MCP bootstrap entrypoint in Dockerfile at build time and container boot', () => {
+    const dockerfile = fs.readFileSync(dockerfilePath, 'utf8');
+    expect(dockerfile).toContain(
+      'COPY --chmod=0755 infra/images/worker-linux/exorig-worker-entrypoint.sh /usr/local/bin/exorig-worker-entrypoint.sh',
+    );
+    expect(dockerfile).toContain(
+      'HOME=/home/exorig /usr/local/bin/exorig-worker-entrypoint.sh --init-only',
+    );
+    expect(dockerfile).toContain(
+      'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/exorig-worker-entrypoint.sh"]',
+    );
+  });
+
+  it('idempotently registers exorig mcp for Claude Code and Codex without clobbering existing config or credentials', () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'exorig-mcp-init-'));
+    try {
+      // 1. Fresh home initialization
+      execFileSync('bash', [entrypointPath, '--init-only'], {
+        env: { ...process.env, HOME: tmpHome },
+      });
+
+      const claudeJsonPath = path.join(tmpHome, '.claude.json');
+      const codexTomlPath = path.join(tmpHome, '.codex', 'config.toml');
+
+      const freshClaude = JSON.parse(fs.readFileSync(claudeJsonPath, 'utf8'));
+      expect(freshClaude.mcpServers.exorig).toEqual({
+        type: 'stdio',
+        command: 'exorig',
+        args: ['mcp'],
+      });
+
+      const freshCodex = fs.readFileSync(codexTomlPath, 'utf8');
+      expect(freshCodex).toContain('[mcp_servers.exorig]');
+      expect(freshCodex).toContain('command = "exorig"');
+      expect(freshCodex).toContain('args = ["mcp"]');
+
+      // 2. Merge into existing configs without clobbering user keys, other MCPs, or ~/.codex/auth.json
+      const existingHome = fs.mkdtempSync(path.join(os.tmpdir(), 'exorig-mcp-merge-'));
+      try {
+        fs.mkdirSync(path.join(existingHome, '.codex'), { recursive: true });
+        fs.writeFileSync(
+          path.join(existingHome, '.claude.json'),
+          JSON.stringify({
+            theme: 'dark',
+            mcpServers: { other: { command: 'other-mcp', args: [] } },
+          }),
+        );
+        fs.writeFileSync(
+          path.join(existingHome, '.codex', 'config.toml'),
+          'model = "o3"\n\n[mcp_servers.other]\ncommand = "other-mcp"\n',
+        );
+        const authPath = path.join(existingHome, '.codex', 'auth.json');
+        fs.writeFileSync(authPath, '{"access_token":"keep-untouched"}', { mode: 0o600 });
+
+        execFileSync('bash', [entrypointPath, '--init-only'], {
+          env: { ...process.env, HOME: existingHome },
+        });
+        // Run a second time to verify idempotency (no duplicate blocks)
+        execFileSync('bash', [entrypointPath, '--init-only'], {
+          env: { ...process.env, HOME: existingHome },
+        });
+
+        const mergedClaude = JSON.parse(
+          fs.readFileSync(path.join(existingHome, '.claude.json'), 'utf8'),
+        );
+        expect(mergedClaude.theme).toBe('dark');
+        expect(mergedClaude.mcpServers.other).toEqual({ command: 'other-mcp', args: [] });
+        expect(mergedClaude.mcpServers.exorig).toEqual({
+          type: 'stdio',
+          command: 'exorig',
+          args: ['mcp'],
+        });
+
+        const mergedCodex = fs.readFileSync(
+          path.join(existingHome, '.codex', 'config.toml'),
+          'utf8',
+        );
+        expect(mergedCodex).toContain('model = "o3"');
+        expect(mergedCodex).toContain('[mcp_servers.other]');
+        expect(mergedCodex.match(/\[mcp_servers\.exorig\]/g)?.length).toBe(1);
+
+        // Credentials file must remain completely untouched
+        expect(fs.readFileSync(authPath, 'utf8')).toBe('{"access_token":"keep-untouched"}');
+      } finally {
+        fs.rmSync(existingHome, { recursive: true, force: true });
+      }
+
+      // 3. Respect custom existing exorig MCP entry & fail-soft on malformed .claude.json
+      const malformedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'exorig-mcp-malformed-'));
+      try {
+        fs.writeFileSync(path.join(malformedHome, '.claude.json'), '{not-valid-json');
+        execFileSync('bash', [entrypointPath, '--init-only'], {
+          env: { ...process.env, HOME: malformedHome },
+          stdio: 'pipe',
+        });
+        expect(fs.readFileSync(path.join(malformedHome, '.claude.json'), 'utf8')).toBe(
+          '{not-valid-json',
+        );
+        expect(
+          fs.readFileSync(path.join(malformedHome, '.codex', 'config.toml'), 'utf8'),
+        ).toContain('[mcp_servers.exorig]');
+      } finally {
+        fs.rmSync(malformedHome, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 });

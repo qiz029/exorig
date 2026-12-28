@@ -10,8 +10,10 @@ Domain-agnostic `linux/amd64` base worker container image for cloud compute runt
 - **Base OS & Developer Utilities (`debian:bookworm-slim`)**:
   - `tini` (PID 1 init), `ca-certificates`, `curl`, `git`, `openssh-client`, `zstd`, `tar`, `jq`, `ripgrep`, `python3`, `python3-venv`, `python3-pip`, `procps`
 - **Node.js 22 LTS & Coding Agent CLIs**:
-  - `@anthropic-ai/claude-code` (`claude`)
-  - `@openai/codex` (`codex`)
+  - `@anthropic-ai/claude-code` (`claude`), pre-registered with `exorig mcp` in `/home/exorig/.claude.json`
+  - `@openai/codex` (`codex`), pre-registered with `[mcp_servers.exorig]` in `/home/exorig/.codex/config.toml`
+- **Non-Clobbering MCP Entrypoint (`/usr/local/bin/exorig-worker-entrypoint.sh`)**:
+  - Runs via `tini` before `exorig-sidecar` on container boot (including AWS EC2 workers with bind-mounted `/home/exorig` and restored snapshots) to idempotently ensure `exorig mcp` is registered without overwriting existing preferences, other MCP servers, or credential files (`~/.codex/auth.json`)
 - **Runtime User & Directories**:
   - Non-root `USER exorig` (`uid=1000`, `gid=1000`, `HOME=/home/exorig`, shell `/bin/bash`)
   - `/workspace`: mounted repository workspace root (owned by `exorig:exorig`)

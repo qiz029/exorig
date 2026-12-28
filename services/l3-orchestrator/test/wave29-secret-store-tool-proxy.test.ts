@@ -514,11 +514,28 @@ describe('Wave 29: Zero-Leak Secret Store + Agent Tool Proxy', () => {
         headers: { Authorization: `Bearer ${ownerJwt}` },
       });
       assert.equal(tplRes.status, 200);
-      const tplBody = await readJson<{ templates: Array<{ id: string }> }>(tplRes);
+      const tplBody = await readJson<{
+        templates: Array<{
+          id: string;
+          allowed_hosts: string[];
+          usage_guide: string;
+        }>;
+      }>(tplRes);
       assert.deepEqual(
         tplBody.templates.map((t) => t.id),
         ['fal', 'openai', 'replicate', 'elevenlabs', 'custom'],
       );
+      for (const t of tplBody.templates) {
+        assert.ok(
+          t.usage_guide && t.usage_guide.length > 20,
+          `Expected non-empty usage_guide on template ${t.id}`,
+        );
+      }
+      const falTpl = tplBody.templates.find((t) => t.id === 'fal')!;
+      assert.ok(falTpl.allowed_hosts.includes('api.fal.ai'));
+      assert.ok(falTpl.usage_guide.includes('/v1/models?q=flux'));
+      assert.ok(falTpl.usage_guide.includes('/v1/models/pricing'));
+      assert.ok(falTpl.usage_guide.includes('exorig tool run fal'));
 
       const secretV1 = 'fal-live-key:alpha-secret-9999';
       const createRes = await fetch(`${url}/api/v1/connectors`, {
@@ -544,6 +561,7 @@ describe('Wave 29: Zero-Leak Secret Store + Agent Tool Proxy', () => {
       assert.deepEqual(createdBody.connector.allowed_hosts, [
         'queue.fal.run',
         'fal.run',
+        'api.fal.ai',
         'rest.alpha.fal.ai',
       ]);
       assert.equal(createdBody.connector.secret_hint, '••••9999');
@@ -569,21 +587,146 @@ describe('Wave 29: Zero-Leak Secret Store + Agent Tool Proxy', () => {
         assert.equal(res.status, 403, `Expected 403 for worker on ${method} ${p}`);
       }
 
-      // 3. Tool discovery: wrk-a sees fal (zero secrets), wrk-b sees []
+      // 2b. Worker exb_ token CAN presign artifact uploads ONLY for its own worker_id (200), NEVER another worker (403)
+      const ownPresignRes = await fetch(
+        `${url}/api/v1/workers/wrk-a/artifacts/presign`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenA}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            filename: 'fal-render-01.png',
+            content_type: 'image/png',
+          }),
+        },
+      );
+      assert.equal(ownPresignRes.status, 200);
+      const ownPresignBody = await readJson<{
+        key: string;
+        upload_url: string;
+        filename: string;
+      }>(ownPresignRes);
+      assert.equal(ownPresignBody.filename, 'fal-render-01.png');
+      assert.ok(ownPresignBody.upload_url.length > 0);
+      assert.ok(ownPresignBody.key.includes('wrk-a'));
+
+      const otherPresignRes = await fetch(
+        `${url}/api/v1/workers/wrk-b/artifacts/presign`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tokenA}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            filename: 'hijack.png',
+            content_type: 'image/png',
+          }),
+        },
+      );
+      assert.equal(otherPresignRes.status, 403);
+
+      // Other worker routes remain strictly 403 for exb_ token
+      const otherWorkerGetRes = await fetch(`${url}/api/v1/workers/wrk-a`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      assert.equal(otherWorkerGetRes.status, 403);
+
+      // 3. Tool discovery & dynamic usage guides: wrk-a sees fal + has_guide=true, wrk-b sees [] and gets 403 on guide
       const toolsARes = await fetch(`${url}/api/v1/tools`, {
         headers: { Authorization: `Bearer ${tokenA}` },
       });
       assert.equal(toolsARes.status, 200);
-      const toolsABody = await readJson<{ tools: Array<{ name: string; proxy_base_url: string }> }>(
-        toolsARes,
-      );
+      const toolsABody = await readJson<{
+        tools: Array<{
+          name: string;
+          proxy_base_url: string;
+          has_guide: boolean;
+        }>;
+      }>(toolsARes);
       assert.equal(toolsABody.tools.length, 1);
       assert.equal(toolsABody.tools[0].name, 'fal');
+      assert.equal(toolsABody.tools[0].has_guide, true);
       assert.equal(
         toolsABody.tools[0].proxy_base_url,
         'https://api.exorig.dev/api/v1/tool-proxy/fal',
       );
       assert.equal(JSON.stringify(toolsABody).includes(secretV1), false);
+
+      const guideARes = await fetch(`${url}/api/v1/tools/fal/guide`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      assert.equal(guideARes.status, 200);
+      const guideABody = await readJson<{
+        name: string;
+        allowed_hosts: string[];
+        usage_guide: string;
+      }>(guideARes);
+      assert.equal(guideABody.name, 'fal');
+      assert.ok(guideABody.allowed_hosts.includes('api.fal.ai'));
+      assert.ok(guideABody.usage_guide.includes('FAL_KEY'));
+      assert.ok(guideABody.usage_guide.includes('/v1/models?q=flux'));
+      assert.equal(JSON.stringify(guideABody).includes(secretV1), false);
+
+      const guideBRes = await fetch(`${url}/api/v1/tools/fal/guide`, {
+        headers: { Authorization: `Bearer ${tokenB}` },
+      });
+      assert.equal(guideBRes.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(guideBRes)).code,
+        'project_not_authorized',
+      );
+
+      // Reject secret embedded in custom usage_guide (400 secret_detected)
+      const secretGuidePatchRes = await fetch(`${url}/api/v1/connectors/fal`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          usage_guide: 'Do not paste sk-ant-api03-abcdef1234567890abcdef here',
+        }),
+      });
+      assert.equal(secretGuidePatchRes.status, 400);
+      assert.equal(
+        (await readJson<{ code: string }>(secretGuidePatchRes)).code,
+        'secret_detected',
+      );
+
+      // Update custom usage_guide cleanly and verify operator + worker see it, then reset to default
+      const customGuidePatchRes = await fetch(`${url}/api/v1/connectors/fal`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          usage_guide: 'Custom studio guide: use api.fal.ai for model discovery.',
+        }),
+      });
+      assert.equal(customGuidePatchRes.status, 200);
+      const customGuideCheck = await readJson<{ usage_guide: string }>(
+        await fetch(`${url}/api/v1/tools/fal/guide`, {
+          headers: { Authorization: `Bearer ${tokenA}` },
+        }),
+      );
+      assert.equal(
+        customGuideCheck.usage_guide,
+        'Custom studio guide: use api.fal.ai for model discovery.',
+      );
+
+      // Reset usage_guide back to template default via empty string
+      await fetch(`${url}/api/v1/connectors/fal`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ usage_guide: '' }),
+      });
 
       const toolsBRes = await fetch(`${url}/api/v1/tools`, {
         headers: { Authorization: `Bearer ${tokenB}` },
@@ -788,6 +931,51 @@ describe('Wave 29: Zero-Leak Secret Store + Agent Tool Proxy', () => {
         (await readJson<{ code: string }>(disabledCallRes)).code,
         'connector_disabled',
       );
+
+      // Disabled connector also blocks GET /api/v1/tools/:name/guide -> 403 connector_disabled
+      const disabledGuideRes = await fetch(`${url}/api/v1/tools/fal/guide`, {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      assert.equal(disabledGuideRes.status, 403);
+      assert.equal(
+        (await readJson<{ code: string }>(disabledGuideRes)).code,
+        'connector_disabled',
+      );
+
+      // Re-enable briefly on next UTC day to verify api.fal.ai platform API proxy call
+      fakeNowMs += 24 * 60 * 60 * 1000;
+      await fetch(`${url}/api/v1/connectors/fal`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ enabled: true }),
+      });
+      upstreamMode = 'ok';
+      const platformApiRes = await fetch(
+        `${url}/api/v1/tool-proxy/fal/v1/models?q=flux&expand=openapi-3.0`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${tokenA}`,
+            'X-Exorig-Target-Host': 'api.fal.ai',
+          },
+        },
+      );
+      assert.equal(platformApiRes.status, 200);
+      assert.equal(
+        upstreamRequests[upstreamRequests.length - 1].url,
+        'https://api.fal.ai/v1/models?q=flux&expand=openapi-3.0',
+      );
+      await fetch(`${url}/api/v1/connectors/fal`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ enabled: false }),
+      });
 
       // 10. Audit log contains both successful & blocked entries and ZERO secret substrings!
       const auditRes = await fetch(`${url}/api/v1/connectors/fal/audit?limit=50`, {

@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +30,7 @@ type ConnectorTemplate struct {
 	HeaderName   string   `json:"header_name,omitempty"`
 	HeaderPrefix string   `json:"header_prefix,omitempty"`
 	QueryParam   string   `json:"query_param,omitempty"`
+	UsageGuide   string   `json:"usage_guide,omitempty"`
 }
 
 type ConnectorRecord struct {
@@ -46,6 +50,7 @@ type ConnectorRecord struct {
 	CallsToday     int      `json:"calls_today"`
 	CallsTodayDate string   `json:"calls_today_date,omitempty"`
 	SecretHint     string   `json:"secret_hint,omitempty"`
+	UsageGuide     string   `json:"usage_guide,omitempty"`
 	CreatedAt      string   `json:"created_at,omitempty"`
 	UpdatedAt      string   `json:"updated_at,omitempty"`
 	LastUsedAt     string   `json:"last_used_at,omitempty"`
@@ -66,6 +71,7 @@ type CreateConnectorRequest struct {
 	ProjectIDs     []string `json:"project_ids,omitempty"`
 	RateLimitRPM   int      `json:"rate_limit_rpm,omitempty"`
 	DailyCallLimit int      `json:"daily_call_limit,omitempty"`
+	UsageGuide     string   `json:"usage_guide,omitempty"`
 }
 
 type UpdateConnectorRequest struct {
@@ -81,6 +87,7 @@ type UpdateConnectorRequest struct {
 	ProjectIDs     []string `json:"project_ids,omitempty"`
 	RateLimitRPM   *int     `json:"rate_limit_rpm,omitempty"`
 	DailyCallLimit *int     `json:"daily_call_limit,omitempty"`
+	UsageGuide     *string  `json:"usage_guide,omitempty"`
 }
 
 type ConnectorAuditEntry struct {
@@ -106,6 +113,53 @@ type ToolDiscoveryEntry struct {
 	DailyCallLimit int      `json:"daily_call_limit"`
 	CallsToday     int      `json:"calls_today"`
 	ProxyBaseURL   string   `json:"proxy_base_url,omitempty"`
+	HasGuide       bool     `json:"has_guide,omitempty"`
+}
+
+type ToolGuideResponse struct {
+	Name           string   `json:"name"`
+	Template       string   `json:"template"`
+	Description    string   `json:"description,omitempty"`
+	DefaultHost    string   `json:"default_host"`
+	AllowedHosts   []string `json:"allowed_hosts"`
+	ProxyBaseURL   string   `json:"proxy_base_url,omitempty"`
+	RateLimitRPM   int      `json:"rate_limit_rpm"`
+	DailyCallLimit int      `json:"daily_call_limit"`
+	CallsToday     int      `json:"calls_today"`
+	UsageGuide     string   `json:"usage_guide"`
+}
+
+type ToolRunOptions struct {
+	Connector    string
+	Endpoint     string
+	Body         []byte
+	TargetHost   string
+	Sync         bool
+	PollInterval time.Duration
+	Timeout      time.Duration
+	SaveDir      string
+	MediaClient  *http.Client
+}
+
+type SavedMediaFile struct {
+	URL         string `json:"url"`
+	LocalPath   string `json:"local_path"`
+	Filename    string `json:"filename"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
+type ToolRunResult struct {
+	Connector   string           `json:"connector"`
+	Endpoint    string           `json:"endpoint"`
+	Status      int              `json:"status"`
+	RequestID   string           `json:"request_id,omitempty"`
+	Polled      bool             `json:"polled"`
+	PollCount   int              `json:"poll_count,omitempty"`
+	ContentType string           `json:"content_type,omitempty"`
+	Data        any              `json:"data,omitempty"`
+	RawBody     string           `json:"body,omitempty"`
+	SavedFiles  []SavedMediaFile `json:"saved_files,omitempty"`
 }
 
 type ToolProxyCallRequest struct {
@@ -326,4 +380,345 @@ func (c *Client) CallToolProxy(ctx context.Context, req ToolProxyCallRequest) (*
 		Headers:     resp.Header.Clone(),
 		Body:        respBody,
 	}, nil
+}
+
+func (c *Client) GetToolGuide(ctx context.Context, name string) (*ToolGuideResponse, error) {
+	path := fmt.Sprintf("/api/v1/tools/%s/guide", url.PathEscape(name))
+	var resp ToolGuideResponse
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+func parseUpstreamURLForProxy(rawURL string) (host string, pathAndQuery string, err error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", "", fmt.Errorf("invalid upstream URL %q: %w", rawURL, err)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", "", fmt.Errorf("unsupported upstream URL scheme %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return "", "", fmt.Errorf("upstream URL %q missing host", rawURL)
+	}
+	return u.Hostname(), u.RequestURI(), nil
+}
+
+var mediaFileExtensions = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true,
+	".mp4": true, ".webm": true, ".mov": true,
+	".glb": true, ".gltf": true, ".obj": true, ".fbx": true, ".stl": true,
+	".wav": true, ".mp3": true, ".ogg": true, ".flac": true, ".m4a": true,
+	".pdf": true, ".zip": true,
+}
+
+var mediaContainerKeys = map[string]bool{
+	"images": true, "image": true, "video": true, "videos": true,
+	"audio": true, "audio_file": true, "model_mesh": true, "mesh": true,
+	"file": true, "files": true, "output": true, "outputs": true,
+	"artifacts": true, "data": true,
+}
+
+// ExtractMediaURLs recursively collects unique HTTP(S) media URLs from a tool response JSON payload.
+func ExtractMediaURLs(payload any) []string {
+	seen := map[string]bool{}
+	var out []string
+	addURL := func(raw string, insideMediaField bool) {
+		s := strings.TrimSpace(raw)
+		if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
+			return
+		}
+		if seen[s] {
+			return
+		}
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" {
+			return
+		}
+		ext := strings.ToLower(path.Ext(u.Path))
+		if mediaFileExtensions[ext] || insideMediaField {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+
+	var walk func(v any, insideMediaField bool)
+	walk = func(v any, insideMediaField bool) {
+		switch typed := v.(type) {
+		case string:
+			addURL(typed, insideMediaField)
+		case []any:
+			for _, item := range typed {
+				walk(item, insideMediaField)
+			}
+		case map[string]any:
+			if rawURL, ok := typed["url"].(string); ok {
+				addURL(rawURL, insideMediaField)
+			}
+			for k, val := range typed {
+				lk := strings.ToLower(k)
+				if lk == "status_url" || lk == "response_url" || lk == "cancel_url" {
+					continue
+				}
+				walk(val, insideMediaField || mediaContainerKeys[lk])
+			}
+		}
+	}
+	walk(payload, false)
+	return out
+}
+
+func safeMediaFilename(idx int, rawURL, contentType string) string {
+	base := ""
+	if u, err := url.Parse(rawURL); err == nil {
+		base = path.Base(u.Path)
+	}
+	base = strings.TrimSpace(base)
+	if base == "" || base == "/" || base == "." || base == ".." {
+		base = "media"
+	}
+	// Strip any unsafe characters
+	var clean strings.Builder
+	for _, r := range base {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			clean.WriteRune(r)
+		} else {
+			clean.WriteByte('_')
+		}
+	}
+	name := clean.String()
+	if name == "" || strings.HasPrefix(name, ".") {
+		name = "media" + name
+	}
+	if path.Ext(name) == "" {
+		ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+		switch ct {
+		case "image/png":
+			name += ".png"
+		case "image/jpeg":
+			name += ".jpg"
+		case "image/webp":
+			name += ".webp"
+		case "video/mp4":
+			name += ".mp4"
+		case "video/webm":
+			name += ".webm"
+		case "model/gltf-binary":
+			name += ".glb"
+		case "audio/mpeg":
+			name += ".mp3"
+		case "audio/wav", "audio/x-wav":
+			name += ".wav"
+		default:
+			name += ".bin"
+		}
+	}
+	return fmt.Sprintf("%02d-%s", idx+1, name)
+}
+
+// DownloadMediaFiles downloads external media URLs into saveDir WITHOUT attaching any ExoRig auth tokens.
+func DownloadMediaFiles(ctx context.Context, urls []string, saveDir string, httpClient *http.Client) ([]SavedMediaFile, error) {
+	if len(urls) == 0 {
+		return nil, nil
+	}
+	if err := os.MkdirAll(saveDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create --save-dir %s: %w", saveDir, err)
+	}
+	dlClient := httpClient
+	if dlClient == nil {
+		dlClient = &http.Client{Timeout: 120 * time.Second}
+	}
+	saved := make([]SavedMediaFile, 0, len(urls))
+	for i, rawURL := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return saved, fmt.Errorf("build media download request for %s: %w", rawURL, err)
+		}
+		// Explicitly NEVER attach EXORIG_BOARD_TOKEN or Authorization headers to external CDN hosts!
+		resp, err := dlClient.Do(req)
+		if err != nil {
+			return saved, fmt.Errorf("download media %s: %w", rawURL, err)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 128*1024*1024))
+		resp.Body.Close()
+		if readErr != nil {
+			return saved, fmt.Errorf("read media %s: %w", rawURL, readErr)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return saved, fmt.Errorf("download media %s failed with HTTP %d", rawURL, resp.StatusCode)
+		}
+		ct := resp.Header.Get("Content-Type")
+		fname := safeMediaFilename(i, rawURL, ct)
+		fullPath := filepath.Join(saveDir, fname)
+		if err := os.WriteFile(fullPath, data, 0o644); err != nil {
+			return saved, fmt.Errorf("write media file %s: %w", fullPath, err)
+		}
+		saved = append(saved, SavedMediaFile{
+			URL:         rawURL,
+			LocalPath:   fullPath,
+			Filename:    fname,
+			SizeBytes:   int64(len(data)),
+			ContentType: ct,
+		})
+	}
+	return saved, nil
+}
+
+// RunToolAsync submits a POST call through the tool proxy, automatically polls async queue
+// endpoints (status_url -> response_url) through the tool proxy, and optionally downloads media outputs.
+func (c *Client) RunToolAsync(ctx context.Context, opts ToolRunOptions) (*ToolRunResult, error) {
+	endpoint := strings.TrimSpace(opts.Endpoint)
+	if endpoint == "" {
+		endpoint = "/"
+	}
+	if !strings.HasPrefix(endpoint, "/") {
+		endpoint = "/" + endpoint
+	}
+	targetHost := strings.TrimSpace(opts.TargetHost)
+	if opts.Sync && targetHost == "" && strings.EqualFold(strings.TrimSpace(opts.Connector), "fal") {
+		targetHost = "fal.run"
+	}
+	pollInterval := opts.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = 2 * time.Second
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Minute
+	}
+
+	resp, err := c.CallToolProxy(ctx, ToolProxyCallRequest{
+		Connector:  opts.Connector,
+		Method:     http.MethodPost,
+		Path:       endpoint,
+		TargetHost: targetHost,
+		Body:       opts.Body,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	result := &ToolRunResult{
+		Connector:   opts.Connector,
+		Endpoint:    endpoint,
+		Status:      resp.StatusCode,
+		ContentType: resp.ContentType,
+	}
+	var parsed any
+	if len(bytes.TrimSpace(resp.Body)) > 0 && json.Unmarshal(resp.Body, &parsed) == nil {
+		result.Data = parsed
+	} else {
+		result.RawBody = string(resp.Body)
+	}
+	if resp.StatusCode >= 400 {
+		return result, fmt.Errorf("tool run submit returned HTTP %d", resp.StatusCode)
+	}
+
+	// Detect async queue job (fal queue: status_url / response_url / request_id; replicate: urls.get)
+	if !opts.Sync {
+		if m, ok := parsed.(map[string]any); ok {
+			statusURL, _ := m["status_url"].(string)
+			responseURL, _ := m["response_url"].(string)
+			reqID, _ := m["request_id"].(string)
+			if reqID == "" {
+				reqID, _ = m["id"].(string)
+			}
+			result.RequestID = reqID
+			if statusURL == "" {
+				if urlsMap, ok := m["urls"].(map[string]any); ok {
+					if getURL, ok := urlsMap["get"].(string); ok && getURL != "" {
+						statusURL = getURL
+						responseURL = getURL
+					}
+				}
+			}
+			initialStatus := strings.ToUpper(strings.TrimSpace(fmt.Sprint(m["status"])))
+			needsPoll := statusURL != "" || (reqID != "" && (initialStatus == "IN_QUEUE" || initialStatus == "IN_PROGRESS" || initialStatus == "QUEUED" || initialStatus == "STARTING" || initialStatus == "PROCESSING"))
+
+			if needsPoll && statusURL != "" {
+				result.Polled = true
+				deadline := time.Now().Add(timeout)
+				for {
+					if time.Now().After(deadline) {
+						return result, fmt.Errorf("timed out after %s waiting for async tool job %s", timeout.String(), reqID)
+					}
+					select {
+					case <-ctx.Done():
+						return result, ctx.Err()
+					case <-time.After(pollInterval):
+					}
+					sHost, sPath, perr := parseUpstreamURLForProxy(statusURL)
+					if perr != nil {
+						return result, perr
+					}
+					sResp, serr := c.CallToolProxy(ctx, ToolProxyCallRequest{
+						Connector:  opts.Connector,
+						Method:     http.MethodGet,
+						Path:       sPath,
+						TargetHost: sHost,
+					})
+					if serr != nil {
+						return result, serr
+					}
+					result.PollCount++
+					result.Status = sResp.StatusCode
+					result.ContentType = sResp.ContentType
+					var statusObj map[string]any
+					if json.Unmarshal(sResp.Body, &statusObj) != nil {
+						result.RawBody = string(sResp.Body)
+						if sResp.StatusCode >= 400 {
+							return result, fmt.Errorf("tool run status poll returned HTTP %d", sResp.StatusCode)
+						}
+						continue
+					}
+					result.Data = statusObj
+					st := strings.ToUpper(strings.TrimSpace(fmt.Sprint(statusObj["status"])))
+					switch st {
+					case "COMPLETED", "SUCCEEDED":
+						if responseURL != "" && responseURL != statusURL {
+							rHost, rPath, rerr := parseUpstreamURLForProxy(responseURL)
+							if rerr != nil {
+								return result, rerr
+							}
+							finalResp, ferr := c.CallToolProxy(ctx, ToolProxyCallRequest{
+								Connector:  opts.Connector,
+								Method:     http.MethodGet,
+								Path:       rPath,
+								TargetHost: rHost,
+							})
+							if ferr != nil {
+								return result, ferr
+							}
+							result.Status = finalResp.StatusCode
+							result.ContentType = finalResp.ContentType
+							var finalParsed any
+							if json.Unmarshal(finalResp.Body, &finalParsed) == nil {
+								result.Data = finalParsed
+							} else {
+								result.RawBody = string(finalResp.Body)
+							}
+							if finalResp.StatusCode >= 400 {
+								return result, fmt.Errorf("tool run fetch response returned HTTP %d", finalResp.StatusCode)
+							}
+						}
+						goto DONE_POLLING
+					case "FAILED", "ERROR", "CANCELLED", "CANCELED":
+						return result, fmt.Errorf("async tool job %s ended with status %s", reqID, st)
+					}
+				}
+			}
+		}
+	}
+
+DONE_POLLING:
+	if saveDir := strings.TrimSpace(opts.SaveDir); saveDir != "" && result.Data != nil {
+		urls := ExtractMediaURLs(result.Data)
+		saved, derr := DownloadMediaFiles(ctx, urls, saveDir, opts.MediaClient)
+		result.SavedFiles = saved
+		if derr != nil {
+			return result, derr
+		}
+	}
+	return result, nil
 }

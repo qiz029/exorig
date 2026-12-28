@@ -766,8 +766,19 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_tool_list",
-			Description: "List enabled external API tool connectors authorized for the current project (zero secrets; auto-authenticates inside cloud workers via EXORIG_BOARD_TOKEN).",
+			Description: "List enabled external API tool connectors authorized for the current project (zero secrets; auto-authenticates inside cloud workers via EXORIG_BOARD_TOKEN). Call exorig_tool_guide next for model search, pricing, and examples.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			Name:        "exorig_tool_guide",
+			Description: "Fetch the concise usage guide (model discovery, pricing/usage endpoints, and invocation examples) for an authorized external API tool connector.",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"connector"},
+				"properties": map[string]any{
+					"connector": map[string]any{"type": "string", "description": "Connector name (e.g. fal, openai, replicate, elevenlabs)"},
+				},
+			},
 		},
 		{
 			Name:        "exorig_tool_call",
@@ -778,11 +789,29 @@ func (s *Server) listTools() []toolDefinition {
 				"properties": map[string]any{
 					"connector":   map[string]any{"type": "string", "description": "Connector name (e.g. fal, openai)"},
 					"method":      map[string]any{"type": "string", "description": "HTTP method (GET, POST, PUT, PATCH, DELETE)"},
-					"path":        map[string]any{"type": "string", "description": "Upstream URL path (and optional query string), e.g. /fal-ai/flux/schnell"},
-					"host":        map[string]any{"type": "string", "description": "Optional target host override (must be in connector allowed_hosts)"},
+					"path":        map[string]any{"type": "string", "description": "Upstream URL path (and optional query string), e.g. /v1/models?q=flux"},
+					"host":        map[string]any{"type": "string", "description": "Optional target host override (must be in connector allowed_hosts, e.g. api.fal.ai)"},
 					"data":        map[string]any{"type": "string", "description": "Optional JSON or text request body"},
 					"headers":     map[string]any{"type": "object", "description": "Optional key/value upstream HTTP headers"},
 					"output_file": map[string]any{"type": "string", "description": "Optional local file path to save binary/text response body"},
+				},
+			},
+		},
+		{
+			Name:        "exorig_tool_run",
+			Description: "Run a model/endpoint on an authorized external API connector (POST via proxy, auto-poll async queue status_url -> response_url through proxy, and optionally download generated media into save_dir without leaking tokens).",
+			InputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"connector", "endpoint"},
+				"properties": map[string]any{
+					"connector":        map[string]any{"type": "string", "description": "Connector name (e.g. fal)"},
+					"endpoint":         map[string]any{"type": "string", "description": "Upstream endpoint path (e.g. fal-ai/flux/schnell)"},
+					"data":             map[string]any{"type": "string", "description": "JSON request payload"},
+					"host":             map[string]any{"type": "string", "description": "Optional target host override (default queue.fal.run, or fal.run with sync=true)"},
+					"sync":             map[string]any{"type": "boolean", "description": "Run synchronously without queue polling"},
+					"poll_interval_ms": map[string]any{"type": "integer", "description": "Poll interval in milliseconds (default 2000)"},
+					"timeout_sec":      map[string]any{"type": "integer", "description": "Maximum total wait time in seconds (default 600)"},
+					"save_dir":         map[string]any{"type": "string", "description": "Optional directory to download returned media outputs into"},
 				},
 			},
 		},
@@ -894,7 +923,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	if strings.HasPrefix(name, "exorig_board_") {
 		return s.dispatchBoardTool(ctx, name, args)
 	}
-	if name == "exorig_tool_list" || name == "exorig_tool_call" {
+	if name == "exorig_tool_list" || name == "exorig_tool_guide" || name == "exorig_tool_call" || name == "exorig_tool_run" {
 		return s.dispatchProxyTool(ctx, name, args)
 	}
 	client, sess, err := s.loadClient(ctx)
@@ -1464,6 +1493,45 @@ func (s *Server) dispatchProxyTool(ctx context.Context, name string, args map[st
 			return nil, err
 		}
 		return map[string]any{"tools": tools}, nil
+	case "exorig_tool_guide":
+		connector := strings.TrimSpace(strArg(args, "connector", ""))
+		if connector == "" {
+			return nil, errors.New("connector is required")
+		}
+		return client.GetToolGuide(ctx, connector)
+	case "exorig_tool_run":
+		connector := strings.TrimSpace(strArg(args, "connector", ""))
+		endpoint := strings.TrimSpace(strArg(args, "endpoint", ""))
+		if connector == "" || endpoint == "" {
+			return nil, errors.New("connector and endpoint are required")
+		}
+		var body []byte
+		if dataStr := strArg(args, "data", ""); dataStr != "" {
+			body = []byte(dataStr)
+		} else if dataObj, ok := args["data"]; ok && dataObj != nil {
+			if encoded, merr := json.Marshal(dataObj); merr == nil {
+				body = encoded
+			}
+		}
+		pollMS := intArg(args, "poll_interval_ms", 2000)
+		if pollMS < 50 {
+			pollMS = 50
+		}
+		timeoutSec := intArg(args, "timeout_sec", 600)
+		if timeoutSec < 1 {
+			timeoutSec = 600
+		}
+		return client.RunToolAsync(ctx, api.ToolRunOptions{
+			Connector:    connector,
+			Endpoint:     endpoint,
+			Body:         body,
+			TargetHost:   strArg(args, "host", ""),
+			Sync:         boolArg(args, "sync", false),
+			PollInterval: time.Duration(pollMS) * time.Millisecond,
+			Timeout:      time.Duration(timeoutSec) * time.Second,
+			SaveDir:      strArg(args, "save_dir", ""),
+			MediaClient:  s.opts.HTTPClient,
+		})
 	case "exorig_tool_call":
 		connector := strings.TrimSpace(strArg(args, "connector", ""))
 		method := strings.ToUpper(strings.TrimSpace(strArg(args, "method", "")))

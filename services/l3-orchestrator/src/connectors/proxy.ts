@@ -1,3 +1,4 @@
+import { BoardError, assertBoardPayloadSafe } from '../board/index.js';
 import { InMemoryConnectorStore, type ConnectorStore } from './connector-store.js';
 import {
   CONNECTOR_TEMPLATES,
@@ -21,6 +22,7 @@ import {
   type ConnectorTemplateId,
   type CreateConnectorInput,
   type PublicToolSummary,
+  type ToolGuideResponse,
   type ToolProxyCaller,
   type ToolProxyRequest,
   type ToolProxyResponse,
@@ -138,6 +140,32 @@ function normalizeAllowedHosts(
     }
   }
   return out;
+}
+
+function validateUsageGuide(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    assertBoardPayloadSafe({ usage_guide: trimmed });
+  } catch (err) {
+    if (err instanceof BoardError) {
+      throw new ConnectorError(
+        `Invalid usage_guide: ${err.message}`,
+        400,
+        err.code === 'secret_detected' ? 'secret_detected' : 'invalid_usage_guide',
+      );
+    }
+    throw err;
+  }
+  return trimmed;
+}
+
+function resolveEffectiveUsageGuide(connector: ConnectorMetadata): string {
+  if (connector.usage_guide && connector.usage_guide.trim().length > 0) {
+    return connector.usage_guide;
+  }
+  return getConnectorTemplate(connector.template)?.usage_guide ?? '';
 }
 
 export interface ConnectorServiceConfig {
@@ -284,6 +312,9 @@ export class ConnectorService {
         ? Math.floor(input.daily_call_limit)
         : 0;
 
+    const customGuide = validateUsageGuide(input.usage_guide);
+    const effectiveGuide = customGuide ?? tpl.usage_guide;
+
     const nowMs = this.nowFn();
     const nowIso = new Date(nowMs).toISOString();
     const metadata: ConnectorMetadata = {
@@ -308,6 +339,7 @@ export class ConnectorService {
       calls_today: 0,
       calls_today_date: utcDateKey(nowMs),
       secret_hint: computeSecretHint(rawSecret),
+      ...(effectiveGuide ? { usage_guide: effectiveGuide } : {}),
       created_at: nowIso,
       updated_at: nowIso,
     };
@@ -410,6 +442,13 @@ export class ConnectorService {
         ? Math.floor(input.daily_call_limit)
         : existing.daily_call_limit;
 
+    let nextUsageGuide = existing.usage_guide;
+    if (input.usage_guide !== undefined) {
+      const validated = validateUsageGuide(input.usage_guide);
+      nextUsageGuide =
+        validated ?? getConnectorTemplate(existing.template)?.usage_guide;
+    }
+
     const updated: ConnectorMetadata = {
       ...existing,
       ...(input.description !== undefined
@@ -429,6 +468,7 @@ export class ConnectorService {
       rate_limit_rpm: nextRpm,
       daily_call_limit: nextDailyLimit,
       secret_hint: nextSecretHint,
+      usage_guide: nextUsageGuide,
       updated_at: new Date(this.nowFn()).toISOString(),
     };
 
@@ -501,9 +541,72 @@ export class ConnectorService {
         daily_call_limit: c.daily_call_limit,
         calls_today: c.calls_today,
         proxy_base_url: `${origin}/api/v1/tool-proxy/${encodeURIComponent(c.name)}`,
+        has_guide: resolveEffectiveUsageGuide(c).trim().length > 0,
       });
     }
     return out;
+  }
+
+  async getToolGuide(
+    caller: ToolProxyCaller,
+    connectorName: string,
+    proxyBaseOrigin: string,
+  ): Promise<ToolGuideResponse> {
+    const normalizedName = validateConnectorName(connectorName);
+    const connector = await this.store.getConnector(
+      caller.tenantId,
+      normalizedName,
+    );
+    if (!connector) {
+      throw new ConnectorError(
+        `Connector "${normalizedName}" not found`,
+        404,
+        'connector_not_found',
+      );
+    }
+
+    if (!connector.enabled) {
+      throw new ConnectorError(
+        `Connector "${normalizedName}" is disabled`,
+        403,
+        'connector_disabled',
+      );
+    }
+
+    if (connector.project_ids.length > 0) {
+      const authorized =
+        caller.actorRole === 'worker'
+          ? Boolean(
+              caller.projectId &&
+                connector.project_ids.includes(caller.projectId),
+            )
+          : !caller.projectId ||
+            connector.project_ids.includes(caller.projectId);
+      if (!authorized) {
+        throw new ConnectorError(
+          `Connector "${normalizedName}" is not authorized for project "${caller.projectId ?? 'none'}"`,
+          403,
+          'project_not_authorized',
+        );
+      }
+    }
+
+    const today = utcDateKey(this.nowFn());
+    const callsToday =
+      connector.calls_today_date === today ? connector.calls_today : 0;
+    const origin = proxyBaseOrigin.replace(/\/+$/, '');
+    return {
+      name: connector.name,
+      template: connector.template,
+      ...(connector.description ? { description: connector.description } : {}),
+      default_host: connector.default_host,
+      allowed_hosts: [...connector.allowed_hosts],
+      proxy_base_url: `${origin}/api/v1/tool-proxy/${encodeURIComponent(connector.name)}`,
+      rate_limit_rpm: connector.rate_limit_rpm,
+      daily_call_limit: connector.daily_call_limit,
+      calls_today: callsToday,
+      usage_guide: resolveEffectiveUsageGuide(connector),
+    };
   }
 
   async executeProxy(

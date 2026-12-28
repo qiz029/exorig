@@ -49,6 +49,7 @@ function sanitizeMetadataForStorage(
     calls_today: connector.calls_today,
     calls_today_date: connector.calls_today_date,
     secret_hint: connector.secret_hint,
+    ...(connector.usage_guide ? { usage_guide: connector.usage_guide } : {}),
     created_at: connector.created_at,
     updated_at: connector.updated_at,
     ...(connector.last_used_at ? { last_used_at: connector.last_used_at } : {}),
@@ -328,6 +329,9 @@ export class DynamoDbConnectorStore implements ConnectorStore {
       calls_today: Number(raw.calls_today ?? 0),
       calls_today_date: String(raw.calls_today_date ?? ''),
       secret_hint: String(raw.secret_hint ?? '••••'),
+      ...(typeof raw.usage_guide === 'string' && raw.usage_guide
+        ? { usage_guide: raw.usage_guide }
+        : {}),
       created_at: String(raw.created_at ?? ''),
       updated_at: String(raw.updated_at ?? ''),
       ...(typeof raw.last_used_at === 'string' && raw.last_used_at

@@ -116,7 +116,7 @@ claude mcp add exorig -- exorig mcp
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
 - \`exorig board state|read|wait|watch|post [--project <id>]\` — Per-project append-only event board (auto-authenticates inside cloud workers via \`EXORIG_BOARD_TOKEN\`)
 - \`exorig board task create|claim|renew|release|submit|review\` / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
-- \`exorig connector templates|list|add|update|delete|audit\` / \`exorig tool list\` / \`exorig tool call <name> <METHOD> <path>\` — Zero-leak external API secret vault & authenticated HTTP proxy (auto-authenticates inside workers)
+- \`exorig connector templates|list|add|update|delete|audit\` / \`exorig tool list|guide|call|run\` — Zero-leak external API secret vault, dynamic usage guides & async HTTP proxy (auto-authenticates inside workers)
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
 - \`exorig skill status --json\` / \`exorig skill install --json\`
 - \`exorig upgrade --check\` / \`exorig upgrade\`
@@ -170,7 +170,9 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_board_lock_release', purpose: 'Release exclusive board path locks by path, task, or lease token' },
   { name: 'exorig_board_round', purpose: 'Start, pause, resume, or set USD spend budget for a project board round' },
   { name: 'exorig_tool_list', purpose: 'List authorized external API tool connectors for the current project (zero secrets; works inside cloud workers)' },
+  { name: 'exorig_tool_guide', purpose: 'Read the concise usage guide (model discovery, pricing, examples) for an authorized external API tool' },
   { name: 'exorig_tool_call', purpose: 'Call an external API (fal.ai, OpenAI, Replicate, ElevenLabs, custom) through the zero-leak Hub proxy' },
+  { name: 'exorig_tool_run', purpose: 'Run an async external API job with automatic proxy queue polling and optional media download (--save-dir)' },
   { name: 'exorig_connector_list', purpose: 'List configured workspace API connectors with masked hints, host allowlists, and usage (owner/foreman)' },
   { name: 'exorig_account_overview', purpose: 'Inspect global machine concurrency cap, monthly spend, and cross-project board rollups' },
 ];
@@ -202,7 +204,7 @@ const CLI_COMMANDS: Array<{ cmd: string; description: string }> = [
   { cmd: 'exorig board lock acquire|release --path <p>...', description: 'Acquire or release atomic exclusive file locks on non-mergeable project paths' },
   { cmd: 'exorig board round start|pause|resume|budget', description: 'Manage project rounds and per-round USD spend caps' },
   { cmd: 'exorig connector templates|list|add|update|delete|audit', description: 'Store and rotate external API keys in the zero-leak vault with host allowlists and rate limits' },
-  { cmd: 'exorig tool list / call <name> <METHOD> <path>', description: 'Discover and call authorized external APIs from cloud agents without ever exposing raw secrets' },
+  { cmd: 'exorig tool list / guide / call / run', description: 'Discover external APIs, read usage guides, call endpoints, or run async queue jobs with automatic media download' },
   { cmd: 'exorig account overview --json', description: 'Read-only global machine cap, monthly spend, and cross-project rollups' },
   { cmd: 'exorig desktop open <id> [--no-browser]', description: 'Open an interactive Windows GPU remote desktop session in your browser (alias: dcv open)' },
   { cmd: 'exorig checkpoint list / export', description: 'Inspect checkpoints and open GitHub Pull Requests on exorig/cp-* branches' },

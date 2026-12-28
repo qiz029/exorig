@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/exorig/cli/internal/api"
 )
@@ -168,6 +169,8 @@ func runConnectorAdd(ctx context.Context, args []string, deps Dependencies) erro
 	fs.Var(&projectIDs, "project", "Restrict connector to project ID (repeatable; omit for all projects)")
 	rpm := fs.Int("rpm", 0, "Rate limit in requests per minute")
 	dailyLimit := fs.Int("daily-limit", 0, "Daily call limit (UTC)")
+	guide := fs.String("guide", "", "Optional custom markdown usage guide for agents")
+	guideFile := fs.String("guide-file", "", "Optional file path to read custom usage guide markdown from")
 	disable := fs.Bool("disable", false, "Create connector in disabled state")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
@@ -197,6 +200,17 @@ func runConnectorAdd(ctx context.Context, args []string, deps Dependencies) erro
 	if secret == "" {
 		return errors.New("a secret is required via --secret-stdin, --secret-env VAR, or --secret")
 	}
+	if *guide != "" && *guideFile != "" {
+		return errors.New("specify either --guide or --guide-file, not both")
+	}
+	resolvedGuide := strings.TrimSpace(*guide)
+	if *guideFile != "" {
+		gb, gerr := os.ReadFile(*guideFile)
+		if gerr != nil {
+			return fmt.Errorf("read --guide-file: %w", gerr)
+		}
+		resolvedGuide = strings.TrimSpace(string(gb))
+	}
 
 	enabled := !*disable
 	client, _, err := loadAuthenticatedClient(ctx, deps)
@@ -218,6 +232,7 @@ func runConnectorAdd(ctx context.Context, args []string, deps Dependencies) erro
 		ProjectIDs:     normalizeBoardPaths([]string(projectIDs)),
 		RateLimitRPM:   *rpm,
 		DailyCallLimit: *dailyLimit,
+		UsageGuide:     resolvedGuide,
 	})
 	if err != nil {
 		return err
@@ -242,6 +257,8 @@ func runConnectorUpdate(ctx context.Context, args []string, deps Dependencies) e
 	fs.Var(&projectIDs, "project", "Replace allowed project IDs (repeatable)")
 	rpm := fs.Int("rpm", -1, "Update requests-per-minute limit")
 	dailyLimit := fs.Int("daily-limit", -1, "Update daily call limit")
+	guide := fs.String("guide", "", "Update custom markdown usage guide for agents")
+	guideFile := fs.String("guide-file", "", "Update custom usage guide from markdown file")
 	enable := fs.Bool("enable", false, "Enable connector")
 	disable := fs.Bool("disable", false, "Disable connector")
 	rotateStdin := fs.Bool("rotate-secret-stdin", false, "Rotate secret reading from stdin (never echoed)")
@@ -255,10 +272,13 @@ func runConnectorUpdate(ctx context.Context, args []string, deps Dependencies) e
 		name = strings.TrimSpace(fs.Arg(0))
 	}
 	if name == "" {
-		return errors.New("usage: exorig connector update <name> [--enable|--disable] [--rpm N] [--daily-limit N] [--rotate-secret-stdin|--rotate-secret-env VAR] [--json]")
+		return errors.New("usage: exorig connector update <name> [--enable|--disable] [--rpm N] [--daily-limit N] [--guide ...|--guide-file ...] [--rotate-secret-stdin|--rotate-secret-env VAR] [--json]")
 	}
 	if *enable && *disable {
 		return errors.New("cannot specify both --enable and --disable")
+	}
+	if *guide != "" && *guideFile != "" {
+		return errors.New("specify either --guide or --guide-file, not both")
 	}
 
 	explicit := map[string]bool{}
@@ -278,6 +298,17 @@ func runConnectorUpdate(ctx context.Context, args []string, deps Dependencies) e
 	if explicit["desc"] {
 		d := strings.TrimSpace(*desc)
 		req.Description = &d
+	}
+	if *guideFile != "" {
+		gb, gerr := os.ReadFile(*guideFile)
+		if gerr != nil {
+			return fmt.Errorf("read --guide-file: %w", gerr)
+		}
+		g := strings.TrimSpace(string(gb))
+		req.UsageGuide = &g
+	} else if explicit["guide"] {
+		g := strings.TrimSpace(*guide)
+		req.UsageGuide = &g
 	}
 	if *enable {
 		b := true
@@ -381,16 +412,192 @@ func runConnectorAudit(ctx context.Context, args []string, deps Dependencies) er
 
 func runTool(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("tool requires a subcommand: list | call")
+		return errors.New("tool requires a subcommand: list | guide | call | run")
 	}
 	switch args[0] {
 	case "list", "ls":
 		return runToolList(ctx, args[1:], deps)
+	case "guide":
+		return runToolGuide(ctx, args[1:], deps)
 	case "call":
 		return runToolCall(ctx, args[1:], deps)
+	case "run":
+		return runToolRun(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown tool subcommand %q (expected list or call)", args[0])
+		return fmt.Errorf("unknown tool subcommand %q (expected list, guide, call, or run)", args[0])
 	}
+}
+
+func runToolGuide(ctx context.Context, args []string, deps Dependencies) error {
+	name, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("tool guide", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if name == "" && fs.NArg() > 0 {
+		name = strings.TrimSpace(fs.Arg(0))
+	}
+	if name == "" {
+		return errors.New("usage: exorig tool guide <connector> [--json]")
+	}
+	client, err := loadBoardClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	guide, err := client.GetToolGuide(ctx, name)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, guide)
+	}
+	fmt.Fprintf(deps.Out, "# Tool Guide: %s (%s)\nDefault host: %s | Allowed hosts: %s\n\n%s\n",
+		guide.Name, guide.Template, guide.DefaultHost, strings.Join(guide.AllowedHosts, ", "), strings.TrimSpace(guide.UsageGuide))
+	return nil
+}
+
+func splitToolRunArgs(args []string) (positionals []string, flagArgs []string) {
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			return positionals, args[i:]
+		}
+		positionals = append(positionals, args[i])
+		if len(positionals) == 2 {
+			return positionals, args[i+1:]
+		}
+	}
+	return positionals, nil
+}
+
+func runToolRun(ctx context.Context, args []string, deps Dependencies) error {
+	pos, flagArgs := splitToolRunArgs(args)
+	fs := flag.NewFlagSet("tool run", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	data := fs.String("data", "", "Optional JSON request payload")
+	dataFile := fs.String("data-file", "", "Optional file path to read JSON request payload from")
+	host := fs.String("host", "", "Optional target host override (defaults to connector default_host, or fal.run with --sync)")
+	syncMode := fs.Bool("sync", false, "Run synchronously without async queue polling")
+	pollInterval := fs.Duration("poll-interval", 2*time.Second, "Polling interval for async jobs")
+	timeout := fs.Duration("timeout", 10*time.Minute, "Maximum total wait time for async jobs")
+	saveDir := fs.String("save-dir", "", "Optional directory to download returned media outputs into (no ExoRig auth sent to CDN)")
+	uploadArtifact := fs.Bool("upload-artifact", false, "When --save-dir is set, upload each downloaded media file to ExoRig Artifacts")
+	workerID := fs.String("worker", "", "Optional worker ID for --upload-artifact (defaults to EXORIG_WORKER_ID)")
+	asJSON := fs.Bool("json", deps.JSON, "Output structured JSON result")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	for _, extra := range fs.Args() {
+		pos = append(pos, extra)
+	}
+	if len(pos) < 2 {
+		return errors.New("usage: exorig tool run <connector> <endpoint-path> [--data '<json>' | --data-file <f>] [--host <h>] [--sync] [--poll-interval 2s] [--timeout 10m] [--save-dir <dir>] [--upload-artifact] [--json]")
+	}
+	connector := strings.TrimSpace(pos[0])
+	endpoint := strings.TrimSpace(pos[1])
+
+	if *data != "" && *dataFile != "" {
+		return errors.New("specify either --data or --data-file, not both")
+	}
+	var body []byte
+	if *dataFile != "" {
+		b, err := os.ReadFile(*dataFile)
+		if err != nil {
+			return fmt.Errorf("read --data-file: %w", err)
+		}
+		body = b
+	} else if *data != "" {
+		body = []byte(*data)
+	}
+
+	client, err := loadBoardClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, runErr := client.RunToolAsync(ctx, api.ToolRunOptions{
+		Connector:    connector,
+		Endpoint:     endpoint,
+		Body:         body,
+		TargetHost:   strings.TrimSpace(*host),
+		Sync:         *syncMode,
+		PollInterval: *pollInterval,
+		Timeout:      *timeout,
+		SaveDir:      strings.TrimSpace(*saveDir),
+		MediaClient:  deps.HTTPClient,
+	})
+
+	var uploadedArtifacts []map[string]any
+	if runErr == nil && *uploadArtifact && len(res.SavedFiles) > 0 {
+		wid := firstNonEmptyStr(*workerID, deps.Getenv("EXORIG_WORKER_ID"))
+		if wid == "" {
+			return errors.New("--upload-artifact requires --worker <worker-id> or EXORIG_WORKER_ID")
+		}
+		uploadClient := client
+		if authClient, _, aerr := loadAuthenticatedClient(ctx, deps); aerr == nil {
+			uploadClient = authClient
+		}
+		for _, sf := range res.SavedFiles {
+			f, ferr := os.Open(sf.LocalPath)
+			if ferr != nil {
+				return fmt.Errorf("open saved media %s for upload: %w", sf.LocalPath, ferr)
+			}
+			ct := sf.ContentType
+			if ct == "" {
+				ct = detectArtifactContentType(sf.Filename)
+			}
+			presigned, perr := uploadClient.PresignWorkerArtifact(ctx, wid, api.PresignArtifactRequest{
+				Filename:    sf.Filename,
+				ContentType: ct,
+			})
+			if perr != nil {
+				f.Close()
+				return perr
+			}
+			uploadCT := presigned.ContentType
+			if uploadCT == "" {
+				uploadCT = ct
+			}
+			uerr := uploadClient.UploadToPresignedURL(ctx, presigned.UploadURL, uploadCT, f, sf.SizeBytes)
+			f.Close()
+			if uerr != nil {
+				return uerr
+			}
+			uploadedArtifacts = append(uploadedArtifacts, map[string]any{
+				"worker_id": wid,
+				"key":       presigned.Key,
+				"filename":  presigned.Filename,
+				"size":      sf.SizeBytes,
+			})
+		}
+	}
+
+	if *asJSON {
+		out := map[string]any{
+			"result": res,
+		}
+		if len(uploadedArtifacts) > 0 {
+			out["uploaded_artifacts"] = uploadedArtifacts
+		}
+		if res != nil {
+			_ = writeJSON(deps.Out, out)
+		}
+	} else if res != nil {
+		if res.Data != nil {
+			if b, merr := json.MarshalIndent(res.Data, "", "  "); merr == nil {
+				fmt.Fprintln(deps.Out, string(b))
+			}
+		} else if res.RawBody != "" {
+			fmt.Fprintln(deps.Out, res.RawBody)
+		}
+		for _, sf := range res.SavedFiles {
+			fmt.Fprintf(deps.Out, "Saved media: %s (%d bytes)\n", sf.LocalPath, sf.SizeBytes)
+		}
+		for _, ua := range uploadedArtifacts {
+			fmt.Fprintf(deps.Out, "Uploaded artifact: %s (key=%s)\n", ua["filename"], ua["key"])
+		}
+	}
+	return runErr
 }
 
 func runToolList(ctx context.Context, args []string, deps Dependencies) error {

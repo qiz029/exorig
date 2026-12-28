@@ -73,14 +73,17 @@ RUN apt-get update && \
     npm cache clean --force && \
     rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm
 
-# Install compiled Go binaries
+# Install compiled Go binaries and non-clobbering MCP bootstrap entrypoint
 COPY --from=go-builder --chmod=0755 /out/exorig-sidecar /usr/local/bin/exorig-sidecar
 COPY --from=go-builder --chmod=0755 /out/exorig /usr/local/bin/exorig
+COPY --chmod=0755 infra/images/worker-linux/exorig-worker-entrypoint.sh /usr/local/bin/exorig-worker-entrypoint.sh
 
-# Create non-root runtime user exorig (UID/GID 1000) and writable workspace/scratch dirs
+# Create non-root runtime user exorig (UID/GID 1000), writable workspace/scratch dirs,
+# and pre-register `exorig mcp` for Claude Code (~/.claude.json) and Codex (~/.codex/config.toml).
 RUN groupadd --gid 1000 exorig && \
     useradd --uid 1000 --gid 1000 --home-dir /home/exorig --create-home --shell /bin/bash exorig && \
-    mkdir -p /workspace /scratch /home/exorig/.config /home/exorig/.local/share && \
+    mkdir -p /workspace /scratch /home/exorig/.config /home/exorig/.local/share /home/exorig/.claude /home/exorig/.codex && \
+    HOME=/home/exorig /usr/local/bin/exorig-worker-entrypoint.sh --init-only && \
     chown -R exorig:exorig /workspace /scratch /home/exorig && \
     chmod 0755 /workspace /scratch
 
@@ -95,5 +98,5 @@ EXPOSE 9443
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${EXORIG_SIDECAR_PORT}/healthz" || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/exorig-worker-entrypoint.sh"]
 CMD ["exorig-sidecar", "serve", "--port", "9443", "--workspace", "/workspace", "--scratch", "/scratch"]

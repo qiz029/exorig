@@ -131,7 +131,7 @@ const SAMPLE_CONNECTOR: ConnectorRecord = {
   template: 'fal',
   description: 'Hosted inference API',
   default_host: 'queue.fal.run',
-  allowed_hosts: ['fal.run', 'queue.fal.run', 'rest.alpha.fal.ai'],
+  allowed_hosts: ['queue.fal.run', 'fal.run', 'api.fal.ai', 'rest.alpha.fal.ai'],
   auth_scheme: 'header',
   header_name: 'Authorization',
   header_prefix: 'Key ',
@@ -175,11 +175,14 @@ describe('Wave 29 Zero-Leak Secret Store & Agent Tool Proxy UI', () => {
       daily_call_limit: input.daily_call_limit ?? 1000,
       secret_hint: `••••${input.secret.slice(-4)}`,
     }));
-    const onUpdateConnector = vi.fn(async (name: string, input: { enabled?: boolean }) => ({
-      ...SAMPLE_CONNECTOR,
-      name,
-      enabled: input.enabled ?? SAMPLE_CONNECTOR.enabled,
-    }));
+    const onUpdateConnector = vi.fn(
+      async (name: string, input: { enabled?: boolean; usage_guide?: string }) => ({
+        ...SAMPLE_CONNECTOR,
+        name,
+        enabled: input.enabled ?? SAMPLE_CONNECTOR.enabled,
+        usage_guide: input.usage_guide ?? SAMPLE_CONNECTOR.usage_guide,
+      }),
+    );
     const onDeleteConnector = vi.fn(async () => {});
     const onFetchAudit = vi.fn(async () => SAMPLE_AUDIT);
 
@@ -206,7 +209,38 @@ describe('Wave 29 Zero-Leak Secret Store & Agent Tool Proxy UI', () => {
 
     const fullText = textContentOf(tree);
     expect(fullText).toContain('••••9876');
-    expect(fullText).toContain('exorig tool call fal POST /fal-ai/flux/schnell');
+    expect(fullText).toContain('api.fal.ai');
+    expect(fullText).toContain('exorig tool guide fal');
+    expect(fullText).toContain('exorig tool run fal fal-ai/flux/schnell');
+
+    // Expand and save Usage Guide on configured connector card
+    const guideBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && textContentOf(el).includes('Usage Guide'),
+    )[0];
+    (guideBtn.props.onClick as () => void)();
+    tree = harness.render();
+
+    const guideTextarea = findElements(
+      tree,
+      (el) => el.type === 'textarea' && el.props['aria-label'] === 'Usage guide for fal',
+    )[0];
+    (guideTextarea.props.onChange as (e: { target: { value: string } }) => void)({
+      target: { value: 'Use api.fal.ai to list models' },
+    });
+    tree = harness.render();
+
+    const guideForm = findElements(
+      tree,
+      (el) => el.props['data-testid'] === 'connector-guide-editor-fal',
+    )[0];
+    await (guideForm.props.onSubmit as (e: { preventDefault: () => void }) => Promise<void>)({
+      preventDefault: () => {},
+    });
+    expect(onUpdateConnector).toHaveBeenCalledWith('fal', {
+      usage_guide: 'Use api.fal.ai to list models',
+    });
+    tree = harness.render();
 
     // Open fal template modal and verify masked password + text/numeric rate limit inputs
     const falTplBtn = findElements(
@@ -298,6 +332,15 @@ describe('Wave 29 Zero-Leak Secret Store & Agent Tool Proxy UI', () => {
       if (url.includes('/audit')) {
         return okJson({ entries: SAMPLE_AUDIT });
       }
+      if (url.endsWith('/api/v1/tools/fal/guide')) {
+        return okJson({
+          name: 'fal',
+          template: 'fal',
+          default_host: 'queue.fal.run',
+          allowed_hosts: ['queue.fal.run', 'fal.run', 'api.fal.ai'],
+          usage_guide: 'Query /v1/models on api.fal.ai',
+        });
+      }
       if (url.endsWith('/api/v1/tools')) {
         return okJson({
           tools: [
@@ -331,6 +374,8 @@ describe('Wave 29 Zero-Leak Secret Store & Agent Tool Proxy UI', () => {
 
     const tools = await client.listTools();
     expect(tools[0].default_host).toBe('queue.fal.run');
+    const guide = await client.getToolGuide('fal');
+    expect(guide.usage_guide).toContain('api.fal.ai');
     expect(calls.some((c) => c.includes('/api/v1/connectors/fal/audit?limit=25'))).toBe(true);
   });
 });

@@ -1488,3 +1488,115 @@ func TestMCPWave29ToolListToolCallAndConnectorList(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPWave291ToolGuideAndToolRun(t *testing.T) {
+	var cdnAuth string
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("IMG"))
+	}))
+	defer cdnSrv.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tools/fal/guide":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":          "fal",
+				"template":      "fal",
+				"default_host":  "queue.fal.run",
+				"allowed_hosts": []string{"queue.fal.run", "fal.run", "api.fal.ai"},
+				"usage_guide":   "Use api.fal.ai for model discovery",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/schnell":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"request_id":   "mcp-q-1",
+				"status":       "IN_QUEUE",
+				"status_url":   "https://queue.fal.run/fal-ai/flux/requests/mcp-q-1/status",
+				"response_url": "https://queue.fal.run/fal-ai/flux/requests/mcp-q-1",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/requests/mcp-q-1/status":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETED"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/requests/mcp-q-1":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"images": []map[string]any{{"url": cdnSrv.URL + "/mcp.png"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing.json"),
+		HTTPClient:    srv.Client(),
+		Getenv: func(k string) string {
+			switch k {
+			case "EXORIG_BOARD_TOKEN":
+				return "exb_mcp_worker"
+			case "EXORIG_BOARD_API_URL":
+				return srv.URL
+			default:
+				return ""
+			}
+		},
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	for _, want := range []string{"exorig_tool_guide", "exorig_tool_run"} {
+		if !strings.Contains(toolsResp, want) {
+			t.Fatalf("expected %s in tools/list", want)
+		}
+	}
+
+	gResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "exorig_tool_guide", "arguments": map[string]any{"connector": "fal"}},
+	})
+	if strings.Contains(gResp, `"isError":true`) || !strings.Contains(gResp, "api.fal.ai") {
+		t.Fatalf("exorig_tool_guide failed: %s", gResp)
+	}
+
+	saveDir := filepath.Join(t.TempDir(), "mcp-fal")
+	rResp := send(map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name": "exorig_tool_run",
+			"arguments": map[string]any{
+				"connector":        "fal",
+				"endpoint":         "fal-ai/flux/schnell",
+				"data":             `{"prompt":"test"}`,
+				"poll_interval_ms": 50,
+				"save_dir":         saveDir,
+			},
+		},
+	})
+	if strings.Contains(rResp, `"isError":true`) || !strings.Contains(rResp, "01-mcp.png") {
+		t.Fatalf("exorig_tool_run failed: %s", rResp)
+	}
+	if cdnAuth != "" {
+		t.Fatalf("expected no Authorization header on CDN download, got %q", cdnAuth)
+	}
+
+	_ = inW.Close()
+}

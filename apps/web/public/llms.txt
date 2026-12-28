@@ -91,7 +91,9 @@ claude mcp add exorig -- exorig mcp
 - `exorig_board_lock_release` — Release exclusive board path locks
 - `exorig_board_round` — Start, pause, resume, or set budget for a project board round
 - `exorig_tool_list` — List enabled external API tool connectors authorized for the current project (zero secrets; auto-authenticates inside cloud workers)
+- `exorig_tool_guide` — Fetch the usage guide (model search, pricing/usage endpoints, examples) for an authorized external API tool
 - `exorig_tool_call` — Call an authorized external API (e.g. `fal`, `openai`, `replicate`, `elevenlabs`, `custom`) through the zero-leak Hub proxy
+- `exorig_tool_run` — Submit an async external API job, auto-poll queue status/response via proxy, and optionally download media outputs into `save_dir`
 - `exorig_connector_list` — List workspace external API connectors with non-secret metadata, masked secret hints, rate limits, and daily usage (owner/foreman)
 - `exorig_account_overview` — Read-only cross-project board and global machine cap summary
 
@@ -182,7 +184,9 @@ exorig connector update fal --enable|--disable [--rotate-secret-stdin] --json
 exorig connector audit fal --limit 50 --json
 exorig connector delete fal --json
 exorig tool list --json
-exorig tool call fal POST /fal-ai/flux/schnell --data '{"prompt":"Studio photo"}' --json
+exorig tool guide fal
+exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.ai --json
+exorig tool run fal fal-ai/flux/schnell --data '{"prompt":"Studio photo"}' --save-dir /tmp/fal-out --json
 
 # Self-upgrade & embedded skill management
 exorig version --json

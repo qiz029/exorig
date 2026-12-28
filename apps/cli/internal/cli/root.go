@@ -219,7 +219,9 @@ Commands:
   board round start|pause|resume|budget  Manage project rounds and per-round USD spend caps
   connector templates|list|add|update|delete|audit  Manage zero-leak external API tool connectors (owner/foreman)
   tool list [--json]                   List authorized external API tools (auto-auths inside workers)
+  tool guide <name> [--json]           Read the usage guide (model discovery, pricing, examples) for a tool
   tool call <name> <METHOD> <path>     Call an external API through the zero-leak tool proxy (auto-auths inside workers)
+  tool run <name> <endpoint> [flags]   Submit async tool job, auto-poll via proxy, and optionally download media (--save-dir)
   account overview [--json]            Read-only global machine cap & cross-project board rollups
   skill install [flags]                Install/sync embedded exorig-setup Skill to agent directories
   skill status                         Check embedded Skill sync status across agent directories

@@ -248,3 +248,184 @@ func TestCLIWave29ConnectorsAndZeroLeakWorkerToolProxy(t *testing.T) {
 		t.Fatalf("expected response written to --output file, err=%v bytes=%q", err, string(savedBytes))
 	}
 }
+
+func TestCLIWave291ToolGuideAsyncRunMediaDownloadZeroLeakAndCustomGuide(t *testing.T) {
+	var cdnSawAuthHeader string
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnSawAuthHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("PNG_FAKE_BYTES"))
+	}))
+	defer cdnSrv.Close()
+
+	var uploadSawBytes []byte
+	uploadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uploadSawBytes, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer uploadSrv.Close()
+
+	var createdGuide string
+	var updatedGuide string
+	pollCount := 0
+	var statusHost string
+	var responseHost string
+
+	hubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/connectors":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			createdGuide, _ = body["usage_guide"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"connector": map[string]any{"name": "fal", "template": "fal", "default_host": "queue.fal.run", "enabled": true, "secret_hint": "••••1111", "usage_guide": createdGuide},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/connectors/fal":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			updatedGuide, _ = body["usage_guide"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"connector": map[string]any{"name": "fal", "template": "fal", "default_host": "queue.fal.run", "enabled": true, "secret_hint": "••••1111", "usage_guide": updatedGuide},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tools/fal/guide":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name":          "fal",
+				"template":      "fal",
+				"default_host":  "queue.fal.run",
+				"allowed_hosts": []string{"queue.fal.run", "fal.run", "api.fal.ai"},
+				"usage_guide":   "Search models via --host api.fal.ai and run via exorig tool run fal",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/schnell":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"request_id":   "req-q-1",
+				"status":       "IN_QUEUE",
+				"status_url":   "https://queue.fal.run/fal-ai/flux/requests/req-q-1/status",
+				"response_url": "https://queue.fal.run/fal-ai/flux/requests/req-q-1",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/requests/req-q-1/status":
+			statusHost = r.Header.Get("X-Exorig-Target-Host")
+			pollCount++
+			w.Header().Set("Content-Type", "application/json")
+			if pollCount == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "IN_PROGRESS"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "COMPLETED"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/tool-proxy/fal/fal-ai/flux/requests/req-q-1":
+			responseHost = r.Header.Get("X-Exorig-Target-Host")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"images": []map[string]any{
+					{"url": cdnSrv.URL + "/render-01.png"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-w291/artifacts/presign":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"upload_url":   uploadSrv.URL + "/put",
+				"key":          "tenants/t/workers/wrk-w291/01-render-01.png",
+				"filename":     "01-render-01.png",
+				"content_type": "image/png",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hubSrv.Close()
+
+	// 1. Operator --guide-file & --guide
+	ownerSession := filepath.Join(t.TempDir(), "owner.json")
+	if err := config.SaveSession(ownerSession, &config.Session{
+		AccessToken: "tok-owner-291",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-291",
+		Email:       "owner@example.com",
+		APIBaseURL:  hubSrv.URL,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	guidePath := filepath.Join(t.TempDir(), "guide.md")
+	if err := os.WriteFile(guidePath, []byte("Custom file guide"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := Execute(context.Background(), []string{"connector", "add", "fal", "--template", "fal", "--secret-stdin", "--guide-file", guidePath}, Dependencies{
+		In:          strings.NewReader("fal_key_1111\n"),
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: ownerSession,
+		HTTPClient:  hubSrv.Client(),
+		Getenv:      func(string) string { return "" },
+	}); err != nil || createdGuide != "Custom file guide" {
+		t.Fatalf("connector add --guide-file failed: err=%v guide=%q", err, createdGuide)
+	}
+	out.Reset()
+	if err := Execute(context.Background(), []string{"connector", "update", "fal", "--guide", "Updated inline guide"}, Dependencies{
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: ownerSession,
+		HTTPClient:  hubSrv.Client(),
+		Getenv:      func(string) string { return "" },
+	}); err != nil || updatedGuide != "Updated inline guide" {
+		t.Fatalf("connector update --guide failed: err=%v guide=%q", err, updatedGuide)
+	}
+
+	// 2. Worker auto-auth: exorig tool guide fal + exorig tool run fal ... --save-dir --upload-artifact
+	missingSession := filepath.Join(t.TempDir(), "none.json")
+	workerEnv := func(k string) string {
+		switch k {
+		case "EXORIG_BOARD_TOKEN":
+			return "exb_worker_291"
+		case "EXORIG_BOARD_API_URL":
+			return hubSrv.URL
+		case "EXORIG_WORKER_ID":
+			return "wrk-w291"
+		default:
+			return ""
+		}
+	}
+	out.Reset()
+	if err := Execute(context.Background(), []string{"tool", "guide", "fal"}, Dependencies{
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: missingSession,
+		HTTPClient:  hubSrv.Client(),
+		Getenv:      workerEnv,
+	}); err != nil || !strings.Contains(out.String(), "api.fal.ai") {
+		t.Fatalf("tool guide failed: err=%v out=%s", err, out.String())
+	}
+
+	saveDir := filepath.Join(t.TempDir(), "fal-out")
+	out.Reset()
+	if err := Execute(context.Background(), []string{
+		"tool", "run", "fal", "fal-ai/flux/schnell",
+		"--data", `{"prompt":"studio"}`,
+		"--poll-interval", "10ms",
+		"--timeout", "10s",
+		"--save-dir", saveDir,
+		"--upload-artifact",
+		"--json",
+	}, Dependencies{
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: missingSession,
+		HTTPClient:  hubSrv.Client(),
+		Getenv:      workerEnv,
+	}); err != nil {
+		t.Fatalf("tool run failed: err=%v out=%s", err, out.String())
+	}
+	if pollCount != 2 || statusHost != "queue.fal.run" || responseHost != "queue.fal.run" {
+		t.Fatalf("expected 2 proxy polls on queue.fal.run, got polls=%d statusHost=%q respHost=%q", pollCount, statusHost, responseHost)
+	}
+	if cdnSawAuthHeader != "" {
+		t.Fatalf("SECURITY VIOLATION: CDN download must NEVER receive Authorization header, got %q", cdnSawAuthHeader)
+	}
+	savedFile := filepath.Join(saveDir, "01-render-01.png")
+	b, err := os.ReadFile(savedFile)
+	if err != nil || string(b) != "PNG_FAKE_BYTES" {
+		t.Fatalf("expected downloaded media at %s, err=%v bytes=%q", savedFile, err, string(b))
+	}
+	if string(uploadSawBytes) != "PNG_FAKE_BYTES" {
+		t.Fatalf("expected --upload-artifact to upload saved bytes, got %q", string(uploadSawBytes))
+	}
+}

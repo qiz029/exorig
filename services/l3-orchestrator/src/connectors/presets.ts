@@ -39,14 +39,35 @@ export const CONNECTOR_TEMPLATES: readonly ConnectorTemplate[] = [
     id: 'fal',
     name: 'fal.ai',
     description:
-      'Serverless generative media inference API (queue, sync, and status endpoints).',
+      'Serverless generative media inference API (queue, sync, and platform catalog/pricing endpoints).',
     default_host: 'queue.fal.run',
-    allowed_hosts: ['fal.run', 'queue.fal.run', 'rest.alpha.fal.ai'],
+    allowed_hosts: [
+      'queue.fal.run',
+      'fal.run',
+      'api.fal.ai',
+      'rest.alpha.fal.ai',
+    ],
     auth_scheme: 'header',
     header_name: 'Authorization',
     header_prefix: 'Key ',
     example_call:
-      'exorig tool call fal POST /fal-ai/flux/schnell --data \'{"prompt":"architectural concrete atrium"}\'',
+      'exorig tool run fal fal-ai/flux/schnell --data \'{"prompt":"architectural concrete atrium"}\' --save-dir /tmp/fal-out',
+    usage_guide: [
+      '# fal.ai Connector Usage Guide',
+      '',
+      '- **Zero-leak auth**: NEVER look for or ask for `FAL_KEY`. Hub injects authentication automatically. Always call via `exorig tool ...` or `$EXORIG_BOARD_API_URL/api/v1/tool-proxy/fal/...` with `Authorization: Bearer $EXORIG_BOARD_TOKEN`.',
+      '- **Search / list models & OpenAPI schemas**:',
+      '  - `exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.ai`',
+      '  - `exorig tool call fal GET "/v1/models?category=text-to-image" --host api.fal.ai`',
+      '  - `exorig tool call fal GET "/v1/models?endpoint_id=fal-ai/flux/schnell&expand=openapi-3.0" --host api.fal.ai`',
+      '- **Check pricing & account usage**:',
+      '  - `exorig tool call fal GET "/v1/models/pricing?endpoint_id=fal-ai/flux/schnell" --host api.fal.ai`',
+      '  - `exorig tool call fal GET "/v1/models/usage" --host api.fal.ai`',
+      '  - `exorig tool call fal GET "/v1/models/analytics" --host api.fal.ai`',
+      '- **Run any model (async queue auto-poll + media download)**:',
+      '  - `exorig tool run fal <endpoint-id> --data \'{...}\' --save-dir /tmp/fal-out [--upload-artifact]`',
+      '  - For fast synchronous endpoints: `exorig tool run fal <endpoint-id> --sync --host fal.run --data \'{...}\' --save-dir /tmp/fal-out`',
+    ].join('\n'),
   },
   {
     id: 'openai',
@@ -57,6 +78,14 @@ export const CONNECTOR_TEMPLATES: readonly ConnectorTemplate[] = [
     auth_scheme: 'bearer',
     example_call:
       'exorig tool call openai POST /v1/responses --data \'{"model":"gpt-4o-mini","input":"Summarize status"}\'',
+    usage_guide: [
+      '# OpenAI Connector Usage Guide',
+      '',
+      '- **Zero-leak auth**: NEVER look for or ask for `OPENAI_API_KEY`. Always call via `exorig tool ...` or `$EXORIG_BOARD_API_URL/api/v1/tool-proxy/openai/...` with `Authorization: Bearer $EXORIG_BOARD_TOKEN`.',
+      '- **List available models**: `exorig tool call openai GET /v1/models`',
+      '- **Invoke Responses API**: `exorig tool call openai POST /v1/responses --data \'{"model":"gpt-4o-mini","input":"..."}\'`',
+      '- **Generate images / audio**: `exorig tool run openai v1/images/generations --sync --data \'{"model":"gpt-image-1","prompt":"..."}\' --save-dir /tmp/openai-out`',
+    ].join('\n'),
   },
   {
     id: 'replicate',
@@ -67,6 +96,14 @@ export const CONNECTOR_TEMPLATES: readonly ConnectorTemplate[] = [
     auth_scheme: 'bearer',
     example_call:
       'exorig tool call replicate GET /v1/predictions',
+    usage_guide: [
+      '# Replicate Connector Usage Guide',
+      '',
+      '- **Zero-leak auth**: NEVER look for or ask for `REPLICATE_API_TOKEN`. Always call via `exorig tool ...` or `$EXORIG_BOARD_API_URL/api/v1/tool-proxy/replicate/...` with `Authorization: Bearer $EXORIG_BOARD_TOKEN`.',
+      '- **Inspect model versions**: `exorig tool call replicate GET "/v1/models/<owner>/<name>"`',
+      '- **Run a prediction**: `exorig tool call replicate POST /v1/predictions --data \'{"version":"...","input":{...}}\'`',
+      '- **Poll prediction status**: `exorig tool call replicate GET "/v1/predictions/<id>"`',
+    ].join('\n'),
   },
   {
     id: 'elevenlabs',
@@ -79,6 +116,14 @@ export const CONNECTOR_TEMPLATES: readonly ConnectorTemplate[] = [
     header_prefix: '',
     example_call:
       'exorig tool call elevenlabs GET /v1/voices',
+    usage_guide: [
+      '# ElevenLabs Connector Usage Guide',
+      '',
+      '- **Zero-leak auth**: NEVER look for or ask for `ELEVENLABS_API_KEY`. Always call via `exorig tool ...` or `$EXORIG_BOARD_API_URL/api/v1/tool-proxy/elevenlabs/...` with `Authorization: Bearer $EXORIG_BOARD_TOKEN`.',
+      '- **List voices**: `exorig tool call elevenlabs GET /v1/voices`',
+      '- **List models**: `exorig tool call elevenlabs GET /v1/models`',
+      '- **Synthesize speech to file**: `exorig tool call elevenlabs POST "/v1/text-to-speech/<voice_id>" --data \'{"text":"Hello"}\' --output /tmp/speech.mp3`',
+    ].join('\n'),
   },
   {
     id: 'custom',
@@ -90,6 +135,13 @@ export const CONNECTOR_TEMPLATES: readonly ConnectorTemplate[] = [
     auth_scheme: 'bearer',
     example_call:
       'exorig tool call my-api GET /v1/status',
+    usage_guide: [
+      '# Custom HTTP Connector Usage Guide',
+      '',
+      '- **Zero-leak auth**: NEVER look for or ask for raw API keys. Always call via `exorig tool call <connector> <METHOD> <path>` (or `$EXORIG_BOARD_API_URL/api/v1/tool-proxy/<connector>/...` with `Authorization: Bearer $EXORIG_BOARD_TOKEN`).',
+      '- **Select allowlisted host**: Pass `--host <allowed-host>` (or header `X-Exorig-Target-Host`) to target any host in `allowed_hosts`.',
+      '- **Async jobs & media**: Use `exorig tool run <connector> <path> --data \'{...}\' --save-dir /tmp/out` when the endpoint returns async queue URLs or media outputs.',
+    ].join('\n'),
   },
 ];
 

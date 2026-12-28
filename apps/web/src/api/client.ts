@@ -49,6 +49,7 @@ import type {
   SteerWorkerResponse,
   TenantInvite,
   ToolDiscoveryEntry,
+  ToolGuideResponse,
   UpdateConnectorInput,
   TenantProfile,
   UpdateProjectInput,
@@ -1502,5 +1503,11 @@ export class ExoRigApiClient {
       '/api/v1/tools',
     );
     return Array.isArray(raw) ? raw : raw.tools ?? [];
+  }
+
+  async getToolGuide(name: string): Promise<ToolGuideResponse> {
+    return this.request<ToolGuideResponse>(
+      `/api/v1/tools/${encodeURIComponent(name)}/guide`,
+    );
   }
 }

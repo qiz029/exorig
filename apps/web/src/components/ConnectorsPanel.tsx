@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Copy,
   FileSearch,
@@ -52,17 +53,31 @@ const DEFAULT_TEMPLATES: Array<{
   header_name?: string;
   header_prefix?: string;
   sampleName: string;
+  usage_guide: string;
 }> = [
   {
     template: 'fal',
     label: 'fal.ai',
-    description: 'Hosted inference & media generation API (queue.fal.run / fal.run)',
+    description: 'Hosted inference, model catalog & pricing API (queue.fal.run, fal.run, api.fal.ai)',
     default_host: 'queue.fal.run',
-    allowed_hosts: ['fal.run', 'queue.fal.run', 'rest.alpha.fal.ai'],
+    allowed_hosts: ['queue.fal.run', 'fal.run', 'api.fal.ai', 'rest.alpha.fal.ai'],
     auth_scheme: 'header',
     header_name: 'Authorization',
     header_prefix: 'Key ',
     sampleName: 'fal',
+    usage_guide: [
+      'Never ask for or look for FAL_KEY — ExoRig injects credentials server-side via the tool proxy.',
+      '',
+      'Search models & schemas:',
+      '  exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.ai',
+      '',
+      'Check pricing & usage:',
+      '  exorig tool call fal GET "/v1/models/pricing?endpoint_id=fal-ai/flux/schnell" --host api.fal.ai',
+      '  exorig tool call fal GET "/v1/models/usage" --host api.fal.ai',
+      '',
+      'Run any model (auto-polls async queue + downloads media cleanly):',
+      '  exorig tool run fal fal-ai/flux/schnell --data \'{"prompt":"Studio product photo"}\' --save-dir /tmp/fal-out',
+    ].join('\n'),
   },
   {
     template: 'openai',
@@ -72,6 +87,7 @@ const DEFAULT_TEMPLATES: Array<{
     allowed_hosts: ['api.openai.com'],
     auth_scheme: 'bearer',
     sampleName: 'openai',
+    usage_guide: 'List models: exorig tool call openai GET /v1/models\nCall endpoint: exorig tool call openai POST /v1/embeddings --data \'{"model":"text-embedding-3-small","input":"hello"}\'',
   },
   {
     template: 'replicate',
@@ -81,6 +97,7 @@ const DEFAULT_TEMPLATES: Array<{
     allowed_hosts: ['api.replicate.com'],
     auth_scheme: 'bearer',
     sampleName: 'replicate',
+    usage_guide: 'List models: exorig tool call replicate GET /v1/models\nRun prediction: exorig tool run replicate /v1/predictions --data \'{"version":"...","input":{}}\' --save-dir /tmp/rep-out',
   },
   {
     template: 'elevenlabs',
@@ -92,6 +109,7 @@ const DEFAULT_TEMPLATES: Array<{
     header_name: 'xi-api-key',
     header_prefix: '',
     sampleName: 'elevenlabs',
+    usage_guide: 'List voices: exorig tool call elevenlabs GET /v1/voices\nSynthesize audio: exorig tool call elevenlabs POST /v1/text-to-speech/<voice_id> --data \'{"text":"Hello"}\' --output /tmp/out.mp3',
   },
   {
     template: 'custom',
@@ -101,23 +119,24 @@ const DEFAULT_TEMPLATES: Array<{
     allowed_hosts: [],
     auth_scheme: 'bearer',
     sampleName: 'my-api',
+    usage_guide: 'Call endpoint via proxy: exorig tool call <name> GET /v1/health',
   },
 ];
 
 function workerSnippetForConnector(conn: ConnectorRecord): string {
   if (conn.template === 'fal') {
-    return `exorig tool call ${conn.name} POST /fal-ai/flux/schnell --data '{"prompt":"Studio product photo"}'`;
+    return `exorig tool guide ${conn.name} && exorig tool run ${conn.name} fal-ai/flux/schnell --data '{"prompt":"Studio product photo"}' --save-dir /tmp/fal-out`;
   }
   if (conn.template === 'openai') {
-    return `exorig tool call ${conn.name} POST /v1/embeddings --data '{"model":"text-embedding-3-small","input":"hello"}'`;
+    return `exorig tool guide ${conn.name} && exorig tool call ${conn.name} POST /v1/embeddings --data '{"model":"text-embedding-3-small","input":"hello"}'`;
   }
   if (conn.template === 'replicate') {
-    return `exorig tool call ${conn.name} GET /v1/models`;
+    return `exorig tool guide ${conn.name} && exorig tool run ${conn.name} /v1/predictions --data '{"version":"...","input":{}}' --save-dir /tmp/out`;
   }
   if (conn.template === 'elevenlabs') {
-    return `exorig tool call ${conn.name} GET /v1/voices`;
+    return `exorig tool guide ${conn.name} && exorig tool call ${conn.name} GET /v1/voices`;
   }
-  return `exorig tool call ${conn.name} GET /v1/health`;
+  return `exorig tool guide ${conn.name} && exorig tool call ${conn.name} GET /v1/health`;
 }
 
 function formatUtcShort(ts?: string): string {
@@ -149,11 +168,13 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
   const [descDraft, setDescDraft] = useState('');
   const [secretDraft, setSecretDraft] = useState('');
   const [hostDraft, setHostDraft] = useState('queue.fal.run');
-  const [allowedHostsDraft, setAllowedHostsDraft] = useState('fal.run, queue.fal.run, rest.alpha.fal.ai');
+  const [allowedHostsDraft, setAllowedHostsDraft] = useState('queue.fal.run, fal.run, api.fal.ai, rest.alpha.fal.ai');
   const [authSchemeDraft, setAuthSchemeDraft] = useState<ConnectorAuthScheme>('header');
   const [headerNameDraft, setHeaderNameDraft] = useState('Authorization');
   const [headerPrefixDraft, setHeaderPrefixDraft] = useState('Key ');
   const [queryParamDraft, setQueryParamDraft] = useState('');
+  const [guideDraft, setGuideDraft] = useState(DEFAULT_TEMPLATES[0].usage_guide);
+  const [showAddGuide, setShowAddGuide] = useState(false);
   const [scopeAllProjects, setScopeAllProjects] = useState(true);
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [rpmDraft, setRpmDraft] = useState('60');
@@ -162,6 +183,10 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
   // Rotate secret inline state
   const [rotatingConnector, setRotatingConnector] = useState<string | null>(null);
   const [rotateSecretDraft, setRotateSecretDraft] = useState('');
+
+  // Usage guide inline view/edit state per connector
+  const [guideConnector, setGuideConnector] = useState<string | null>(null);
+  const [editGuideDraft, setEditGuideDraft] = useState('');
 
   // Audit viewer modal state
   const [auditConnector, setAuditConnector] = useState<string | null>(null);
@@ -223,6 +248,8 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
     setHeaderNameDraft(serverTpl?.header_name ?? localTpl.header_name ?? 'Authorization');
     setHeaderPrefixDraft(serverTpl?.header_prefix ?? localTpl.header_prefix ?? '');
     setQueryParamDraft(serverTpl?.query_param ?? '');
+    setGuideDraft(serverTpl?.usage_guide ?? localTpl.usage_guide);
+    setShowAddGuide(false);
     setScopeAllProjects(true);
     setSelectedProjectIds([]);
     setRpmDraft('60');
@@ -277,6 +304,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
         project_ids: scopeAllProjects ? [] : selectedProjectIds,
         rate_limit_rpm: Number.isFinite(rpmNum) && rpmNum > 0 ? rpmNum : 60,
         daily_call_limit: Number.isFinite(dailyNum) && dailyNum > 0 ? dailyNum : 1000,
+        ...(guideDraft.trim() ? { usage_guide: guideDraft.trim() } : {}),
       });
       // Immediately clear secret from component memory
       setSecretDraft('');
@@ -315,6 +343,21 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to rotate secret');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveGuideSubmit = async (e: React.FormEvent, name: string) => {
+    e.preventDefault();
+    setBusyKey(`guide:${name}`);
+    setError(null);
+    try {
+      const updated = await onUpdateConnector(name, { usage_guide: editGuideDraft.trim() });
+      setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
+      setGuideConnector(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update usage guide');
     } finally {
       setBusyKey(null);
     }
@@ -471,6 +514,9 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
               {connectors.map((conn) => {
                 const snippet = workerSnippetForConnector(conn);
                 const isRotating = rotatingConnector === conn.name;
+                const isEditingGuide = guideConnector === conn.name;
+                const defaultTplGuide =
+                  DEFAULT_TEMPLATES.find((t) => t.template === conn.template)?.usage_guide ?? '';
                 return (
                   <div
                     key={conn.name}
@@ -543,6 +589,22 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
 
                         <button
                           type="button"
+                          onClick={() => {
+                            if (isEditingGuide) {
+                              setGuideConnector(null);
+                            } else {
+                              setGuideConnector(conn.name);
+                              setEditGuideDraft(conn.usage_guide ?? defaultTplGuide);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
+                        >
+                          <BookOpen className="w-3 h-3 text-cyan-400" />
+                          Usage Guide
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={() => void handleOpenAudit(conn.name)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
                         >
@@ -595,6 +657,45 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                         >
                           Cancel
                         </button>
+                      </form>
+                    )}
+
+                    {/* Expandable / Editable Usage Guide */}
+                    {isEditingGuide && (
+                      <form
+                        data-testid={`connector-guide-editor-${conn.name}`}
+                        onSubmit={(e) => void handleSaveGuideSubmit(e, conn.name)}
+                        className="pt-2 border-t border-white/[0.07] space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-300 font-medium">
+                            Agent Usage Guide (served by <code className="font-mono text-cyan-300">exorig tool guide {conn.name}</code>)
+                          </span>
+                          <span className="text-slate-500">Never include secrets</span>
+                        </div>
+                        <textarea
+                          rows={5}
+                          aria-label={`Usage guide for ${conn.name}`}
+                          value={editGuideDraft}
+                          onChange={(e) => setEditGuideDraft(e.target.value)}
+                          className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70"
+                        />
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setGuideConnector(null)}
+                            className="px-2.5 py-1 rounded-md border border-white/[0.1] text-xs text-slate-300 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={busyKey === `guide:${conn.name}`}
+                            className="px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer"
+                          >
+                            Save Guide
+                          </button>
+                        </div>
                       </form>
                     )}
 
@@ -939,6 +1040,28 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                       })
                     )}
                   </div>
+                )}
+              </div>
+
+              {/* Expandable Agent Usage Guide */}
+              <div className="exorig-well rounded-md p-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddGuide((v) => !v)}
+                  className="w-full flex items-center justify-between text-[11px] text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <span className="font-medium">Agent Usage Guide (pre-filled from template)</span>
+                  <span className="font-mono text-cyan-400">{showAddGuide ? 'Hide' : 'Customize'}</span>
+                </button>
+                {showAddGuide && (
+                  <textarea
+                    rows={5}
+                    aria-label="Connector Usage Guide"
+                    value={guideDraft}
+                    onChange={(e) => setGuideDraft(e.target.value)}
+                    placeholder="Concise instructions for cloud agents (model search, pricing, invocation examples — never include secrets)"
+                    className="w-full px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70"
+                  />
                 )}
               </div>
 

@@ -19,7 +19,7 @@ Guide the user through setting up their ExoRig cloud workstation workspace in **
 
 You can execute every step below using either:
 - The single-binary `exorig` CLI with `--json` for machine-readable output, **or**
-- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, `exorig_tool_list`, `exorig_tool_call`, `exorig_connector_list`, and `exorig_account_overview`.
+- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, `exorig_tool_list`, `exorig_tool_guide`, `exorig_tool_call`, `exorig_tool_run`, `exorig_connector_list`, and `exorig_account_overview`.
 
 ---
 
@@ -216,17 +216,20 @@ exorig account overview --json                                              # Re
 
 ### Zero-Leak External API Tools (`fal.ai`, OpenAI, Replicate, ElevenLabs, Custom HTTP)
 
-External API keys stay encrypted inside the ExoRig Hub vault and **never enter any cloud worker machine**. Operators configure connectors once; cloud agents discover and invoke them automatically via `EXORIG_BOARD_TOKEN`:
+External API keys stay encrypted inside the ExoRig Hub vault and **never enter any cloud worker machine**.
+**Cloud agents**: NEVER ask for or look for raw keys such as `FAL_KEY` or `OPENAI_API_KEY`. Always start with `exorig tool list` and `exorig tool guide <name>` (or MCP `exorig_tool_list` / `exorig_tool_guide`) to discover authorized models, pricing, and schemas, then invoke via `exorig tool run` or `exorig tool call` (auto-authenticated via `EXORIG_BOARD_TOKEN`):
 ```bash
 # Operator setup (stdin or env var — never echoed)
 exorig connector templates --json
-exorig connector add fal --template fal --secret-stdin --rpm 60 --daily-limit 1000 --json
+exorig connector add fal --template fal --secret-stdin --rpm 60 --daily-limit 1000 [--guide-file guide.md] --json
 exorig connector list --json
-exorig connector update fal --enable|--disable [--rotate-secret-stdin] --json
+exorig connector update fal --enable|--disable [--guide "..."] [--rotate-secret-stdin] --json
 exorig connector audit fal --limit 50 --json
 
 # Cloud agent usage (works automatically inside workers with zero manual login)
 exorig tool list --json
-exorig tool call fal POST /fal-ai/flux/schnell --data '{"prompt":"Studio product photo"}' --json
-exorig tool call fal GET /fal-ai/flux/requests/<id>/status --host queue.fal.run --json
+exorig tool guide fal
+exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.ai --json
+exorig tool call fal GET "/v1/models/pricing?endpoint_id=fal-ai/flux/schnell" --host api.fal.ai --json
+exorig tool run fal fal-ai/flux/schnell --data '{"prompt":"Studio product photo"}' --save-dir /tmp/fal-out [--upload-artifact] --json
 ```
