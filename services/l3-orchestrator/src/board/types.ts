@@ -63,6 +63,17 @@ export interface BoardEvent {
   data?: Record<string, unknown>;
 }
 
+export interface BoardTaskSubmission {
+  revision: number;
+  submitted_by: string;
+  submitted_at: string;
+  summary: string;
+  branch?: string;
+  commit?: string;
+  submitted_revision?: string;
+  artifact_urls?: string[];
+}
+
 export interface BoardTask {
   task_id: string;
   tenant_id: string;
@@ -79,6 +90,9 @@ export interface BoardTask {
   lease_token?: string;
   lease_expires_at?: string;
   lease_version: number;
+  latest_revision?: number;
+  submitted_by?: string;
+  submission_history?: BoardTaskSubmission[];
   submission_summary?: string;
   summary?: string;
   branch?: string;
@@ -91,6 +105,8 @@ export interface BoardTask {
   review_note?: string;
   reviewed_by?: string;
   reviewed_at?: string;
+  approved_revision?: number;
+  approved_commit?: string;
 }
 
 export type PublicBoardTask = Omit<BoardTask, 'lease_token'>;

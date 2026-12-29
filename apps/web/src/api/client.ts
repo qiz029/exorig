@@ -1421,6 +1421,10 @@ export class ExoRigApiClient {
       decision: 'approved' | 'rejected' | 'cancelled';
       note?: string;
       reopen?: boolean;
+      revision?: number;
+      expected_revision?: number;
+      commit?: string;
+      expected_commit?: string;
       idempotency_key?: string;
     },
   ): Promise<{ task: BoardTask; event: BoardEvent; deduplicated?: boolean }> {

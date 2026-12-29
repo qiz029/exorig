@@ -293,7 +293,9 @@ describe('Wave 28 Project Coordination Board & Account Overview', () => {
       (el) => el.type === 'button' && textContentOf(el).includes('Approve'),
     )[0];
     await (approveBtn.props.onClick as () => Promise<void>)();
-    expect(onReviewTask).toHaveBeenCalledWith('prj-board', 'tsk-rev', 'approved', undefined);
+    expect(onReviewTask).toHaveBeenCalledWith('prj-board', 'tsk-rev', 'approved', undefined, {
+      commit: 'rev-12',
+    });
 
     // Open New Task modal & submit
     const newTaskBtn = findElements(

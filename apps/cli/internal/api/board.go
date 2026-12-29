@@ -40,27 +40,43 @@ type BoardEvent struct {
 	Data              map[string]any `json:"data,omitempty"`
 }
 
-type BoardTask struct {
-	TaskID            string   `json:"task_id"`
-	ProjectID         string   `json:"project_id,omitempty"`
-	Round             int      `json:"round,omitempty"`
-	Title             string   `json:"title"`
-	Description       string   `json:"description,omitempty"`
-	Status            string   `json:"status"`
-	OwnerWorkerID     string   `json:"owner_worker_id,omitempty"`
-	OwnerActorID      string   `json:"owner_actor_id,omitempty"`
-	LeaseExpiresAt    string   `json:"lease_expires_at,omitempty"`
-	Summary           string   `json:"summary,omitempty"`
+type BoardTaskSubmission struct {
+	Revision          int      `json:"revision"`
+	SubmittedBy       string   `json:"submitted_by"`
+	SubmittedAt       string   `json:"submitted_at"`
+	Summary           string   `json:"summary"`
 	Branch            string   `json:"branch,omitempty"`
 	Commit            string   `json:"commit,omitempty"`
-	BaseRevision      string   `json:"base_revision,omitempty"`
 	SubmittedRevision string   `json:"submitted_revision,omitempty"`
-	LockPaths         []string `json:"lock_paths,omitempty"`
 	ArtifactURLs      []string `json:"artifact_urls,omitempty"`
-	ReviewDecision    string   `json:"review_decision,omitempty"`
-	ReviewNote        string   `json:"review_note,omitempty"`
-	CreatedAt         string   `json:"created_at,omitempty"`
-	UpdatedAt         string   `json:"updated_at,omitempty"`
+}
+
+type BoardTask struct {
+	TaskID            string                `json:"task_id"`
+	ProjectID         string                `json:"project_id,omitempty"`
+	Round             int                   `json:"round,omitempty"`
+	Title             string                `json:"title"`
+	Description       string                `json:"description,omitempty"`
+	Status            string                `json:"status"`
+	OwnerWorkerID     string                `json:"owner_worker_id,omitempty"`
+	OwnerActorID      string                `json:"owner_actor_id,omitempty"`
+	LeaseExpiresAt    string                `json:"lease_expires_at,omitempty"`
+	Summary           string                `json:"summary,omitempty"`
+	Branch            string                `json:"branch,omitempty"`
+	Commit            string                `json:"commit,omitempty"`
+	BaseRevision      string                `json:"base_revision,omitempty"`
+	SubmittedRevision string                `json:"submitted_revision,omitempty"`
+	LatestRevision    int                   `json:"latest_revision,omitempty"`
+	SubmittedBy       string                `json:"submitted_by,omitempty"`
+	SubmissionHistory []BoardTaskSubmission `json:"submission_history,omitempty"`
+	ApprovedRevision  int                   `json:"approved_revision,omitempty"`
+	ApprovedCommit    string                `json:"approved_commit,omitempty"`
+	LockPaths         []string              `json:"lock_paths,omitempty"`
+	ArtifactURLs      []string              `json:"artifact_urls,omitempty"`
+	ReviewDecision    string                `json:"review_decision,omitempty"`
+	ReviewNote        string                `json:"review_note,omitempty"`
+	CreatedAt         string                `json:"created_at,omitempty"`
+	UpdatedAt         string                `json:"updated_at,omitempty"`
 }
 
 type BoardPathLock struct {
@@ -197,7 +213,7 @@ type BoardTaskReleaseResponse struct {
 }
 
 type BoardTaskSubmitRequest struct {
-	LeaseToken        string   `json:"lease_token"`
+	LeaseToken        string   `json:"lease_token,omitempty"`
 	Summary           string   `json:"summary"`
 	Branch            string   `json:"branch,omitempty"`
 	Commit            string   `json:"commit,omitempty"`
@@ -244,6 +260,8 @@ type BoardTaskReviewRequest struct {
 	Decision       string `json:"decision"`
 	Note           string `json:"note,omitempty"`
 	Reopen         *bool  `json:"reopen,omitempty"`
+	Revision       *int   `json:"revision,omitempty"`
+	Commit         string `json:"commit,omitempty"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 

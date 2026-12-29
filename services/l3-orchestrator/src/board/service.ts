@@ -12,6 +12,7 @@ import {
   type BoardRoundState,
   type BoardStateProjection,
   type BoardTask,
+  type BoardTaskSubmission,
   type PublicBoardPathLock,
   type PublicBoardTask,
 } from './types.js';
@@ -24,7 +25,7 @@ const MAX_LEASE_TTL_SEC = 3600;
 export function toPublicBoardTask(task: BoardTask): PublicBoardTask {
   const { lease_token: _ignored, ...pub } = task;
   const copy = structuredClone(pub);
-  if (copy.submission_summary && !copy.summary) {
+  if (copy.submission_summary) {
     copy.summary = copy.submission_summary;
   }
   return copy;
@@ -113,7 +114,7 @@ export interface ReleaseBoardTaskInput {
 }
 
 export interface SubmitBoardTaskInput {
-  lease_token: string;
+  lease_token?: string;
   summary: string;
   branch?: string;
   commit?: string;
@@ -139,6 +140,10 @@ export interface ReviewBoardTaskInput {
   decision: 'approved' | 'rejected' | 'cancelled';
   note?: string;
   reopen?: boolean;
+  revision?: number;
+  expected_revision?: number;
+  commit?: string;
+  expected_commit?: string;
   idempotency_key?: string;
 }
 
@@ -471,7 +476,22 @@ export class BoardService extends EventEmitter {
       );
     }
 
-    if (task.status !== 'open') {
+    const ownerId = actor.workerId ?? actor.actorId;
+    const canClaimRejected =
+      task.status === 'rejected' &&
+      (actor.actorRole === 'owner' ||
+        actor.actorRole === 'foreman' ||
+        (Boolean(task.submitted_by) && task.submitted_by === ownerId) ||
+        (Boolean(task.owner_worker_id) && task.owner_worker_id === ownerId));
+
+    if (task.status !== 'open' && !canClaimRejected) {
+      if (task.status === 'rejected') {
+        throw new BoardError(
+          `Only the original submitter or owner/foreman can re-claim rejected task "${taskId}"`,
+          403,
+          'not_original_submitter',
+        );
+      }
       throw new BoardError(
         `Task "${taskId}" cannot be claimed (current status: ${task.status}${task.owner_worker_id ? `, owner: ${task.owner_worker_id}` : ''})`,
         409,
@@ -483,7 +503,6 @@ export class BoardService extends EventEmitter {
     const nowIso = new Date(nowMs).toISOString();
     const expiresIso = new Date(nowMs + ttlSec * 1_000).toISOString();
     const leaseToken = `lse_${crypto.randomBytes(16).toString('hex')}`;
-    const ownerId = actor.workerId ?? actor.actorId;
 
     // Atomically acquire all lock_paths declared on task or claim request
     const requestedLockPaths = normalizeLockPaths([
@@ -814,33 +833,76 @@ export class BoardService extends EventEmitter {
       throw new BoardError(`Task "${taskId}" not found`, 404, 'not_found');
     }
 
-    // Strict fencing check: reject expired or mismatched leases!
-    if (task.status !== 'claimed' || !task.lease_token || !task.lease_expires_at) {
+    if (task.status === 'approved' || task.status === 'cancelled') {
       throw new BoardError(
-        `Task "${taskId}" cannot be submitted (status: ${task.status})`,
+        `Task "${taskId}" is already finalized (status: ${task.status})`,
         409,
-        'lease_mismatch',
-      );
-    }
-
-    const expiresMs = Date.parse(task.lease_expires_at);
-    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
-      await this.reclaimTaskIfExpired(actor.tenantId, projectId, taskId, nowMs);
-      throw new BoardError(
-        `Submission fenced: lease for task "${taskId}" has expired`,
-        409,
-        'lease_expired',
+        'task_already_finalized',
       );
     }
 
     const callerId = actor.workerId ?? actor.actorId;
-    if (
-      !input.lease_token ||
-      task.lease_token !== input.lease_token ||
-      (actor.actorRole === 'worker' && task.owner_worker_id !== callerId)
+    const isOwnerOrForeman =
+      actor.actorRole === 'owner' || actor.actorRole === 'foreman';
+    const isOriginalSubmitter =
+      (Boolean(task.submitted_by) && task.submitted_by === callerId) ||
+      (Boolean(task.owner_worker_id) && task.owner_worker_id === callerId);
+
+    if (task.status === 'claimed') {
+      // Case A: strict fencing check — require unexpired matching lease_token and matching owner
+      if (!task.lease_token || !task.lease_expires_at) {
+        throw new BoardError(
+          `Task "${taskId}" cannot be submitted (missing active lease)`,
+          409,
+          'lease_mismatch',
+        );
+      }
+
+      const expiresMs = Date.parse(task.lease_expires_at);
+      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+        await this.reclaimTaskIfExpired(actor.tenantId, projectId, taskId, nowMs);
+        throw new BoardError(
+          `Submission fenced: lease for task "${taskId}" has expired`,
+          409,
+          'lease_expired',
+        );
+      }
+
+      if (
+        !input.lease_token ||
+        task.lease_token !== input.lease_token ||
+        (actor.actorRole === 'worker' && task.owner_worker_id !== callerId)
+      ) {
+        throw new BoardError(
+          `Submission fenced: lease_token mismatch for task "${taskId}"`,
+          409,
+          'lease_mismatch',
+        );
+      }
+    } else if (task.status === 'submitted') {
+      // Case B: resubmission before review — original submitter or owner/foreman, no lease_token required
+      if (!isOriginalSubmitter && !isOwnerOrForeman) {
+        throw new BoardError(
+          `Only the original submitter or owner/foreman may resubmit task "${taskId}"`,
+          403,
+          'not_original_submitter',
+        );
+      }
+    } else if (
+      task.status === 'rejected' ||
+      (task.status === 'open' && task.review_decision === 'rejected')
     ) {
+      // Case C: direct resubmission after rejection — original submitter or owner/foreman, no re-claim required
+      if (!isOriginalSubmitter && !isOwnerOrForeman) {
+        throw new BoardError(
+          `Only the original submitter or owner/foreman may directly resubmit rejected task "${taskId}"`,
+          403,
+          'not_original_submitter',
+        );
+      }
+    } else {
       throw new BoardError(
-        `Submission fenced: lease_token mismatch for task "${taskId}"`,
+        `Task "${taskId}" cannot be submitted (status: ${task.status})`,
         409,
         'lease_mismatch',
       );
@@ -851,6 +913,20 @@ export class BoardService extends EventEmitter {
     const branch = input.branch?.trim() || undefined;
     const commit = input.commit?.trim() || undefined;
     const submittedRevision = input.submitted_revision?.trim() || undefined;
+    const nextRev = (task.latest_revision ?? 0) + 1;
+    const effectiveBranch = branch ?? task.branch;
+
+    const submissionEntry: BoardTaskSubmission = {
+      revision: nextRev,
+      submitted_by: callerId,
+      submitted_at: nowIso,
+      summary,
+      ...(effectiveBranch ? { branch: effectiveBranch } : {}),
+      ...(commit ? { commit } : {}),
+      ...(submittedRevision ? { submitted_revision: submittedRevision } : {}),
+      ...(artifactUrls ? { artifact_urls: artifactUrls } : {}),
+    };
+    const nextHistory = [...(task.submission_history ?? []), submissionEntry];
 
     const locksToRelease = (
       await this.store.listLocks(actor.tenantId, projectId)
@@ -861,14 +937,20 @@ export class BoardService extends EventEmitter {
     const updatedTask: BoardTask = {
       ...task,
       status: 'submitted',
+      owner_worker_id: task.owner_worker_id ?? callerId,
       lease_token: undefined,
       lease_expires_at: undefined,
       lease_version: task.lease_version + 1,
+      latest_revision: nextRev,
+      submitted_by: callerId,
+      submission_history: nextHistory,
       submission_summary: summary,
-      ...(branch ? { branch } : {}),
-      ...(commit ? { commit } : {}),
-      ...(submittedRevision ? { submitted_revision: submittedRevision } : {}),
+      summary,
+      branch: effectiveBranch,
+      commit,
+      submitted_revision: submittedRevision,
       ...(artifactUrls ? { artifact_urls: artifactUrls } : {}),
+      review_decision: undefined,
       updated_at: nowIso,
     };
 
@@ -889,8 +971,10 @@ export class BoardService extends EventEmitter {
         ...(artifactUrls ? { artifact_urls: artifactUrls } : {}),
         ...(idempKey ? { idempotency_key: idempKey } : {}),
         data: {
+          revision: nextRev,
+          resubmission: nextRev > 1,
           summary,
-          ...(branch ? { branch } : {}),
+          ...(effectiveBranch ? { branch: effectiveBranch } : {}),
           ...(commit ? { commit } : {}),
           ...(submittedRevision
             ? { submitted_revision: submittedRevision }
@@ -965,10 +1049,66 @@ export class BoardService extends EventEmitter {
       throw new BoardError(`Task "${taskId}" not found`, 404, 'not_found');
     }
 
+    if (decision === 'approved') {
+      const pinnedRev = input.revision ?? input.expected_revision;
+      if (pinnedRev !== undefined) {
+        if (
+          typeof pinnedRev !== 'number' ||
+          !Number.isFinite(pinnedRev) ||
+          !Number.isInteger(pinnedRev) ||
+          pinnedRev <= 0
+        ) {
+          throw new BoardError(
+            'revision must be a positive integer',
+            400,
+            'invalid_input',
+          );
+        }
+        if (
+          task.status !== 'submitted' ||
+          task.latest_revision !== pinnedRev
+        ) {
+          throw new BoardError(
+            `Approval rejected: expected revision #${pinnedRev}, but task "${taskId}" is at status="${task.status}" revision #${task.latest_revision ?? 0}`,
+            409,
+            'revision_mismatch',
+            {
+              expected_revision: pinnedRev,
+              latest_revision: task.latest_revision ?? 0,
+              status: task.status,
+            },
+          );
+        }
+      }
+
+      const pinnedCommit = (input.commit ?? input.expected_commit)?.trim();
+      if (pinnedCommit) {
+        const matchesCommit =
+          task.commit === pinnedCommit ||
+          task.submitted_revision === pinnedCommit;
+        if (task.status !== 'submitted' || !matchesCommit) {
+          throw new BoardError(
+            `Approval rejected: expected commit "${pinnedCommit}", but latest submission on task "${taskId}" has commit "${task.commit ?? task.submitted_revision ?? 'none'}"`,
+            409,
+            'revision_mismatch',
+            {
+              expected_commit: pinnedCommit,
+              latest_commit: task.commit ?? task.submitted_revision ?? null,
+              latest_revision: task.latest_revision ?? 0,
+            },
+          );
+        }
+      }
+    }
+
     const nowIso = new Date(nowMs).toISOString();
     const note = input.note?.trim() || undefined;
     const reopen = decision === 'rejected' && input.reopen !== false;
     const nextStatus = reopen ? 'open' : decision;
+    const approvedCommit =
+      decision === 'approved'
+        ? (task.commit ?? task.submitted_revision)
+        : undefined;
 
     const eventType: BoardEventType =
       decision === 'approved'
@@ -995,6 +1135,14 @@ export class BoardService extends EventEmitter {
       ...(note ? { review_note: note } : {}),
       reviewed_by: actor.actorId,
       reviewed_at: nowIso,
+      ...(decision === 'approved'
+        ? {
+            ...(task.latest_revision !== undefined
+              ? { approved_revision: task.latest_revision }
+              : {}),
+            ...(approvedCommit ? { approved_commit: approvedCommit } : {}),
+          }
+        : {}),
       updated_at: nowIso,
     };
 
@@ -1021,7 +1169,20 @@ export class BoardService extends EventEmitter {
           note ??
           `Task ${decision}${reopen ? ' (reopened for claim)' : ''}`,
         ...(idempKey ? { idempotency_key: idempKey } : {}),
-        data: { decision, reopen, ...(note ? { note } : {}) },
+        data: {
+          decision,
+          reopen,
+          ...(note ? { note } : {}),
+          ...(decision === 'approved' && task.latest_revision !== undefined
+            ? { approved_revision: task.latest_revision }
+            : {}),
+          ...(decision === 'approved' && approvedCommit
+            ? { approved_commit: approvedCommit }
+            : {}),
+          ...(decision === 'rejected' && task.latest_revision !== undefined
+            ? { rejected_revision: task.latest_revision }
+            : {}),
+        },
       }),
       {
         idempotencyKey: idempKey,

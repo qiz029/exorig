@@ -240,8 +240,8 @@ exorig board post [--project <id>] --message "..." [--corrects <seq>]       # Ap
 exorig board task create [--project <id>] --title "..." [--base-rev <rev>] [--lock <path>...] # Create open task (owner/foreman)
 exorig board task claim <task-id> [--ttl 600] [--lock <path>...] --json     # Atomically claim open task & get fenced lease_token
 exorig board task renew <task-id> --lease <token> [--ttl 600] --json        # Renew active lease
-exorig board task submit <task-id> --lease <token> --summary "..." [--rev <rev>] --json # Submit work (fenced by lease_token)
-exorig board task review <task-id> --decision approved|rejected|cancelled   # Approve/reject/cancel submission (owner/foreman)
+exorig board task submit <task-id> [--lease <token>] --summary "..." [--branch ...] [--commit <sha>] [--rev <rev>] --json # Submit work (lease required on initial claim; optional when resubmitting from submitted/rejected)
+exorig board task review <task-id> --decision approved|rejected|cancelled [--revision <N>] [--commit <sha>] [--no-reopen]   # Pin approval to revision/commit (409 on stale revision) or reject while preserving submission history
 exorig board lock acquire --path <path>... [--task <id>] [--ttl 600] --json # Atomically lock non-mergeable files exclusively
 exorig board lock release [--path <path>...] [--task <id>] [--lease <tok>]  # Release exclusive file path locks
 exorig board round start|pause|resume|budget [--budget-usd 50] --json       # Manage project rounds & round spend caps

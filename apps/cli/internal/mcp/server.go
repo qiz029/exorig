@@ -715,14 +715,14 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_board_task_submit",
-			Description: "Submit completed work for a claimed task using the valid fenced lease token (with optional submitted_revision).",
+			Description: "Submit completed work for a claimed task (lease_token required on first submit from claimed; optional when original submitter or owner/foreman resubmits from submitted or rejected).",
 			InputSchema: map[string]any{
 				"type":     "object",
-				"required": []string{"task_id", "lease_token", "summary"},
+				"required": []string{"task_id", "summary"},
 				"properties": map[string]any{
 					"project_id":         map[string]any{"type": "string"},
 					"task_id":            map[string]any{"type": "string"},
-					"lease_token":        map[string]any{"type": "string"},
+					"lease_token":        map[string]any{"type": "string", "description": "Active lease token (required for initial submit from claimed; optional for resubmissions)"},
 					"summary":            map[string]any{"type": "string"},
 					"branch":             map[string]any{"type": "string"},
 					"commit":             map[string]any{"type": "string"},
@@ -762,7 +762,7 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_board_task_review",
-			Description: "Approve, reject (optionally reopening), or cancel a submitted task (owner/foreman only).",
+			Description: "Approve (optionally pinned to submission revision and/or commit), reject (optionally reopening), or cancel a submitted task (owner/foreman only).",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"task_id", "decision"},
@@ -772,6 +772,8 @@ func (s *Server) listTools() []toolDefinition {
 					"decision":        map[string]any{"type": "string", "enum": []string{"approved", "rejected", "cancelled"}},
 					"note":            map[string]any{"type": "string"},
 					"reopen":          map[string]any{"type": "boolean"},
+					"revision":        map[string]any{"type": "integer", "description": "Pin approval to exact latest_revision number (rejects stale revisions with 409)"},
+					"commit":          map[string]any{"type": "string", "description": "Pin approval to exact commit SHA or submitted_revision"},
 					"idempotency_key": map[string]any{"type": "string"},
 				},
 			},
@@ -1833,8 +1835,8 @@ func (s *Server) dispatchBoardTool(ctx context.Context, name string, args map[st
 		tid := strings.TrimSpace(strArg(args, "task_id", ""))
 		tok := strings.TrimSpace(strArg(args, "lease_token", ""))
 		sum := strings.TrimSpace(strArg(args, "summary", ""))
-		if tid == "" || tok == "" || sum == "" {
-			return nil, errors.New("task_id, lease_token, and summary are required")
+		if tid == "" || sum == "" {
+			return nil, errors.New("task_id and summary are required")
 		}
 		return client.SubmitBoardTask(ctx, pid, tid, api.BoardTaskSubmitRequest{
 			LeaseToken:        tok,
@@ -1873,10 +1875,17 @@ func (s *Server) dispatchBoardTool(ctx context.Context, name string, args map[st
 			b := boolArg(args, "reopen", true)
 			reopenPtr = &b
 		}
+		var revPtr *int
+		if revVal := intArg(args, "revision", 0); revVal > 0 {
+			r := revVal
+			revPtr = &r
+		}
 		return client.ReviewBoardTask(ctx, pid, tid, api.BoardTaskReviewRequest{
 			Decision:       dec,
 			Note:           strArg(args, "note", ""),
 			Reopen:         reopenPtr,
+			Revision:       revPtr,
+			Commit:         strArg(args, "commit", ""),
 			IdempotencyKey: strArg(args, "idempotency_key", ""),
 		})
 	case "exorig_board_round":

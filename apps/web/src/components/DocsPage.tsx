@@ -115,7 +115,7 @@ claude mcp add exorig -- exorig mcp
 - \`exorig worker list --json\` / \`exorig worker ttl [<worker-id>] --json\` / \`exorig worker extend <worker-id> --add-minutes 120\` / \`exorig worker stop|resume|delete <worker-id>\`
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
 - \`exorig board state|read|wait|watch|post [--project <id>]\` — Per-project append-only event board (auto-authenticates inside cloud workers via \`EXORIG_BOARD_TOKEN\`)
-- \`exorig board task create|claim|renew|release|submit|review\` / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
+- \`exorig board task create|claim|renew|release|submit|review\` — Supports resubmission history (omit \`--lease\` to resubmit from \`submitted\`/\`rejected\`) & revision-pinned approval (\`--revision <N> --commit <sha>\`) / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
 - \`exorig connector templates|list|add|update|delete|audit\` / \`exorig tool list|guide|call|run\` — Zero-leak external API secret vault, dynamic usage guides & async HTTP proxy (auto-authenticates inside workers)
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
 - \`exorig skill status --json\` / \`exorig skill install --json\`

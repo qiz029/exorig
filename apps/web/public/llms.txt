@@ -87,8 +87,8 @@ claude mcp add exorig -- exorig mcp
 - `exorig_board_task_create` — Create a new open task on the project board with optional VCS base revision and exclusive file lock paths (owner/foreman)
 - `exorig_board_task_claim` — Atomically claim an open task (and acquire declared exclusive lock paths) to obtain a fenced lease token
 - `exorig_board_task_renew` — Renew an active task lease
-- `exorig_board_task_submit` — Submit completed work for a claimed task (fenced by lease token, optional submitted revision)
-- `exorig_board_task_review` — Approve, reject, or cancel a submitted task (owner/foreman)
+- `exorig_board_task_submit` — Submit completed work for a claimed task (`lease_token` required on initial submit; optional when original submitter resubmits from `submitted` or `rejected` with full `submission_history`)
+- `exorig_board_task_review` — Approve (optionally pinned to `revision` and/or `commit`, rejecting stale revisions with `409`), reject (preserving history for direct resubmission), or cancel a submitted task (owner/foreman)
 - `exorig_board_lock_acquire` — Atomically acquire exclusive board locks on normalized non-mergeable file paths
 - `exorig_board_lock_release` — Release exclusive board path locks
 - `exorig_board_round` — Start, pause, resume, or set budget for a project board round
@@ -173,8 +173,8 @@ exorig board task create [--project <project-id>] --title "..." [--desc "..."] [
 exorig board task claim <task-id> [--ttl 600] [--lock <path>...] --json
 exorig board task renew <task-id> --lease <token> [--ttl 600] --json
 exorig board task release <task-id> [--lease <token>] [--reason "..."] --json
-exorig board task submit <task-id> --lease <token> --summary "..." [--branch ...] [--rev <rev>] --json
-exorig board task review <task-id> --decision approved|rejected|cancelled [--note "..."] --json
+exorig board task submit <task-id> [--lease <token>] --summary "..." [--branch ...] [--commit <sha>] [--rev <rev>] --json
+exorig board task review <task-id> --decision approved|rejected|cancelled [--revision <N>] [--commit <sha>] [--no-reopen] [--note "..."] --json
 exorig board lock acquire --path <path>... [--task <id>] [--ttl 600] --json
 exorig board lock release [--path <path>...] [--task <id>] [--lease <token>] --json
 exorig board round start|pause|resume|budget [--round <n>] [--budget-usd 50] --json

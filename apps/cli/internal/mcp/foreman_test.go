@@ -312,3 +312,98 @@ func TestMCPP03SafePushDefaultsAndDryRun(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPP15BoardResubmissionAndRevisionPinnedReview(t *testing.T) {
+	var submitBody map[string]any
+	var reviewBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-p15/board/tasks/tsk-9/submit":
+			_ = json.NewDecoder(r.Body).Decode(&submitBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"task":  map[string]any{"task_id": "tsk-9", "status": "submitted", "latest_revision": 2},
+				"event": map[string]any{"seq": 5, "type": "task.submitted"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/projects/prj-p15/board/tasks/tsk-9/review":
+			_ = json.NewDecoder(r.Body).Decode(&reviewBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"task":  map[string]any{"task_id": "tsk-9", "status": "approved", "approved_revision": 2},
+				"event": map[string]any{"seq": 6, "type": "task.approved"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{
+		"EXORIG_BOARD_TOKEN":   "exb_p15_mcp_tok",
+		"EXORIG_BOARD_API_URL": srv.URL,
+		"EXORIG_PROJECT_ID":    "prj-p15",
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing-session.json"),
+		HTTPClient:    srv.Client(),
+		Getenv:        func(k string) string { return env[k] },
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	// Submit without lease_token (resubmission)
+	submitResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_board_task_submit",
+			"arguments": map[string]any{
+				"task_id": "tsk-9",
+				"summary": "Resubmitted rev 2 with fix",
+				"commit":  "abc9999",
+			},
+		},
+	})
+	if strings.Contains(submitResp, `"isError":true`) || submitBody["commit"] != "abc9999" {
+		t.Fatalf("unexpected exorig_board_task_submit without lease_token: resp=%s body=%+v", submitResp, submitBody)
+	}
+	if _, hasLease := submitBody["lease_token"]; hasLease {
+		t.Fatalf("expected omitted lease_token on resubmission, got %+v", submitBody)
+	}
+
+	// Review with revision + commit pin
+	reviewResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_board_task_review",
+			"arguments": map[string]any{
+				"task_id":  "tsk-9",
+				"decision": "approved",
+				"revision": 2,
+				"commit":   "abc9999",
+			},
+		},
+	})
+	if strings.Contains(reviewResp, `"isError":true`) || reviewBody["revision"] != float64(2) || reviewBody["commit"] != "abc9999" {
+		t.Fatalf("unexpected exorig_board_task_review with revision pin: resp=%s body=%+v", reviewResp, reviewBody)
+	}
+
+	_ = inW.Close()
+}

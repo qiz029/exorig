@@ -86,6 +86,10 @@ func runBoard(ctx context.Context, args []string, deps Dependencies) error {
 		return runBoardPost(ctx, args[1:], deps)
 	case "task":
 		return runBoardTask(ctx, args[1:], deps)
+	case "submit":
+		return runBoardTaskSubmit(ctx, args[1:], deps)
+	case "review":
+		return runBoardTaskReview(ctx, args[1:], deps)
 	case "lock":
 		return runBoardLock(ctx, args[1:], deps)
 	case "round":
@@ -143,6 +147,13 @@ func runBoardState(ctx context.Context, args []string, deps Dependencies) error 
 		for _, t := range allTasks {
 			owner := firstNonEmptyStr(t.OwnerWorkerID, t.OwnerActorID, "-")
 			rev := firstNonEmptyStr(t.SubmittedRevision, t.BaseRevision, "-")
+			if t.LatestRevision > 0 {
+				if rev != "-" {
+					rev = fmt.Sprintf("rev #%d (%s)", t.LatestRevision, rev)
+				} else {
+					rev = fmt.Sprintf("rev #%d", t.LatestRevision)
+				}
+			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.TaskID, t.Status, owner, fallbackStr(t.LeaseExpiresAt, "-"), rev, t.Title)
 		}
 		if err := tw.Flush(); err != nil {
@@ -558,7 +569,8 @@ func runBoardTaskSubmit(ctx context.Context, args []string, deps Dependencies) e
 	fs := flag.NewFlagSet("board task submit", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
 	projectID := fs.String("project", "", "Project ID (defaults to EXORIG_PROJECT_ID)")
-	lease := fs.String("lease", "", "Active lease token (required)")
+	lease := fs.String("lease", "", "Active lease token (required for first submit from claimed; optional when resubmitting)")
+	leaseToken := fs.String("lease-token", "", "Alias for --lease")
 	summary := fs.String("summary", "", "Summary of completed work (required)")
 	branch := fs.String("branch", "", "Optional Git branch name")
 	commit := fs.String("commit", "", "Optional Git commit SHA")
@@ -575,10 +587,10 @@ func runBoardTaskSubmit(ctx context.Context, args []string, deps Dependencies) e
 		taskID = fs.Arg(0)
 	}
 	taskID = strings.TrimSpace(taskID)
-	cleanLease := strings.TrimSpace(*lease)
+	cleanLease := firstNonEmptyStr(*lease, *leaseToken)
 	cleanSummary := strings.TrimSpace(*summary)
-	if taskID == "" || cleanLease == "" || cleanSummary == "" {
-		return errors.New(`usage: exorig board task submit <task-id> --lease <token> --summary "..." [--branch ...] [--commit ...] [--rev <rev>] [--artifact <url>...] [--project <id>] [--key <idemp>] [--json]`)
+	if taskID == "" || cleanSummary == "" {
+		return errors.New(`usage: exorig board task submit <task-id> [--lease <token>] --summary "..." [--branch ...] [--commit ...] [--rev <rev>] [--artifact <url>...] [--project <id>] [--key <idemp>] [--json]`)
 	}
 	pid, err := resolveBoardProjectID(*projectID, deps)
 	if err != nil {
@@ -603,7 +615,11 @@ func runBoardTaskSubmit(ctx context.Context, args []string, deps Dependencies) e
 	if *asJSON {
 		return writeJSON(deps.Out, res)
 	}
-	fmt.Fprintf(deps.Out, "Submitted task %s for review (seq=#%d, status=%s)\n", res.Task.TaskID, res.Event.Seq, res.Task.Status)
+	revSuffix := ""
+	if res.Task.LatestRevision > 0 {
+		revSuffix = fmt.Sprintf(", revision #%d", res.Task.LatestRevision)
+	}
+	fmt.Fprintf(deps.Out, "Submitted task %s for review (seq=#%d, status=%s%s)\n", res.Task.TaskID, res.Event.Seq, res.Task.Status, revSuffix)
 	return nil
 }
 
@@ -614,6 +630,8 @@ func runBoardTaskReview(ctx context.Context, args []string, deps Dependencies) e
 	projectID := fs.String("project", "", "Project ID (defaults to EXORIG_PROJECT_ID)")
 	decision := fs.String("decision", "", "Review decision: approved|rejected|cancelled (required)")
 	note := fs.String("note", "", "Optional review note")
+	revision := fs.Int("revision", 0, "Optional submission revision number to pin approval against (returns 409 on stale revision)")
+	commit := fs.String("commit", "", "Optional commit SHA / submitted revision to pin approval against")
 	noReopen := fs.Bool("no-reopen", false, "When rejecting, do not reopen the task")
 	idempKey := fs.String("key", "", "Optional idempotency key")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
@@ -626,10 +644,13 @@ func runBoardTaskReview(ctx context.Context, args []string, deps Dependencies) e
 	taskID = strings.TrimSpace(taskID)
 	cleanDecision := strings.TrimSpace(*decision)
 	if taskID == "" || cleanDecision == "" {
-		return errors.New(`usage: exorig board task review <task-id> --decision approved|rejected|cancelled [--note "..."] [--no-reopen] [--project <id>] [--key <idemp>] [--json]`)
+		return errors.New(`usage: exorig board task review <task-id> --decision approved|rejected|cancelled [--revision <N>] [--commit <sha>] [--note "..."] [--no-reopen] [--project <id>] [--key <idemp>] [--json]`)
 	}
 	if err := validateEnum("--decision", cleanDecision, validReviewDecisions); err != nil {
 		return err
+	}
+	if *revision < 0 {
+		return fmt.Errorf("invalid value %d for --revision (must be positive integer)", *revision)
 	}
 	pid, err := resolveBoardProjectID(*projectID, deps)
 	if err != nil {
@@ -640,10 +661,17 @@ func runBoardTaskReview(ctx context.Context, args []string, deps Dependencies) e
 		return err
 	}
 	reopen := !*noReopen
+	var revPtr *int
+	if *revision > 0 {
+		r := *revision
+		revPtr = &r
+	}
 	res, err := client.ReviewBoardTask(ctx, pid, taskID, api.BoardTaskReviewRequest{
 		Decision:       cleanDecision,
 		Note:           strings.TrimSpace(*note),
 		Reopen:         &reopen,
+		Revision:       revPtr,
+		Commit:         strings.TrimSpace(*commit),
 		IdempotencyKey: strings.TrimSpace(*idempKey),
 	})
 	if err != nil {
@@ -652,8 +680,12 @@ func runBoardTaskReview(ctx context.Context, args []string, deps Dependencies) e
 	if *asJSON {
 		return writeJSON(deps.Out, res)
 	}
-	fmt.Fprintf(deps.Out, "Reviewed task %s -> %s (status=%s, seq=#%d)\n",
-		res.Task.TaskID, cleanDecision, res.Task.Status, res.Event.Seq)
+	approvedSuffix := ""
+	if res.Task.ApprovedRevision > 0 {
+		approvedSuffix = fmt.Sprintf(", approved revision #%d", res.Task.ApprovedRevision)
+	}
+	fmt.Fprintf(deps.Out, "Reviewed task %s -> %s (status=%s, seq=#%d%s)\n",
+		res.Task.TaskID, cleanDecision, res.Task.Status, res.Event.Seq, approvedSuffix)
 	return nil
 }
 

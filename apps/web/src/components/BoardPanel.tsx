@@ -55,6 +55,7 @@ interface BoardPanelProps {
     taskId: string,
     decision: 'approved' | 'rejected' | 'cancelled',
     note?: string,
+    opts?: { revision?: number; commit?: string },
   ) => Promise<BoardTask>;
   onManageRound: (
     projectId: string,
@@ -294,14 +295,33 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
   };
 
   const handleReviewClick = async (
-    taskId: string,
+    task: BoardTask,
     decision: 'approved' | 'rejected' | 'cancelled',
   ) => {
     if (!projectId) return;
+    const taskId = task.task_id;
     setBusyAction(`review:${taskId}`);
     setError(null);
     try {
-      await onReviewTask(projectId, taskId, decision, (reviewNotes[taskId] ?? '').trim() || undefined);
+      const note = (reviewNotes[taskId] ?? '').trim() || undefined;
+      if (decision === 'approved') {
+        const pinnedCommit = task.commit || task.submitted_revision || undefined;
+        const hasPin =
+          (typeof task.latest_revision === 'number' && task.latest_revision > 0) ||
+          Boolean(pinnedCommit);
+        if (hasPin) {
+          await onReviewTask(projectId, taskId, decision, note, {
+            ...(typeof task.latest_revision === 'number' && task.latest_revision > 0
+              ? { revision: task.latest_revision }
+              : {}),
+            ...(pinnedCommit ? { commit: pinnedCommit } : {}),
+          });
+        } else {
+          await onReviewTask(projectId, taskId, decision, note);
+        }
+      } else {
+        await onReviewTask(projectId, taskId, decision, note);
+      }
       setReviewNotes((prev) => {
         const next = { ...prev };
         delete next[taskId];
@@ -497,7 +517,17 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                     className="exorig-well rounded-md p-3 space-y-1.5"
                   >
                     <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
-                      <span>{task.task_id}</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{task.task_id}</span>
+                        {task.latest_revision && task.latest_revision > 0 ? (
+                          <span
+                            data-testid={`board-task-rev-${task.task_id}`}
+                            className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-400/35 text-violet-200"
+                          >
+                            rev #{task.latest_revision}
+                          </span>
+                        ) : null}
+                      </span>
                       {task.round ? <span>R#{task.round}</span> : null}
                     </div>
                     <div className="text-xs font-semibold text-white">{task.title}</div>
@@ -606,12 +636,45 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                       className="exorig-well rounded-md p-3 space-y-2 border-amber-500/25"
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
-                        <span>{task.task_id}</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{task.task_id}</span>
+                          {task.latest_revision && task.latest_revision > 0 ? (
+                            <span
+                              data-testid={`board-task-rev-${task.task_id}`}
+                              className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-400/40 text-violet-200"
+                            >
+                              rev #{task.latest_revision}
+                            </span>
+                          ) : null}
+                        </span>
                         {task.branch && <span className="text-cyan-300 truncate">{task.branch}</span>}
                       </div>
                       <div className="text-xs font-semibold text-white">{task.title}</div>
                       {task.summary && (
                         <p className="text-[11px] text-slate-300 leading-relaxed">{task.summary}</p>
+                      )}
+                      {task.submission_history && task.submission_history.length > 0 && (
+                        <div
+                          data-testid={`board-task-history-${task.task_id}`}
+                          className="rounded border border-white/[0.07] bg-[#080A0F]/80 px-2.5 py-1.5 space-y-1 text-[10px] font-mono"
+                        >
+                          <div className="text-slate-400">
+                            Submission history ({task.submission_history.length}{' '}
+                            {task.submission_history.length === 1 ? 'revision' : 'revisions'})
+                          </div>
+                          {task.submission_history.slice(-3).map((sub) => (
+                            <div
+                              key={`${task.task_id}-sub-${sub.revision}`}
+                              className="flex items-baseline justify-between gap-2 text-slate-300"
+                            >
+                              <span className="truncate">
+                                <span className="text-violet-300">rev #{sub.revision}</span>
+                                {sub.commit ? ` (${sub.commit.slice(0, 7)})` : ''}: {sub.summary}
+                              </span>
+                              <span className="text-slate-500 shrink-0">{sub.submitted_by}</span>
+                            </div>
+                          ))}
+                        </div>
                       )}
                       {(task.base_revision || task.submitted_revision) && (
                         <div className="flex flex-wrap gap-1.5">
@@ -659,16 +722,18 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleReviewClick(task.task_id, 'approved')}
+                          onClick={() => void handleReviewClick(task, 'approved')}
                           className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-medium disabled:opacity-40 cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Approve
+                          {task.latest_revision && task.latest_revision > 0
+                            ? `Approve rev #${task.latest_revision}`
+                            : 'Approve'}
                         </button>
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleReviewClick(task.task_id, 'rejected')}
+                          onClick={() => void handleReviewClick(task, 'rejected')}
                           className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-xs font-medium disabled:opacity-40 cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />

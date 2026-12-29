@@ -1969,10 +1969,19 @@ export const ConsoleShell: React.FC = () => {
                   status: 'open',
                 };
               }}
-              onReviewTask={async (pid, taskId, decision, note): Promise<BoardTask> => {
+              onReviewTask={async (pid, taskId, decision, note, opts): Promise<BoardTask> => {
                 if (apiClient) {
-                  const res = await apiClient.reviewBoardTask(pid, taskId, { decision, note });
-                  notify(`Task ${taskId} ${decision}.`);
+                  const res = await apiClient.reviewBoardTask(pid, taskId, {
+                    decision,
+                    note,
+                    ...(opts?.revision ? { revision: opts.revision } : {}),
+                    ...(opts?.commit ? { commit: opts.commit } : {}),
+                  });
+                  notify(
+                    opts?.revision && decision === 'approved'
+                      ? `Task ${taskId} approved (rev #${opts.revision}).`
+                      : `Task ${taskId} ${decision}.`,
+                  );
                   return res.task;
                 }
                 return { task_id: taskId, title: taskId, status: decision };

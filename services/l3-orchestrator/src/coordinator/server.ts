@@ -3618,7 +3618,7 @@ export class ControlPlaneServer {
           projectId,
           taskId,
           {
-            lease_token: body.lease_token ?? '',
+            lease_token: body.lease_token?.trim() || undefined,
             summary: body.summary ?? '',
             branch: body.branch,
             commit: body.commit,
@@ -3635,6 +3635,10 @@ export class ControlPlaneServer {
           decision?: 'approved' | 'rejected' | 'cancelled';
           note?: string;
           reopen?: boolean;
+          revision?: number;
+          expected_revision?: number;
+          commit?: string;
+          expected_commit?: string;
           idempotency_key?: string;
         }>(req);
         const result = await this.boardService.reviewTask(
@@ -3645,6 +3649,10 @@ export class ControlPlaneServer {
             decision: body.decision as 'approved' | 'rejected' | 'cancelled',
             note: body.note,
             reopen: body.reopen,
+            revision: body.revision,
+            expected_revision: body.expected_revision,
+            commit: body.commit,
+            expected_commit: body.expected_commit,
             idempotency_key: body.idempotency_key,
           },
         );

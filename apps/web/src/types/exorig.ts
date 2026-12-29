@@ -687,6 +687,17 @@ export interface BoardPathLock {
   acquired_at?: string;
 }
 
+export interface BoardTaskSubmission {
+  revision: number;
+  submitted_by: string;
+  submitted_at: string;
+  summary: string;
+  branch?: string;
+  commit?: string;
+  submitted_revision?: string;
+  artifact_urls?: string[];
+}
+
 export interface BoardTask {
   task_id: string;
   project_id?: string;
@@ -702,6 +713,11 @@ export interface BoardTask {
   commit?: string;
   base_revision?: string;
   submitted_revision?: string;
+  latest_revision?: number;
+  submitted_by?: string;
+  submission_history?: BoardTaskSubmission[];
+  approved_revision?: number;
+  approved_commit?: string;
   lock_paths?: string[];
   artifact_urls?: string[];
   review_decision?: string;
