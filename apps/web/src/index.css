@@ -238,6 +238,75 @@
   transform-origin: center top;
 }
 
+/* Wave 36: Visual-First One-Man Army Studio Stage & Hardware Graphics */
+.exorig-tilt-stage {
+  --rx: 0deg;
+  --ry: 0deg;
+  transform: perspective(1400px) rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
+  will-change: transform;
+}
+
+@keyframes exorig-scan-sweep {
+  0% {
+    transform: translate3d(-120%, 0, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  88% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(520%, 0, 0);
+    opacity: 0;
+  }
+}
+
+.exorig-scan-beam {
+  will-change: transform, opacity;
+  animation: exorig-scan-sweep 5.8s cubic-bezier(0.32, 0.72, 0, 1) infinite;
+}
+
+@keyframes exorig-eq-bounce {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.exorig-eq-bar {
+  transform-origin: center bottom;
+  will-change: transform;
+  animation: exorig-eq-bounce 1.25s ease-in-out infinite;
+}
+
+@keyframes exorig-radar-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.exorig-radar-spin {
+  transform-origin: center center;
+  will-change: transform;
+  animation: exorig-radar-rotate 6.5s linear infinite;
+}
+
+.exorig-wireframe-mesh {
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.28) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.24) 1px, transparent 1px),
+    linear-gradient(45deg, rgba(16, 185, 129, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px, 24px 24px, 34px 34px;
+}
+
 /* Global Reduced Motion Support */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -253,8 +322,15 @@
   .exorig-beam-flow,
   .exorig-orb-float,
   .exorig-orb-float-delayed,
-  .exorig-shimmer-text {
+  .exorig-shimmer-text,
+  .exorig-scan-beam,
+  .exorig-eq-bar,
+  .exorig-radar-spin {
     animation: none !important;
+  }
+
+  .exorig-tilt-stage {
+    transform: none !important;
   }
 }
 

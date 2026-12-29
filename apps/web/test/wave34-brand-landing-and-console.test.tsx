@@ -147,9 +147,10 @@ describe('Wave 34 — Product & Brand Polish (Landing Page, Brand Mark, Split Lo
     expect(html).toContain('data-testid="exorig-landing-page"');
     expect(html).toContain('data-testid="exorig-wordmark"');
     expect(html).toContain('data-testid="exorig-mark"');
-    expect(html).toContain('Cloud workstations that ship code');
-    expect(html).toContain('while you sleep.');
+    expect(html).toContain('One Founder.');
+    expect(html).toContain('An Army of AI Game Devs.');
     expect(html).toContain('curl -fsSL https://exorig.dev/install.sh | sh');
+    expect(html).toContain('data-testid="one-man-army-diagram"');
     expect(html).toContain('data-testid="landing-bento-grid"');
     expect(html).toContain('Cloud Foreman');
     expect(html).toContain('Self-Healing AWS Spot');
@@ -159,7 +160,7 @@ describe('Wave 34 — Product & Brand Polish (Landing Page, Brand Mark, Split Lo
     expect(html).toContain('$0.07/h');
     expect(html).toContain('$0.32/h');
     expect(html).toContain('Open Console');
-    expect(html).toContain('git fetch origin -&gt; 11s');
+    expect(html).toContain('/landing/hero-studio-world.webp');
 
     // Switch interactive Hero scenario tab -> Self-Healing Spot
     const spotTab = findElements(

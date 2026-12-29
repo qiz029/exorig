@@ -154,6 +154,11 @@ describe('Wave 35 — Animated Hero Fleet Theater & Full Continuity Motion Syste
     let html = renderToStaticMarkup(tree);
 
     expect(html).toContain('data-testid="hero-fleet-theater"');
+    expect(html).toContain('data-testid="one-man-army-diagram"');
+    expect(html).toContain('/landing/hero-studio-world.webp');
+    expect(html).toContain('/landing/asset-turntable.webp');
+    expect(html).toContain('/landing/gpu-shader-vfx.webp');
+    expect(html).toContain('/landing/showcase-storefront.webp');
     expect(html).toContain('exorig-perspective-grid');
     expect(html).toContain('exorig-beam-flow');
     expect(html).toContain('exorig-spotlight-card');
@@ -163,6 +168,18 @@ describe('Wave 35 — Animated Hero Fleet Theater & Full Continuity Motion Syste
     expect(html).toContain('GPU 0.06ms');
     expect(html).toContain('data-testid="pricing-active-rate-gpu-4c16g"');
     expect(html).toContain('$0.32/h');
+
+    // Toggle interactive Wireframe mode on 3D Boss Knight asset turntable
+    const wireframeBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && el.props['data-testid'] === 'asset-view-wireframe',
+    )[0];
+    expect(wireframeBtn).toBeDefined();
+    (wireframeBtn.props.onClick as () => void)();
+    tree = harness.render();
+    html = renderToStaticMarkup(tree);
+    expect(html).toContain('exorig-wireframe-mesh');
+    expect(html).toContain('opacity-90');
 
     // Click second machine node (Codex) -> updates live telemetry callout chip
     const codexNodeBtn = findElements(
