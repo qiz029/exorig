@@ -1986,6 +1986,7 @@ export class CoordinatorEngine extends EventEmitter {
       evt.type === 'task.submitted' ||
       evt.type === 'note' ||
       evt.type === 'task.lease_expired' ||
+      evt.type === 'system.worker_unreachable' ||
       evt.type === 'system.budget_warning' ||
       evt.type === 'system.budget_exceeded' ||
       evt.type === 'system.ttl_warning';
