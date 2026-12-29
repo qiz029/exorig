@@ -25,6 +25,7 @@ import type {
   CreateProjectInput,
   CredentialProfileMetadata,
   CredentialProvider,
+  DestroyWorkerResult,
   DisplayStreamTicket,
   ExtendWorkerTTLResponse,
   FileLock,
@@ -62,6 +63,26 @@ import type {
   WorkspaceStreamEvent,
 } from '../types/exorig';
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly details?: unknown;
+  readonly rawBody: string;
+
+  constructor(
+    status: number,
+    message: string,
+    opts?: { code?: string; details?: unknown; rawBody?: string },
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = opts?.code;
+    this.details = opts?.details;
+    this.rawBody = opts?.rawBody ?? '';
+  }
+}
+
 export interface ControlPlaneClientConfig {
   baseUrl: string;
   accessToken: string;
@@ -94,7 +115,20 @@ export class ExoRigApiClient {
     });
     if (!resp.ok) {
       const body = await resp.text();
-      throw new Error(`API ${resp.status} ${path}: ${body || resp.statusText}`);
+      let code: string | undefined;
+      let details: unknown;
+      try {
+        const parsed = JSON.parse(body) as { error?: string; details?: unknown };
+        if (typeof parsed.error === 'string') code = parsed.error;
+        if (parsed.details !== undefined) details = parsed.details;
+      } catch {
+        // plain-text error body
+      }
+      throw new ApiError(resp.status, `API ${resp.status} ${path}: ${body || resp.statusText}`, {
+        code,
+        details,
+        rawBody: body,
+      });
     }
     if (resp.status === 204) {
       return undefined as T;
@@ -1086,10 +1120,32 @@ export class ExoRigApiClient {
     };
   }
 
-  async deleteWorker(workerId: string): Promise<void> {
-    await this.request(`/api/v1/workers/${encodeURIComponent(workerId)}`, {
-      method: 'DELETE',
-    });
+  async deleteWorker(
+    workerId: string,
+    opts?: { force?: boolean },
+  ): Promise<DestroyWorkerResult> {
+    const suffix = opts?.force ? '?force=true' : '';
+    const raw = await this.request<Record<string, unknown> | undefined>(
+      `/api/v1/workers/${encodeURIComponent(workerId)}${suffix}`,
+      {
+        method: 'DELETE',
+      },
+    );
+    return {
+      status: raw?.status ? String(raw.status) : 'deleted',
+      worker_id: raw?.worker_id ? String(raw.worker_id) : workerId,
+      deleted: true,
+      force: raw?.force !== undefined ? Boolean(raw.force) : Boolean(opts?.force),
+      cleanup_verified:
+        raw?.cleanup_verified !== undefined ? Boolean(raw.cleanup_verified) : undefined,
+      instance_state: raw?.instance_state ? String(raw.instance_state) : undefined,
+      checked_volume_ids: Array.isArray(raw?.checked_volume_ids)
+        ? (raw!.checked_volume_ids as unknown[]).map(String)
+        : undefined,
+      deleted_volume_ids: Array.isArray(raw?.deleted_volume_ids)
+        ? (raw!.deleted_volume_ids as unknown[]).map(String)
+        : undefined,
+    };
   }
 
   async getWorkerTtl(workerId: string): Promise<WorkerTTLResponse> {

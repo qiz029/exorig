@@ -1051,3 +1051,83 @@ describe('Wave 29: Zero-Leak Tool Connector Secrets Manager IAM & Worker Deny', 
     expect(hasWorkerDeny).toBe(true);
   });
 });
+
+describe('P2-7: Hub Control Plane EBS Volume Describe & Tagged Cleanup IAM', () => {
+  it('grants HubControlPlanePolicy ec2:DescribeVolumes and least-privilege ec2:DeleteVolume strictly conditioned on Project=exorig', () => {
+    const app = new cdk.App({ context: MOCK_CONTEXT });
+    const l0 = new ExorigL0SubstrateStack(app, 'TestP27L0', {
+      env: PRIMARY_ENV,
+      auth: { baseDomain: 'exorig.dev', enablePrefixDomain: false },
+    });
+    const l1 = new ExorigL1MachineRuntimeStack(app, 'TestP27L1', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      stateBucket: l0.storage.stateBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      machinesTable: l0.storage.machinesTable,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      tenantPermissionsBoundary: l0.tenantIsolation.tenantPermissionsBoundary,
+    });
+    const hub = new ExorigHubRuntimeStack(app, 'TestP27Hub', {
+      env: PRIMARY_ENV,
+      vpc: l0.network.vpc,
+      encryptionKey: l0.encryptionKey,
+      eventBus: l0.eventBus,
+      userPool: l0.auth.userPool,
+      oidcIssuerUrl: l0.auth.oidcIssuerUrl,
+      webSpaClientId: l0.auth.webSpaClient.userPoolClientId,
+      cliClientId: l0.auth.cliClient.userPoolClientId,
+      stateBucket: l0.storage.stateBucket,
+      loreBlobsBucket: l0.storage.loreBlobsBucket,
+      artifactsBucket: l0.storage.artifactsBucket,
+      tenantsTable: l0.storage.tenantsTable,
+      machinesTable: l0.storage.machinesTable,
+      leasesTable: l0.storage.leasesTable,
+      checkpointsTable: l0.storage.checkpointsTable,
+      workersTable: l0.storage.workersTable,
+      boardTable: l0.storage.boardTable,
+      hubSecurityGroup: l1.securityGroups.hubSecurityGroup,
+      workerSecurityGroup: l1.securityGroups.workerSecurityGroup,
+      workerRole: l1.workerIdentity.role,
+      workerInstanceProfileArn: l1.workerIdentity.instanceProfile.instanceProfileArn,
+      linuxLaunchTemplateId: l1.launchTemplates.linuxHeadlessTemplate.launchTemplateId ?? '',
+      windowsLaunchTemplateId: l1.launchTemplates.windowsVirtualGuiTemplate.launchTemplateId ?? '',
+      dcvConfigParameterName: l1.dcvGateway.configParameter.parameterName,
+      domainName: 'exorig.dev',
+    });
+
+    const hubTemplate = Template.fromStack(hub);
+
+    hubTemplate.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      ManagedPolicyName: 'exorig-hub-control-plane-us-east-2',
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'AllowDescribeEc2ComputeMetadata',
+            Effect: 'Allow',
+            Action: Match.arrayWith(['ec2:DescribeInstances', 'ec2:DescribeVolumes']),
+            Resource: '*',
+          }),
+          Match.objectLike({
+            Sid: 'AllowDeleteTaggedExorigVolumes',
+            Effect: 'Allow',
+            Action: 'ec2:DeleteVolume',
+            Resource: {
+              'Fn::Join': [
+                '',
+                ['arn:', { Ref: 'AWS::Partition' }, ':ec2:us-east-2:908244052941:volume/*'],
+              ],
+            },
+            Condition: {
+              StringEquals: {
+                'ec2:ResourceTag/Project': 'exorig',
+              },
+            },
+          }),
+        ]),
+      },
+    });
+  });
+});

@@ -194,6 +194,7 @@ exorig worker logs <worker-id> --readable --follow                          # Co
 exorig worker sync <worker-id> [--merge | --rebase] [--ref main] --json     # Fetch / merge / rebase latest GitHub refs
 exorig worker ttl [<worker-id>] --json                                      # Inspect Sandbox remaining TTL + active claimed task lease TTLs (auto-auths inside workers)
 exorig worker extend <worker-id> --add-minutes 120 --json                   # Extend running worker max TTL deadline without restart (owner/foreman)
+exorig worker delete <worker-id> [--force|-f] --json                        # Safely delete worker: verifies EC2 termination & EBS cleanup; blocks with 409 if unpushed commits exist (migration: pass --force to discard)
 ```
 
 ### Autonomous Cloud Foreman (`--role foreman`)

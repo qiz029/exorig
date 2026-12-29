@@ -302,3 +302,92 @@ func TestPushCommittedOnlyLeavesDirtyAndUntrackedFilesUntouched(t *testing.T) {
 		t.Fatalf("expected no_changes when remote matches HEAD, got %+v", resAgain)
 	}
 }
+
+func TestInspectUnpushedAndDryRunCommits(t *testing.T) {
+	ctx := context.Background()
+
+	// Non-git workspace returns empty Count=0 cleanly
+	emptyDir := t.TempDir()
+	emptyRes, err := InspectUnpushed(ctx, emptyDir, "main")
+	if err != nil {
+		t.Fatalf("InspectUnpushed on non-git dir failed: %v", err)
+	}
+	if emptyRes.Count != 0 || emptyRes.UncommittedFilesCount != 0 || len(emptyRes.Commits) != 0 {
+		t.Fatalf("expected empty summary on non-git dir, got %+v", emptyRes)
+	}
+
+	bareDir, _ := initTestBareRepo(t)
+	wsRoot := t.TempDir()
+	b := NewBootstrapper(wsRoot)
+	if _, err := b.Bootstrap(ctx, BootstrapRequest{
+		Repos: []RepoSpec{{Alias: "app", CloneURL: bareDir, Branch: "main", MountPath: "app"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	repoDir := filepath.Join(wsRoot, "app")
+	mustGit(t, repoDir, "config", "user.name", "Agent")
+	mustGit(t, repoDir, "config", "user.email", "agent@exorig.dev")
+	// Clean repo has 0 unpushed commits
+	cleanRes, err := InspectUnpushed(ctx, wsRoot, "main")
+	if err != nil {
+		t.Fatalf("InspectUnpushed clean failed: %v", err)
+	}
+	if cleanRes.Count != 0 || cleanRes.Branch != "main" || cleanRes.UncommittedFilesCount != 0 {
+		t.Fatalf("unexpected clean unpushed summary: %+v", cleanRes)
+	}
+
+	// Create feature branch with 2 local commits and 1 uncommitted file
+	mustGit(t, repoDir, "checkout", "-b", "feat/p27-unpushed")
+	if err := os.WriteFile(filepath.Join(repoDir, "c1.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repoDir, "add", "c1.txt")
+	mustGit(t, repoDir, "commit", "-m", "feat: first unpushed commit")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "c2.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repoDir, "add", "c2.txt")
+	mustGit(t, repoDir, "commit", "-m", "fix: second unpushed commit")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "dirty.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	unpushed, err := InspectUnpushed(ctx, wsRoot, "main")
+	if err != nil {
+		t.Fatalf("InspectUnpushed with commits failed: %v", err)
+	}
+	if unpushed.Branch != "feat/p27-unpushed" || unpushed.Count != 2 || unpushed.UncommittedFilesCount != 1 || len(unpushed.Commits) != 2 {
+		t.Fatalf("unexpected unpushed summary: %+v", unpushed)
+	}
+	if unpushed.Commits[0].Subject != "fix: second unpushed commit" || unpushed.Commits[0].Hash == "" || unpushed.Commits[0].ShortHash == "" {
+		t.Fatalf("unexpected commit[0]: %+v", unpushed.Commits[0])
+	}
+	if unpushed.Commits[1].Subject != "feat: first unpushed commit" {
+		t.Fatalf("unexpected commit[1]: %+v", unpushed.Commits[1])
+	}
+
+	// Push dry_run also populates unpushed_commits without mutating repo
+	dryRes, err := b.Push(ctx, PushRequest{Alias: "app", DryRun: true})
+	if err != nil {
+		t.Fatalf("dry_run push failed: %v", err)
+	}
+	if len(dryRes.UnpushedCommits) != 2 || dryRes.UnpushedCommits[0].Subject != "fix: second unpushed commit" {
+		t.Fatalf("expected dry_run unpushed_commits populated, got %+v", dryRes)
+	}
+
+	// Push commits, then fetch remote tracking ref -> unpushed count drops to 0!
+	if _, err := b.Push(ctx, PushRequest{Alias: "app"}); err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+	mustGit(t, repoDir, "fetch", "origin", "feat/p27-unpushed")
+	afterPush, err := InspectUnpushed(ctx, wsRoot, "main")
+	if err != nil {
+		t.Fatalf("InspectUnpushed after push failed: %v", err)
+	}
+	if afterPush.Count != 0 || afterPush.UncommittedFilesCount != 1 {
+		t.Fatalf("expected count=0 after push (dirty still 1), got %+v", afterPush)
+	}
+}

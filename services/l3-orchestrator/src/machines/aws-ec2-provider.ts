@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {
+  DeleteVolumeCommand,
   DescribeInstancesCommand,
+  DescribeVolumesCommand,
   EC2Client,
   RunInstancesCommand,
   StartInstancesCommand,
@@ -25,6 +27,7 @@ import type {
   MachineSpec,
 } from '../types.js';
 import type {
+  DestroyResult,
   L0BudgetGate,
   MachineProvider,
   SpawnHooks,
@@ -79,6 +82,10 @@ export interface AwsEc2MachineProviderConfig {
   healthzPollIntervalMs?: number;
   /** Poll interval for DescribeInstances IP/running checks in ms (default 1000). */
   describePollIntervalMs?: number;
+  /** Whether destroy() waits for EC2 terminated state + EBS volume deletion verification (default true). */
+  waitForTerminate?: boolean;
+  /** Timeout in ms for EC2 termination & EBS volume cleanup verification (default 120000). */
+  terminateTimeoutMs?: number;
   /** Injectable fetch implementation for /healthz polling in unit tests. */
   fetchFn?: typeof fetch;
   ssmPollIntervalMs?: number;
@@ -394,6 +401,8 @@ export class AwsEc2MachineProvider implements MachineProvider {
   private readonly startHealthzTimeoutMs: number;
   private readonly healthzPollIntervalMs: number;
   private readonly describePollIntervalMs: number;
+  private readonly waitForTerminate: boolean;
+  private readonly terminateTimeoutMs: number;
   private readonly fetchFn: typeof fetch;
   private readonly handles = new Map<string, MachineHandle>();
 
@@ -411,6 +420,8 @@ export class AwsEc2MachineProvider implements MachineProvider {
     this.startHealthzTimeoutMs = config.startHealthzTimeoutMs ?? 120_000;
     this.healthzPollIntervalMs = config.healthzPollIntervalMs ?? 2_000;
     this.describePollIntervalMs = config.describePollIntervalMs ?? 1_000;
+    this.waitForTerminate = config.waitForTerminate ?? true;
+    this.terminateTimeoutMs = config.terminateTimeoutMs ?? 120_000;
     this.fetchFn = config.fetchFn ?? fetch;
   }
 
@@ -938,21 +949,191 @@ export class AwsEc2MachineProvider implements MachineProvider {
     return { ...handle };
   }
 
-  async destroy(machineId: string): Promise<void> {
+  async destroy(machineId: string): Promise<DestroyResult> {
+    const capturedVolumeIds = new Set<string>();
+    let instanceAlreadyMissing = false;
+
+    const collectVolumesFromDescribe = (
+      desc: unknown,
+    ): { hasReservation: boolean; stateName?: string } => {
+      const reservations = (
+        desc as {
+          Reservations?: Array<{
+            Instances?: Array<{
+              State?: { Name?: string };
+              BlockDeviceMappings?: Array<{ Ebs?: { VolumeId?: string } }>;
+            }>;
+          }>;
+        }
+      )?.Reservations;
+      if (!Array.isArray(reservations) || reservations.length === 0) {
+        return { hasReservation: false };
+      }
+      const inst = reservations[0]?.Instances?.[0];
+      if (!inst) {
+        return { hasReservation: false };
+      }
+      for (const bdm of inst.BlockDeviceMappings ?? []) {
+        const vid = bdm.Ebs?.VolumeId?.trim();
+        if (vid) capturedVolumeIds.add(vid);
+      }
+      return { hasReservation: true, stateName: inst.State?.Name };
+    };
+
+    // 1. Inspect instance BEFORE termination to capture attached EBS volume IDs
     try {
-      await this.ec2.send(
-        new TerminateInstancesCommand({ InstanceIds: [machineId] }),
+      const preDesc = await this.ec2.send(
+        new DescribeInstancesCommand({ InstanceIds: [machineId] }),
       );
+      collectVolumesFromDescribe(preDesc);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('InvalidInstanceID.NotFound')) {
+      if (msg.includes('InvalidInstanceID.NotFound')) {
+        instanceAlreadyMissing = true;
+      } else {
         throw err;
       }
     }
+
+    // 2. Issue TerminateInstancesCommand (works whether running, stopping, or already stopped!)
+    if (!instanceAlreadyMissing) {
+      try {
+        await this.ec2.send(
+          new TerminateInstancesCommand({ InstanceIds: [machineId] }),
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('InvalidInstanceID.NotFound')) {
+          instanceAlreadyMissing = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    let finalInstanceState = instanceAlreadyMissing ? 'terminated' : undefined;
+    const deletedVolumeIds = new Set<string>();
+
+    // 3. Verify EC2 terminated state + EBS volume deletion
+    if (this.waitForTerminate && !instanceAlreadyMissing) {
+      const deadline = Date.now() + Math.max(0, this.terminateTimeoutMs);
+      while (true) {
+        let stateName: string | undefined;
+        let hasReservation = false;
+        try {
+          const desc = await this.ec2.send(
+            new DescribeInstancesCommand({ InstanceIds: [machineId] }),
+          );
+          const info = collectVolumesFromDescribe(desc);
+          hasReservation = info.hasReservation;
+          stateName = info.stateName;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('InvalidInstanceID.NotFound')) {
+            finalInstanceState = 'terminated';
+            break;
+          }
+          throw err;
+        }
+
+        // Empty DescribeInstances response (mock or instance already purged) -> treat as terminated
+        if (!hasReservation) {
+          finalInstanceState = 'terminated';
+          break;
+        }
+        finalInstanceState = stateName;
+        if (stateName === 'terminated') {
+          break;
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
+          throw new Error(
+            `EC2 instance ${machineId} did not reach terminated state within ${this.terminateTimeoutMs}ms (last state: ${stateName ?? 'unknown'})`,
+          );
+        }
+        const sleepMs = Math.min(remainingMs, Math.max(0, this.describePollIntervalMs));
+        if (sleepMs > 0) {
+          await new Promise((r) => setTimeout(r, sleepMs));
+        }
+      }
+
+      // 4. Verify all captured EBS volumes are deleting/deleted/gone; actively delete any orphaned 'available' volume!
+      const volumeList = Array.from(capturedVolumeIds);
+      if (volumeList.length > 0) {
+        const volDeadline = Date.now() + Math.max(0, this.terminateTimeoutMs);
+        while (true) {
+          let volumes:
+            | Array<{ VolumeId?: string; State?: string }>
+            | undefined;
+          try {
+            const vDesc = (await this.ec2.send(
+              new DescribeVolumesCommand({ VolumeIds: volumeList }),
+            )) as { Volumes?: Array<{ VolumeId?: string; State?: string }> };
+            volumes = vDesc?.Volumes;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('InvalidVolume.NotFound')) {
+              // All volumes already deleted/gone
+              break;
+            }
+            throw err;
+          }
+
+          if (!Array.isArray(volumes) || volumes.length === 0) {
+            break;
+          }
+
+          const stillActive: string[] = [];
+          for (const vol of volumes) {
+            const vid = vol.VolumeId?.trim();
+            if (!vid) continue;
+            const st = (vol.State ?? '').toLowerCase();
+            if (st === 'deleting' || st === 'deleted') {
+              continue;
+            }
+            if (st === 'available') {
+              try {
+                await this.ec2.send(new DeleteVolumeCommand({ VolumeId: vid }));
+                deletedVolumeIds.add(vid);
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                if (!msg.includes('InvalidVolume.NotFound')) {
+                  throw err;
+                }
+              }
+              continue;
+            }
+            stillActive.push(`${vid}(${st || 'unknown'})`);
+          }
+
+          if (stillActive.length === 0) {
+            break;
+          }
+
+          const remainingMs = volDeadline - Date.now();
+          if (remainingMs <= 0) {
+            throw new Error(
+              `EBS volume cleanup verification failed for ${machineId}: volumes still active (${stillActive.join(', ')})`,
+            );
+          }
+          const sleepMs = Math.min(remainingMs, Math.max(0, this.describePollIntervalMs));
+          if (sleepMs > 0) {
+            await new Promise((r) => setTimeout(r, sleepMs));
+          }
+        }
+      }
+    }
+
     const handle = this.handles.get(machineId);
     if (handle) {
       handle.status = 'terminated';
     }
+    return {
+      instanceState: finalInstanceState ?? 'terminated',
+      verified: true,
+      checkedVolumeIds: Array.from(capturedVolumeIds),
+      deletedVolumeIds: Array.from(deletedVolumeIds),
+    };
   }
 
   async status(machineId: string): Promise<MachineHandle['status']> {

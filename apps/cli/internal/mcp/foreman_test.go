@@ -467,3 +467,91 @@ func TestMCPP16BoardStateReturnsSpendBreakdown(t *testing.T) {
 	}
 	_ = inW.Close()
 }
+
+func TestMCPP27DeleteWorkerForceAndUnpushedGuard(t *testing.T) {
+	var seenForce []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == "/api/v1/workers/wrk-p27-mcp" {
+			fq := r.URL.Query().Get("force")
+			seenForce = append(seenForce, fq)
+			if fq != "true" {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error":   "unpushed_commits_present",
+					"message": "1 unpushed commit on feat/x",
+					"details": map[string]any{"worker_id": "wrk-p27-mcp", "count": 1},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":           "deleted",
+				"worker_id":        "wrk-p27-mcp",
+				"force":            true,
+				"cleanup_verified": true,
+				"instance_state":   "terminated",
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	env := map[string]string{
+		"EXORIG_BOARD_TOKEN":   "exb_p27_mcp_tok",
+		"EXORIG_BOARD_API_URL": srv.URL,
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing-session.json"),
+		HTTPClient:    srv.Client(),
+		Getenv:        func(k string) string { return env[k] },
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	// Default force=false hits 409 unpushed_commits_present
+	errResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_delete_worker",
+			"arguments": map[string]any{"worker_id": "wrk-p27-mcp"},
+		},
+	})
+	if !strings.Contains(errResp, `"isError":true`) || !strings.Contains(errResp, "1 unpushed commit") {
+		t.Fatalf("expected 409 unpushed error response, got: %s", errResp)
+	}
+
+	// force=true succeeds and returns cleanup_verified=true
+	okResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_delete_worker",
+			"arguments": map[string]any{"worker_id": "wrk-p27-mcp", "force": true},
+		},
+	})
+	if strings.Contains(okResp, `"isError":true`) || !strings.Contains(okResp, "cleanup_verified") {
+		t.Fatalf("expected cleanup_verified success response, got: %s", okResp)
+	}
+	if len(seenForce) != 2 || seenForce[0] != "" || seenForce[1] != "true" {
+		t.Fatalf("unexpected force query sequence: %#v", seenForce)
+	}
+	_ = inW.Close()
+}

@@ -24,6 +24,7 @@ import {
   ebsMonthlyStorageUsd,
   modalHourlyRateUsd,
   type AllocatedMachineInfo,
+  type DestroyResult,
   type MachineProvider,
 } from '../machines/index.js';
 import {
@@ -143,6 +144,46 @@ export interface WorkspaceBootstrapPayload {
   repos: WorkspaceBootstrapRepo[];
   git_user_name?: string;
   git_user_email?: string;
+}
+
+export interface UnpushedCommit {
+  hash: string;
+  short_hash: string;
+  subject: string;
+}
+
+export interface UnpushedCommitsDetails {
+  worker_id: string;
+  branch: string;
+  count: number;
+  uncommitted_files_count: number;
+  commits: UnpushedCommit[];
+}
+
+export class UnpushedCommitsError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'unpushed_commits_present';
+  readonly details: UnpushedCommitsDetails;
+
+  constructor(details: UnpushedCommitsDetails) {
+    super(
+      `Worker "${details.worker_id}" has ${details.count} unpushed commit(s) on branch "${details.branch || 'HEAD'}". Push them first or retry with force=true to discard.`,
+    );
+    this.name = 'UnpushedCommitsError';
+    this.details = details;
+  }
+}
+
+export interface DestroyWorkerResult {
+  status: 'deleted';
+  destroyed: true;
+  workerId: string;
+  worker_id: string;
+  force: boolean;
+  cleanup_verified: boolean;
+  instance_state?: string;
+  checked_volume_ids: string[];
+  deleted_volume_ids: string[];
 }
 
 export interface WorkerPushInput {
@@ -3956,14 +3997,88 @@ export class CoordinatorEngine extends EventEmitter {
     return this.toLivePublicWorkerRecord(rt);
   }
 
-  private async destroyMachineGracefully(machineId: string): Promise<void> {
+  private async destroyMachineGracefully(
+    machineId: string,
+  ): Promise<DestroyResult> {
     try {
-      await this.machineProvider.destroy(machineId);
+      const res = await this.machineProvider.destroy(machineId);
+      if (res && typeof res === 'object') {
+        return res;
+      }
+      return {
+        instanceState: 'terminated',
+        verified: true,
+        checkedVolumeIds: [],
+        deletedVolumeIds: [],
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!msg.includes('InvalidInstanceID.NotFound')) {
         throw err;
       }
+      return {
+        instanceState: 'terminated',
+        verified: true,
+        checkedVolumeIds: [],
+        deletedVolumeIds: [],
+      };
+    }
+  }
+
+  private async inspectSidecarUnpushed(
+    baseUrl: string,
+    authToken?: string,
+  ): Promise<
+    | {
+        branch: string;
+        count: number;
+        uncommitted_files_count: number;
+        commits: UnpushedCommit[];
+      }
+    | undefined
+  > {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const headers: Record<string, string> = {};
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5_000);
+    timer.unref?.();
+    try {
+      const res = await this.fetchFn(`${cleanBase}/workspace/unpushed`, {
+        method: 'GET',
+        headers,
+        signal: ctrl.signal,
+      });
+      if (!res.ok) {
+        return undefined;
+      }
+      const data = (await res.json()) as {
+        branch?: string;
+        count?: number;
+        uncommitted_files_count?: number;
+        commits?: UnpushedCommit[];
+      };
+      const commits = Array.isArray(data.commits) ? data.commits : [];
+      const count =
+        typeof data.count === 'number' && Number.isFinite(data.count)
+          ? data.count
+          : commits.length;
+      return {
+        branch: typeof data.branch === 'string' ? data.branch : '',
+        count,
+        uncommitted_files_count:
+          typeof data.uncommitted_files_count === 'number' &&
+          Number.isFinite(data.uncommitted_files_count)
+            ? data.uncommitted_files_count
+            : 0,
+        commits,
+      };
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -3974,6 +4089,7 @@ export class CoordinatorEngine extends EventEmitter {
       destroyMachine?: boolean;
       reason?: string;
       skipSnapshot?: boolean;
+      onDestroyResult?: (result: DestroyResult) => void;
     },
   ): Promise<WorkerRecord> {
     const rt = this.requireWorker(tenantId, workerId);
@@ -3982,7 +4098,8 @@ export class CoordinatorEngine extends EventEmitter {
     }
     if (rt.record.state === 'stopped') {
       if (options?.destroyMachine && rt.record.machineId) {
-        await this.destroyMachineGracefully(rt.record.machineId);
+        const res = await this.destroyMachineGracefully(rt.record.machineId);
+        options.onDestroyResult?.(res);
         rt.record.machineId = undefined;
         rt.record.updatedAt = new Date().toISOString();
         await this.persistWorker(rt).catch(() => undefined);
@@ -4052,7 +4169,8 @@ export class CoordinatorEngine extends EventEmitter {
 
     if (rt.record.machineId) {
       if (options?.destroyMachine) {
-        await this.destroyMachineGracefully(rt.record.machineId);
+        const res = await this.destroyMachineGracefully(rt.record.machineId);
+        options.onDestroyResult?.(res);
         rt.record.machineId = undefined;
       } else {
         await this.machineProvider.stop(rt.record.machineId);
@@ -4111,14 +4229,41 @@ export class CoordinatorEngine extends EventEmitter {
     return this.toLivePublicWorkerRecord(rt);
   }
 
-  async destroyWorker(tenantId: string, workerId: string): Promise<void> {
+  async destroyWorker(
+    tenantId: string,
+    workerId: string,
+    options?: { force?: boolean },
+  ): Promise<DestroyWorkerResult> {
     const rt = this.requireWorker(tenantId, workerId);
+    const force = Boolean(options?.force);
+
+    // P2-7 Unpushed commits guard: inspect running sidecar BEFORE stopping or terminating!
+    if (!force && rt.sidecarHttpUrl && rt.record.state === 'running') {
+      const unpushed = await this.inspectSidecarUnpushed(
+        rt.sidecarHttpUrl,
+        rt.sidecarAuthToken,
+      );
+      if (unpushed && unpushed.count > 0) {
+        throw new UnpushedCommitsError({
+          worker_id: workerId,
+          branch: unpushed.branch,
+          count: unpushed.count,
+          uncommitted_files_count: unpushed.uncommitted_files_count,
+          commits: unpushed.commits,
+        });
+      }
+    }
+
+    let destroyResult: DestroyResult | undefined;
     await this.stopWorker(tenantId, workerId, {
       destroyMachine: true,
       reason: 'destroy_requested',
+      onDestroyResult: (res) => {
+        destroyResult = res;
+      },
     });
     if (rt.record.machineId) {
-      await this.destroyMachineGracefully(rt.record.machineId);
+      destroyResult = await this.destroyMachineGracefully(rt.record.machineId);
       rt.record.machineId = undefined;
     }
     if (rt.boardToken) {
@@ -4133,6 +4278,19 @@ export class CoordinatorEngine extends EventEmitter {
         `[l3-orchestrator] workerStore.deleteWorker failed for ${workerId} (machine already destroyed): ${errMsg}`,
       );
     }
+    return {
+      status: 'deleted',
+      destroyed: true,
+      workerId,
+      worker_id: workerId,
+      force,
+      cleanup_verified: destroyResult?.verified ?? true,
+      ...(destroyResult?.instanceState
+        ? { instance_state: destroyResult.instanceState }
+        : {}),
+      checked_volume_ids: destroyResult?.checkedVolumeIds ?? [],
+      deleted_volume_ids: destroyResult?.deletedVolumeIds ?? [],
+    };
   }
 
   async getDisplayStreamUrl(

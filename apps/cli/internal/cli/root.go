@@ -212,7 +212,7 @@ Commands:
   worker ttl [<worker-id>] [--json]    Inspect worker TTL deadline & remaining lifetime (auto-auths inside workers)
   worker extend <id> --add-minutes N   Dynamically extend a running worker's max TTL deadline (owner/foreman)
   worker resume <worker-id> [flags]    Restore worker asynchronously (--agent, --model, --effort, --auto-push-branch, --auto-push-pr)
-  worker delete <worker-id>            Permanently remove a stopped worker record
+  worker delete <worker-id> [--force]  Safely delete worker (verifies EC2 termination + EBS cleanup; blocks on unpushed commits unless --force|-f)
   artifact list|upload|upload-dir      List or upload artifacts to S3 (auto-auths via EXORIG_BOARD_TOKEN inside workers)
   desktop open <worker-id> [flags]     Open remote desktop session in browser (alias: dcv open)
   dcv open <worker-id> [flags]         Open remote desktop session in browser (--no-browser, --json)
@@ -2249,6 +2249,8 @@ func runWorkerDelete(ctx context.Context, args []string, deps Dependencies) erro
 	workerID, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("worker delete", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
+	forceLong := fs.Bool("force", false, "Discard unpushed local commits and force-delete worker")
+	forceShort := fs.Bool("f", false, "Shorthand for --force")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -2258,20 +2260,40 @@ func runWorkerDelete(ctx context.Context, args []string, deps Dependencies) erro
 	}
 	workerID = strings.TrimSpace(workerID)
 	if workerID == "" {
-		return errors.New("usage: exorig worker delete <worker-id> [--json]")
+		return errors.New("usage: exorig worker delete <worker-id> [--force|-f] [--json]")
 	}
 
 	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
-	if err := client.DeleteWorker(ctx, workerID); err != nil {
+	force := *forceLong || *forceShort
+	res, err := client.DeleteWorker(ctx, workerID, force)
+	if err != nil {
+		var unpushed *api.UnpushedCommitsError
+		if errors.As(err, &unpushed) {
+			branch := fallbackStr(unpushed.Details.Branch, "HEAD")
+			fmt.Fprintf(deps.ErrOut, "Refusing to delete worker %s: %d unpushed commit(s) on branch %s.\n",
+				workerID, unpushed.Details.Count, branch)
+			for _, c := range unpushed.Details.Commits {
+				short := firstNonEmptyStr(c.ShortHash, c.Hash)
+				fmt.Fprintf(deps.ErrOut, "  %s  %s\n", short, c.Subject)
+			}
+			fmt.Fprintf(deps.ErrOut, "Push first with: exorig worker push %s\n", workerID)
+			fmt.Fprintf(deps.ErrOut, "Or discard commits with: exorig worker delete %s --force\n", workerID)
+			return unpushed
+		}
 		return err
 	}
 	if *asJSON {
-		return writeJSON(deps.Out, map[string]any{"worker_id": workerID, "deleted": true})
+		return writeJSON(deps.Out, res)
 	}
-	fmt.Fprintf(deps.Out, "Deleted worker %s\n", workerID)
+	if len(res.DeletedVolumeIDs) > 0 {
+		fmt.Fprintf(deps.Out, "Deleted worker %s (instance terminated, EBS volumes verified removed: %s)\n",
+			workerID, strings.Join(res.DeletedVolumeIDs, ", "))
+		return nil
+	}
+	fmt.Fprintf(deps.Out, "Deleted worker %s (instance terminated, EBS volumes verified removed)\n", workerID)
 	return nil
 }
 

@@ -112,7 +112,7 @@ claude mcp add exorig -- exorig mcp
 - \`exorig worker wait <worker-id> [--timeout 30m] [--all]\` / \`exorig worker watch [--worker <id>]\` — Block until turn/queue finishes or stream live workspace events
 - \`exorig worker push [<worker-id>] [--branch <name>] [--dry-run] [--include-dirty] [--pr]\` — Safe defaults: pushes committed changes only without opening a PR (migration from old push behavior: \`exorig worker push <id> --include-dirty --pr\`) / \`exorig worker sync <worker-id> [--merge | --rebase] [--ref main]\`
 - \`exorig worker logs <worker-id> --readable --follow\` / \`exorig worker artifacts <worker-id>\` / \`exorig worker pull-artifacts <worker-id> --dir /workspace/output\` / \`exorig artifact upload-dir ./out --worker <id> --ext ".png,.mp4,.glb,.json"\`
-- \`exorig worker list --json\` / \`exorig worker ttl [<worker-id>] --json\` / \`exorig worker extend <worker-id> --add-minutes 120\` / \`exorig worker stop|resume|delete <worker-id>\`
+- \`exorig worker list --json\` / \`exorig worker ttl [<worker-id>] --json\` / \`exorig worker extend <worker-id> --add-minutes 120\` / \`exorig worker stop|resume|delete [--force] <worker-id>\` (safe delete verifies instance & volume cleanup and guards unpushed commits unless \`--force\`)
 - \`exorig desktop open <worker-id> [--no-browser]\` (alias: \`exorig dcv open <worker-id>\`) — Launch live remote desktop session in browser
 - \`exorig board state|read|wait|watch|post [--project <id>]\` — Per-project append-only event board (auto-authenticates inside cloud workers via \`EXORIG_BOARD_TOKEN\`)
 - \`exorig board task create|claim|renew|release|submit|review\` — Supports resubmission history (omit \`--lease\` to resubmit from \`submitted\`/\`rejected\`) & revision-pinned approval (\`--revision <N> --commit <sha>\`) / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
@@ -153,7 +153,7 @@ const MCP_TOOLS: Array<{ name: string; purpose: string }> = [
   { name: 'exorig_worker_logs', purpose: 'Stream or inspect live worker boot, agent output, and snapshot logs with incremental cursor' },
   { name: 'exorig_stop_worker', purpose: 'Snapshot workspace state and stop the underlying cloud machine' },
   { name: 'exorig_resume_worker', purpose: 'Resume a stopped worker asynchronously from its latest snapshot' },
-  { name: 'exorig_delete_worker', purpose: 'Permanently remove a stopped worker record' },
+  { name: 'exorig_delete_worker', purpose: 'Safely delete a worker (verifies EC2 termination & volume cleanup; blocks on unpushed commits unless force=true)' },
   { name: 'exorig_list_artifacts', purpose: 'List S3 artifacts and presigned preview URLs for a worker' },
   { name: 'exorig_pull_artifact', purpose: 'Pull a file from worker /workspace or /scratch into S3 artifacts for instant preview' },
   { name: 'exorig_pull_artifacts_dir', purpose: 'Pull all matching files (images, MP4/WebM videos, .glb/.gltf 3D models, JSON reports) from a worker directory into S3 artifacts' },

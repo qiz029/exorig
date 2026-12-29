@@ -539,12 +539,13 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_delete_worker",
-			Description: "Permanently delete a stopped worker record from the workspace.",
+			Description: "Safely delete a worker: verifies EC2 termination and EBS volume removal. Blocks with 409 unpushed_commits_present if a running worker has unpushed local commits unless force=true is passed.",
 			InputSchema: map[string]any{
 				"type":     "object",
 				"required": []string{"worker_id"},
 				"properties": map[string]any{
 					"worker_id": map[string]any{"type": "string"},
+					"force":     map[string]any{"type": "boolean", "description": "Discard unpushed local commits and force-delete worker (default: false)"},
 				},
 			},
 		},
@@ -1543,10 +1544,12 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if workerID == "" {
 			return nil, errors.New("worker_id is required")
 		}
-		if err := client.DeleteWorker(ctx, workerID); err != nil {
+		force := boolArg(args, "force", false)
+		res, err := client.DeleteWorker(ctx, workerID, force)
+		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"worker_id": workerID, "deleted": true}, nil
+		return res, nil
 
 	case "exorig_list_artifacts":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))

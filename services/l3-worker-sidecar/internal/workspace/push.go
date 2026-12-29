@@ -32,20 +32,36 @@ type PushRequest struct {
 	GitUserEmail   string `json:"git_user_email,omitempty"`
 }
 
+// UnpushedCommit describes a local git commit that has not yet been pushed to a remote.
+type UnpushedCommit struct {
+	Hash      string `json:"hash"`
+	ShortHash string `json:"short_hash"`
+	Subject   string `json:"subject"`
+}
+
+// UnpushedSummary reports read-only unpushed commit & dirty working-tree status.
+type UnpushedSummary struct {
+	Branch                string           `json:"branch"`
+	Count                 int              `json:"count"`
+	UncommittedFilesCount int              `json:"uncommitted_files_count"`
+	Commits               []UnpushedCommit `json:"commits"`
+}
+
 // PushResult reports the outcome of a workspace Git push operation.
 type PushResult struct {
-	Status                string `json:"status"` // "pushed" | "no_changes" | "dry_run"
-	Branch                string `json:"branch"`
-	TargetBranch          string `json:"target_branch"`
-	CommitSHA             string `json:"commit_sha"`
-	LatestCommitSubject   string `json:"latest_commit_subject,omitempty"`
-	FilesChanged          int    `json:"files_changed"`
-	CommitsToPush         int    `json:"commits_to_push"`
-	UncommittedFilesCount int    `json:"uncommitted_files_count"`
-	IncludeDirty          bool   `json:"include_dirty"`
-	DryRun                bool   `json:"dry_run"`
-	RemoteURL             string `json:"remote_url"`
-	UpToDate              bool   `json:"up_to_date,omitempty"`
+	Status                string           `json:"status"` // "pushed" | "no_changes" | "dry_run"
+	Branch                string           `json:"branch"`
+	TargetBranch          string           `json:"target_branch"`
+	CommitSHA             string           `json:"commit_sha"`
+	LatestCommitSubject   string           `json:"latest_commit_subject,omitempty"`
+	FilesChanged          int              `json:"files_changed"`
+	CommitsToPush         int              `json:"commits_to_push"`
+	UncommittedFilesCount int              `json:"uncommitted_files_count"`
+	UnpushedCommits       []UnpushedCommit `json:"unpushed_commits,omitempty"`
+	IncludeDirty          bool             `json:"include_dirty"`
+	DryRun                bool             `json:"dry_run"`
+	RemoteURL             string           `json:"remote_url"`
+	UpToDate              bool             `json:"up_to_date,omitempty"`
 }
 
 func isProtectedBranch(branch, defaultBranch string) bool {
@@ -150,6 +166,10 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 			dryCommits++
 			dryFiles += uncommittedCount
 		}
+		var unpushedCommits []UnpushedCommit
+		if summary, inspectErr := b.inspectRepoUnpushed(ctx, repoDir, remote, req.DefaultBranch); inspectErr == nil && summary != nil && len(summary.Commits) > 0 {
+			unpushedCommits = summary.Commits
+		}
 		return &PushResult{
 			Status:                "dry_run",
 			Branch:                branch,
@@ -159,6 +179,7 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 			FilesChanged:          dryFiles,
 			CommitsToPush:         dryCommits,
 			UncommittedFilesCount: uncommittedCount,
+			UnpushedCommits:       unpushedCommits,
 			IncludeDirty:          includeDirty,
 			DryRun:                true,
 			RemoteURL:             safeRemoteURL,
@@ -514,4 +535,182 @@ func countNonEmptyLines(s string) int {
 		}
 	}
 	return n
+}
+
+// InspectUnpushed inspects a workspace directory read-only for unpushed commits and dirty files.
+// If workspaceDir is not a git repo and contains no git repos, it returns an empty summary with Count: 0.
+func InspectUnpushed(ctx context.Context, workspaceDir, defaultBranch string) (*UnpushedSummary, error) {
+	b := &Bootstrapper{WorkspaceRoot: workspaceDir}
+	return b.InspectUnpushed(ctx, "", "", defaultBranch)
+}
+
+// InspectUnpushed inspects a workspace (or selected repo alias/mount_path) read-only for unpushed commits.
+func (b *Bootstrapper) InspectUnpushed(ctx context.Context, alias, mountPath, defaultBranch string) (*UnpushedSummary, error) {
+	empty := &UnpushedSummary{
+		Branch:                "",
+		Count:                 0,
+		UncommittedFilesCount: 0,
+		Commits:               []UnpushedCommit{},
+	}
+
+	if strings.TrimSpace(alias) != "" || strings.TrimSpace(mountPath) != "" {
+		repoDir, err := b.resolvePushRepoDir(alias, mountPath)
+		if err != nil {
+			return nil, err
+		}
+		return b.inspectRepoUnpushed(ctx, repoDir, "origin", defaultBranch)
+	}
+
+	root := strings.TrimSpace(b.WorkspaceRoot)
+	if root == "" {
+		return empty, nil
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return empty, nil
+	}
+
+	var repoDirs []string
+	if isGitRepoDir(absRoot) {
+		repoDirs = append(repoDirs, absRoot)
+	} else {
+		entries, err := os.ReadDir(absRoot)
+		if err != nil {
+			return empty, nil
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			candidate := filepath.Join(absRoot, entry.Name())
+			if isGitRepoDir(candidate) {
+				repoDirs = append(repoDirs, candidate)
+			}
+		}
+	}
+
+	if len(repoDirs) == 0 {
+		return empty, nil
+	}
+	if len(repoDirs) == 1 {
+		return b.inspectRepoUnpushed(ctx, repoDirs[0], "origin", defaultBranch)
+	}
+
+	combined := &UnpushedSummary{
+		Commits: []UnpushedCommit{},
+	}
+	for _, repoDir := range repoDirs {
+		part, err := b.inspectRepoUnpushed(ctx, repoDir, "origin", defaultBranch)
+		if err != nil || part == nil {
+			continue
+		}
+		if combined.Branch == "" && part.Branch != "" {
+			combined.Branch = part.Branch
+		}
+		combined.UncommittedFilesCount += part.UncommittedFilesCount
+		if len(part.Commits) > 0 {
+			for _, c := range part.Commits {
+				if len(combined.Commits) >= 50 {
+					break
+				}
+				combined.Commits = append(combined.Commits, c)
+			}
+		}
+	}
+	combined.Count = len(combined.Commits)
+	return combined, nil
+}
+
+func (b *Bootstrapper) inspectRepoUnpushed(ctx context.Context, repoDir, remote, defaultBranch string) (*UnpushedSummary, error) {
+	if remote == "" {
+		remote = "origin"
+	}
+	branchOut, err := b.runGit(ctx, repoDir, "symbolic-ref", "--short", "-q", "HEAD")
+	branch := ""
+	if err == nil {
+		branch = strings.TrimSpace(branchOut)
+	}
+
+	porcelain, err := b.runGit(ctx, repoDir, "status", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	uncommitted := countNonEmptyLines(porcelain)
+
+	// Verify HEAD exists (empty repo with zero commits has no unpushed commits).
+	if _, err := b.runGit(ctx, repoDir, "rev-parse", "--verify", "HEAD"); err != nil {
+		return &UnpushedSummary{
+			Branch:                branch,
+			Count:                 0,
+			UncommittedFilesCount: uncommitted,
+			Commits:               []UnpushedCommit{},
+		}, nil
+	}
+
+	// Find best base ref: @{upstream} -> origin/<branch> -> origin/<defaultBranch> -> origin/HEAD -> origin/main -> origin/master.
+	var candidates []string
+	candidates = append(candidates, "@{upstream}")
+	if branch != "" {
+		candidates = append(candidates, fmt.Sprintf("refs/remotes/%s/%s", remote, branch))
+	}
+	if def := strings.TrimSpace(defaultBranch); def != "" {
+		candidates = append(candidates, fmt.Sprintf("refs/remotes/%s/%s", remote, def))
+	}
+	candidates = append(candidates,
+		fmt.Sprintf("refs/remotes/%s/HEAD", remote),
+		fmt.Sprintf("refs/remotes/%s/main", remote),
+		fmt.Sprintf("refs/remotes/%s/master", remote),
+	)
+
+	baseRef := ""
+	for _, ref := range candidates {
+		if sha, vErr := b.runGit(ctx, repoDir, "rev-parse", "--verify", ref); vErr == nil && strings.TrimSpace(sha) != "" {
+			baseRef = strings.TrimSpace(sha)
+			break
+		}
+	}
+
+	var logRange string
+	if baseRef != "" {
+		logRange = baseRef + "..HEAD"
+	} else {
+		logRange = "HEAD"
+	}
+
+	logOut, err := b.runGit(ctx, repoDir, "log", "--format=%H%x1f%h%x1f%s", "-n", "50", logRange)
+	if err != nil {
+		return nil, fmt.Errorf("git log %s: %w", logRange, err)
+	}
+
+	commits := parseUnpushedCommitLines(logOut)
+	return &UnpushedSummary{
+		Branch:                branch,
+		Count:                 len(commits),
+		UncommittedFilesCount: uncommitted,
+		Commits:               commits,
+	}, nil
+}
+
+func parseUnpushedCommitLines(out string) []UnpushedCommit {
+	commits := []UnpushedCommit{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x1f", 3)
+		if len(parts) < 2 {
+			continue
+		}
+		subject := ""
+		if len(parts) == 3 {
+			subject = strings.TrimSpace(parts[2])
+		}
+		commits = append(commits, UnpushedCommit{
+			Hash:      strings.TrimSpace(parts[0]),
+			ShortHash: strings.TrimSpace(parts[1]),
+			Subject:   subject,
+		})
+	}
+	return commits
 }

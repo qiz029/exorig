@@ -296,6 +296,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
           effect: iam.Effect.ALLOW,
           actions: [
             'ec2:DescribeInstances',
+            'ec2:DescribeVolumes',
             'ec2:DescribeLaunchTemplates',
             'ec2:DescribeLaunchTemplateVersions',
             'ec2:DescribeImages',
@@ -362,6 +363,17 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
           effect: iam.Effect.ALLOW,
           actions: ['ec2:StartInstances', 'ec2:StopInstances', 'ec2:TerminateInstances'],
           resources: [`arn:${this.partition}:ec2:${this.region}:${this.account}:instance/*`],
+          conditions: {
+            StringEquals: {
+              'ec2:ResourceTag/Project': 'exorig',
+            },
+          },
+        }),
+        new iam.PolicyStatement({
+          sid: 'AllowDeleteTaggedExorigVolumes',
+          effect: iam.Effect.ALLOW,
+          actions: ['ec2:DeleteVolume'],
+          resources: [`arn:${this.partition}:ec2:${this.region}:${this.account}:volume/*`],
           conditions: {
             StringEquals: {
               'ec2:ResourceTag/Project': 'exorig',

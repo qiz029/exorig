@@ -234,6 +234,7 @@ func (s *sidecarServer) registerRoutes() {
 	s.mux.Handle("/ttl", s.requireBearer(http.HandlerFunc(s.handleTTL), false))
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
 	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
+	s.mux.Handle("/workspace/unpushed", s.requireBearer(http.HandlerFunc(s.handleWorkspaceUnpushed), false))
 	s.mux.Handle("/workspace/sync", s.requireBearer(http.HandlerFunc(s.handleWorkspaceSync), false))
 	s.mux.Handle("/artifacts/upload", s.requireBearer(http.HandlerFunc(s.handleArtifactsUpload), false))
 	s.mux.Handle("/artifacts/list-dir", s.requireBearer(http.HandlerFunc(s.handleArtifactsListDir), false))
@@ -496,6 +497,29 @@ func (s *sidecarServer) handleWorkspacePush(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSONResponse(w, http.StatusOK, res)
+}
+
+func (s *sidecarServer) handleWorkspaceUnpushed(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	q := r.URL.Query()
+	summary, err := s.bootstrapper.InspectUnpushed(
+		r.Context(),
+		strings.TrimSpace(q.Get("alias")),
+		strings.TrimSpace(q.Get("mount_path")),
+		strings.TrimSpace(q.Get("default_branch")),
+	)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, workspace.ErrInvalidMountPath) || errors.Is(err, workspace.ErrInvalidRepo) {
+			status = http.StatusBadRequest
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, summary)
 }
 
 func (s *sidecarServer) handleWorkspaceSync(w http.ResponseWriter, r *http.Request) {

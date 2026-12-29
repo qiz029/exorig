@@ -1946,14 +1946,86 @@ func normalizeQueuedPrompts(raw json.RawMessage, existing []QueuedPrompt) []Queu
 	return out
 }
 
-func (c *Client) DeleteWorker(ctx context.Context, workerID string) error {
-	apiPath := fmt.Sprintf("/api/v1/workers/%s", url.PathEscape(workerID))
-	err := c.doJSON(ctx, http.MethodDelete, apiPath, nil, nil)
-	if isHTTPStatus(err, http.StatusNotFound) {
-		legacyPath := fmt.Sprintf("/v1/workers/%s", url.PathEscape(workerID))
-		err = c.doJSON(ctx, http.MethodDelete, legacyPath, nil, nil)
+type UnpushedCommit struct {
+	Hash      string `json:"hash"`
+	ShortHash string `json:"short_hash"`
+	Subject   string `json:"subject"`
+}
+
+type UnpushedCommitsDetails struct {
+	WorkerID              string           `json:"worker_id,omitempty"`
+	Branch                string           `json:"branch,omitempty"`
+	Count                 int              `json:"count"`
+	UncommittedFilesCount int              `json:"uncommitted_files_count,omitempty"`
+	Commits               []UnpushedCommit `json:"commits,omitempty"`
+}
+
+type UnpushedCommitsError struct {
+	Code    string                 `json:"error"`
+	Message string                 `json:"message"`
+	Details UnpushedCommitsDetails `json:"details"`
+}
+
+func (e *UnpushedCommitsError) Error() string {
+	if e.Message != "" {
+		return e.Message
 	}
-	return err
+	return fmt.Sprintf("worker %s has %d unpushed commit(s)", e.Details.WorkerID, e.Details.Count)
+}
+
+type DestroyWorkerResult struct {
+	Status           string   `json:"status"`
+	WorkerID         string   `json:"worker_id"`
+	Deleted          bool     `json:"deleted,omitempty"`
+	Force            bool     `json:"force,omitempty"`
+	CleanupVerified  bool     `json:"cleanup_verified,omitempty"`
+	InstanceState    string   `json:"instance_state,omitempty"`
+	CheckedVolumeIDs []string `json:"checked_volume_ids,omitempty"`
+	DeletedVolumeIDs []string `json:"deleted_volume_ids,omitempty"`
+}
+
+func (c *Client) DeleteWorker(ctx context.Context, workerID string, force bool) (*DestroyWorkerResult, error) {
+	suffix := ""
+	if force {
+		suffix = "?force=true"
+	}
+	apiPath := fmt.Sprintf("/api/v1/workers/%s%s", url.PathEscape(workerID), suffix)
+	var raw json.RawMessage
+	err := c.doJSON(ctx, http.MethodDelete, apiPath, nil, &raw)
+	if isHTTPStatus(err, http.StatusNotFound) {
+		legacyPath := fmt.Sprintf("/v1/workers/%s%s", url.PathEscape(workerID), suffix)
+		err = c.doJSON(ctx, http.MethodDelete, legacyPath, nil, &raw)
+	}
+	if err != nil {
+		var se *httpStatusError
+		if errors.As(err, &se) && se.StatusCode == http.StatusConflict {
+			var parsed UnpushedCommitsError
+			if uerr := json.Unmarshal([]byte(se.Body), &parsed); uerr == nil && parsed.Code == "unpushed_commits_present" {
+				if parsed.Details.WorkerID == "" {
+					parsed.Details.WorkerID = workerID
+				}
+				return nil, &parsed
+			}
+		}
+		return nil, err
+	}
+	res := DestroyWorkerResult{
+		Status:   "deleted",
+		WorkerID: workerID,
+		Deleted:  true,
+		Force:    force,
+	}
+	if len(raw) > 0 && string(raw) != "null" {
+		_ = json.Unmarshal(raw, &res)
+		if res.WorkerID == "" {
+			res.WorkerID = workerID
+		}
+		if res.Status == "" {
+			res.Status = "deleted"
+		}
+		res.Deleted = true
+	}
+	return &res, nil
 }
 
 func (c *Client) ListWorkerArtifacts(ctx context.Context, workerID string) (*ListArtifactsResponse, error) {

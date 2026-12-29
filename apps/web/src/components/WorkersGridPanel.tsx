@@ -58,6 +58,7 @@ import type {
   SyncWorkerMode,
   SyncWorkerResult,
   SpawnWorkerInput,
+  UnpushedCommitsDetails,
   WorkerArtifact,
   WorkerLogEntry,
   WorkerLogsResponse,
@@ -107,7 +108,7 @@ interface WorkersGridPanelProps {
     dir: string,
     options?: { extensions?: string[]; max_files?: number },
   ) => Promise<PullWorkerArtifactsDirResponse>;
-  onDeleteWorker?: (workerId: string) => Promise<void>;
+  onDeleteWorker?: (workerId: string, opts?: { force?: boolean }) => Promise<void>;
   onExtendWorkerTtl?: (workerId: string, addMinutes: number) => Promise<void>;
   onStopWorker: (workerId: string) => void;
   onResumeWorker: (workerId: string) => void;
@@ -491,6 +492,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [queueBusyWorkerId, setQueueBusyWorkerId] = useState<string | null>(null);
   const [confirmDeleteWorkerId, setConfirmDeleteWorkerId] = useState<string | null>(null);
   const [deletingWorkerId, setDeletingWorkerId] = useState<string | null>(null);
+  const [unpushedDeleteByWorker, setUnpushedDeleteByWorker] = useState<
+    Record<string, UnpushedCommitsDetails>
+  >({});
 
   // Logs drawer state
   const [openLogsWorkerId, setOpenLogsWorkerId] = useState<string | null>(null);
@@ -829,12 +833,33 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     }
   };
 
-  const handleConfirmDelete = async (workerId: string) => {
+  const handleConfirmDelete = async (workerId: string, force = false) => {
     if (!onDeleteWorker) return;
     setDeletingWorkerId(workerId);
     try {
-      await onDeleteWorker(workerId);
+      if (force) {
+        await onDeleteWorker(workerId, { force: true });
+      } else {
+        await onDeleteWorker(workerId);
+      }
       setConfirmDeleteWorkerId(null);
+      setUnpushedDeleteByWorker((prev) => {
+        if (!prev[workerId]) return prev;
+        const next = { ...prev };
+        delete next[workerId];
+        return next;
+      });
+    } catch (err: unknown) {
+      const apiErr = err as { code?: string; status?: number; details?: UnpushedCommitsDetails };
+      if (apiErr && apiErr.code === 'unpushed_commits_present' && apiErr.details) {
+        setUnpushedDeleteByWorker((prev) => ({
+          ...prev,
+          [workerId]: apiErr.details!,
+        }));
+        setConfirmDeleteWorkerId(null);
+      } else {
+        throw err;
+      }
     } finally {
       setDeletingWorkerId((curr) => (curr === workerId ? null : curr));
     }
@@ -1663,6 +1688,77 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <RefreshCw className="w-3 h-3 text-slate-400" />
                       Switch Agent
                     </button>
+
+                    {worker.state !== 'stopped' && onDeleteWorker && (
+                      <button
+                        type="button"
+                        data-testid={`worker-more-delete-${worker.worker_id}`}
+                        disabled={deletingWorkerId === worker.worker_id}
+                        onClick={() => void handleConfirmDelete(worker.worker_id, false)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.02] hover:bg-rose-500/[0.12] border border-white/[0.08] hover:border-rose-500/40 text-slate-400 hover:text-rose-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Unpushed Commits Guard Warning on Delete (409 unpushed_commits_present) */}
+                {unpushedDeleteByWorker[worker.worker_id] && (
+                  <div
+                    data-testid={`worker-unpushed-delete-warning-${worker.worker_id}`}
+                    className="rounded-md border border-amber-500/40 bg-amber-500/[0.08] p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start gap-2 text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-semibold text-amber-100">
+                          {unpushedDeleteByWorker[worker.worker_id].count} unpushed commit
+                          {unpushedDeleteByWorker[worker.worker_id].count === 1 ? '' : 's'} on{' '}
+                          <span className="font-mono">
+                            {unpushedDeleteByWorker[worker.worker_id].branch || 'HEAD'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-amber-200/85">
+                          Push this branch first to preserve work, or force delete to discard these local commits permanently.
+                        </p>
+                      </div>
+                    </div>
+                    {unpushedDeleteByWorker[worker.worker_id].commits.length > 0 && (
+                      <ul className="rounded bg-[#080A0F]/80 border border-white/[0.08] px-2.5 py-1.5 space-y-1 font-mono text-[10px] text-slate-200">
+                        {unpushedDeleteByWorker[worker.worker_id].commits.slice(0, 8).map((c) => (
+                          <li key={c.hash || c.short_hash} className="truncate">
+                            <span className="text-amber-300 mr-2">{c.short_hash || c.hash.slice(0, 7)}</span>
+                            <span>{c.subject}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUnpushedDeleteByWorker((prev) => {
+                            const next = { ...prev };
+                            delete next[worker.worker_id];
+                            return next;
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] text-slate-300 hover:text-white text-[11px] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`worker-force-delete-${worker.worker_id}`}
+                        disabled={deletingWorkerId === worker.worker_id}
+                        onClick={() => void handleConfirmDelete(worker.worker_id, true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-[11px] disabled:opacity-40 cursor-pointer"
+                      >
+                        {deletingWorkerId === worker.worker_id ? 'Deleting...' : 'Force Delete (discard commits)'}
+                      </button>
+                    </div>
                   </div>
                 )}
 

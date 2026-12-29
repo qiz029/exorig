@@ -74,7 +74,7 @@ claude mcp add exorig -- exorig mcp
 - `exorig_worker_logs` — Inspect or stream live worker boot, agent, and snapshot logs
 - `exorig_stop_worker` — Snapshot state and stop a cloud machine
 - `exorig_resume_worker` — Asynchronously resume a stopped worker from its latest snapshot
-- `exorig_delete_worker` — Permanently delete a stopped worker record
+- `exorig_delete_worker` — Safely delete a worker (verifies EC2 termination & EBS volume removal; blocks with `409 unpushed_commits_present` if a running worker has unpushed commits unless `force: true` is passed)
 - `exorig_list_artifacts` — List S3 artifacts with preview URLs for a worker
 - `exorig_pull_artifact` — Pull a file from a worker container into S3 artifacts
 - `exorig_pull_artifacts_dir` — Pull all matching files from a directory inside a worker container into S3 artifacts
@@ -158,7 +158,7 @@ exorig worker stop <worker-id>
 exorig worker ttl [<worker-id>] --json
 exorig worker extend <worker-id> --add-minutes 120 --json
 exorig worker resume <worker-id>
-exorig worker delete <worker-id>
+exorig worker delete <worker-id> [--force|-f]  # Safe delete: verifies EC2 termination + EBS volume removal; blocks on unpushed commits unless --force is passed
 exorig desktop open <worker-id> [--no-browser]
 exorig checkpoint list --json
 exorig checkpoint export <checkpoint-id> --policy manifest-pointer

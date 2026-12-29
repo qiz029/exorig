@@ -352,6 +352,56 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 		t.Fatalf("expected no_changes on clean /workspace/push, got %d %s", r.StatusCode, string(raw))
 	}
 
+	// 5c. GET /workspace/unpushed: requires Bearer auth, returns unpushed commits summary cleanly.
+	unauthUnpushed, err := srv.Client().Get(srv.URL + "/workspace/unpushed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthUnpushed.Body.Close()
+	if unauthUnpushed.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated GET /workspace/unpushed, got %d", unauthUnpushed.StatusCode)
+	}
+
+	if err := os.WriteFile(filepath.Join(wsDir, "demo", "p27-local.txt"), []byte("unpushed local commit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "p27-local.txt"},
+		{"commit", "-m", "feat: p27 unpushed endpoint test"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = filepath.Join(wsDir, "demo")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	reqUnpushed, _ := http.NewRequest(http.MethodGet, srv.URL+"/workspace/unpushed", nil)
+	reqUnpushed.Header.Set("Authorization", "Bearer "+token)
+	respUnpushed, err := srv.Client().Do(reqUnpushed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawUnpushed, _ := io.ReadAll(respUnpushed.Body)
+	respUnpushed.Body.Close()
+	if respUnpushed.StatusCode != http.StatusOK {
+		t.Fatalf("GET /workspace/unpushed failed: %d %s", respUnpushed.StatusCode, string(rawUnpushed))
+	}
+	var unpushedBody struct {
+		Branch  string `json:"branch"`
+		Count   int    `json:"count"`
+		Commits []struct {
+			Hash      string `json:"hash"`
+			ShortHash string `json:"short_hash"`
+			Subject   string `json:"subject"`
+		} `json:"commits"`
+	}
+	if err := json.Unmarshal(rawUnpushed, &unpushedBody); err != nil {
+		t.Fatalf("decode /workspace/unpushed failed: %v (%s)", err, string(rawUnpushed))
+	}
+	if unpushedBody.Count < 1 || len(unpushedBody.Commits) < 1 || unpushedBody.Commits[0].Subject != "feat: p27 unpushed endpoint test" {
+		t.Fatalf("unexpected /workspace/unpushed body: %s", string(rawUnpushed))
+	}
+
 	// 6. POST /snapshot/upload and POST /snapshot/restore against mock presigned server.
 	if err := os.WriteFile(filepath.Join(stateDir, "agent-state.json"), []byte(`{"turn":7}`), 0o644); err != nil {
 		t.Fatal(err)

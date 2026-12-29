@@ -949,6 +949,31 @@ export interface WorkerTTLResponse {
   active_task_leases?: WorkerActiveTaskLease[];
 }
 
+export interface UnpushedCommit {
+  hash: string;
+  short_hash: string;
+  subject: string;
+}
+
+export interface UnpushedCommitsDetails {
+  worker_id?: string;
+  branch?: string;
+  count: number;
+  uncommitted_files_count?: number;
+  commits: UnpushedCommit[];
+}
+
+export interface DestroyWorkerResult {
+  status: string;
+  worker_id: string;
+  deleted?: boolean;
+  force?: boolean;
+  cleanup_verified?: boolean;
+  instance_state?: string;
+  checked_volume_ids?: string[];
+  deleted_volume_ids?: string[];
+}
+
 export interface ExtendWorkerTTLResponse extends WorkerTTLResponse {
   worker?: WorkerRecord;
 }

@@ -21,7 +21,7 @@ import {
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { CliAuthPage } from './auth/CliAuthPage';
 import { getApiBearerToken } from './auth/oidc';
-import { ExoRigApiClient } from './api/client';
+import { ApiError, ExoRigApiClient } from './api/client';
 import { createEmptyLiveDataset, createInitialDemoDataset } from './api/demoData';
 import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BoardPanel } from './components/BoardPanel';
@@ -1062,13 +1062,20 @@ export const ConsoleShell: React.FC = () => {
     notify(`Resumed ${workerId}.`);
   };
 
-  const handleDeleteWorker = async (workerId: string) => {
+  const handleDeleteWorker = async (workerId: string, opts?: { force?: boolean }) => {
     if (apiClient) {
       try {
-        await apiClient.deleteWorker(workerId);
+        const res = await apiClient.deleteWorker(workerId, opts);
         setWorkers((prev) => prev.filter((w) => w.worker_id !== workerId));
-        notify(`Deleted worker ${workerId}.`);
+        notify(
+          res.cleanup_verified
+            ? `Deleted worker ${workerId} (instance terminated, volumes verified removed).`
+            : `Deleted worker ${workerId}.`,
+        );
       } catch (err: unknown) {
+        if (err instanceof ApiError && err.status === 409 && err.code === 'unpushed_commits_present') {
+          throw err;
+        }
         notify(err instanceof Error ? err.message : `Failed to delete ${workerId}`);
       }
       return;

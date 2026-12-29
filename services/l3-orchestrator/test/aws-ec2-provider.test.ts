@@ -149,6 +149,9 @@ describe('AwsEc2MachineProvider', () => {
     assert.ok(ec2Calls[1] instanceof StopInstancesCommand);
 
     await provider.destroy(handle.machineId);
-    assert.ok(ec2Calls[2] instanceof TerminateInstancesCommand);
+    assert.ok(
+      ec2Calls.some((c) => c instanceof TerminateInstancesCommand),
+      'expected TerminateInstancesCommand to be issued during destroy',
+    );
   });
 });

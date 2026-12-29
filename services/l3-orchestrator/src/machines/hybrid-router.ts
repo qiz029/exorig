@@ -11,6 +11,7 @@ import type {
 } from '../types.js';
 import { GpuAmiNotConfiguredError } from './aws-ec2-provider.js';
 import type {
+  DestroyResult,
   MachineProvider,
   SpawnHooks,
   WaitUntilReadyOptions,
@@ -503,13 +504,14 @@ export class HybridMachineRouter implements MachineProvider {
     return 'running';
   }
 
-  async destroy(machineId: string): Promise<void> {
+  async destroy(machineId: string): Promise<void | DestroyResult> {
     const entry = this.tracked.get(machineId);
-    await this.resolveDriver(machineId).destroy(machineId);
+    const result = await this.resolveDriver(machineId).destroy(machineId);
     if (entry) {
       entry.active = false;
       this.tracked.delete(machineId);
     }
+    return result;
   }
 
   private getDriver(target: 'aws-ec2' | 'modal'): MachineProvider {

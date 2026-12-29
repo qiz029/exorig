@@ -67,12 +67,13 @@ import {
   type AuthClaims,
   type JwtVerifier,
 } from './auth.js';
-import type {
-  AcpStreamEvent,
-  ApprovalEvent,
-  CoordinatorEngine,
-  CredentialFailoverEvent,
-  WorkerBoardAuthContext,
+import {
+  UnpushedCommitsError,
+  type AcpStreamEvent,
+  type ApprovalEvent,
+  type CoordinatorEngine,
+  type CredentialFailoverEvent,
+  type WorkerBoardAuthContext,
 } from './coordinator.js';
 import type { StateTransitionEvent } from './state-machine.js';
 
@@ -1947,8 +1948,18 @@ export class ControlPlaneServer {
         }
 
         if (method === 'DELETE' && subPath === '') {
-          await this.coordinator.destroyWorker(tenantId, workerId);
-          sendJson(res, 200, { destroyed: true, workerId }, cors);
+          const body = await readJsonBody<{ force?: boolean }>(req).catch(
+            () => ({}) as { force?: boolean },
+          );
+          const forceParam = url.searchParams.get('force');
+          const force =
+            body.force === true || forceParam === 'true' || forceParam === '1';
+          const result = await this.coordinator.destroyWorker(
+            tenantId,
+            workerId,
+            { force },
+          );
+          sendJson(res, 200, result, cors);
           return;
         }
 
@@ -2562,6 +2573,20 @@ export class ControlPlaneServer {
         );
         return;
       }
+      if (err instanceof UnpushedCommitsError) {
+        sendJson(
+          res,
+          err.statusCode,
+          {
+            error: err.code,
+            code: err.code,
+            message: err.message,
+            details: err.details,
+          },
+          cors,
+        );
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       const status = message.includes('not found') ? 404 : 400;
       sendJson(res, status, { error: message }, cors);
@@ -3142,8 +3167,18 @@ export class ControlPlaneServer {
         );
         return;
       }
-      await this.coordinator.destroyWorker(bound.tenantId, workerId);
-      sendJson(res, 200, { destroyed: true, workerId }, cors);
+      const body = await readJsonBody<{ force?: boolean }>(req).catch(
+        () => ({}) as { force?: boolean },
+      );
+      const forceParam = url.searchParams.get('force');
+      const force =
+        body.force === true || forceParam === 'true' || forceParam === '1';
+      const result = await this.coordinator.destroyWorker(
+        bound.tenantId,
+        workerId,
+        { force },
+      );
+      sendJson(res, 200, result, cors);
       return;
     }
 

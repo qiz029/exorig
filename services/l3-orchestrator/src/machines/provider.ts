@@ -98,6 +98,13 @@ export interface WaitUntilReadyOptions {
   desktopPassword?: string;
 }
 
+export interface DestroyResult {
+  instanceState?: string;
+  verified: boolean;
+  checkedVolumeIds?: string[];
+  deletedVolumeIds?: string[];
+}
+
 export interface MachineProvider {
   readonly driverName: string;
   spawn(
@@ -118,7 +125,7 @@ export interface MachineProvider {
   ): Promise<DisplayStreamTicket>;
   stop(machineId: string): Promise<void>;
   start?(machineId: string): Promise<MachineHandle>;
-  destroy(machineId: string): Promise<void>;
+  destroy(machineId: string): Promise<void | DestroyResult>;
   status?(machineId: string): Promise<MachineStatus>;
   waitUntilReady?(
     machineId: string,
