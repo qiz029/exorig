@@ -10,6 +10,7 @@ import {
 } from '../src/coordinator/index.js';
 import {
   AwsEc2MachineProvider,
+  GpuAmiNotConfiguredError,
   HybridMachineRouter,
   InMemoryBudgetGate,
   MockMachineProvider,
@@ -132,7 +133,7 @@ describe('Wave 30: AWS Linux GPU AMI Routing & Async Spawn Hourly Rate Accuracy'
     const awsMock = new MockMachineProvider();
     const modalMock = new MockMachineProvider();
 
-    // When awsLinuxGpuAmiReady=false -> Linux GPU routes to Modal even if quota > 0
+    // When awsLinuxGpuAmiReady=false -> fail loud with GpuAmiNotConfiguredError (never silently fall back to Modal!)
     const noGpuAmiRouter = new HybridMachineRouter({
       awsProvider: awsMock,
       modalProvider: modalMock,
@@ -141,11 +142,15 @@ describe('Wave 30: AWS Linux GPU AMI Routing & Async Spawn Hourly Rate Accuracy'
       awsLinuxAmiReady: true,
       awsLinuxGpuAmiReady: false,
     });
-    const noAmiDecision = noGpuAmiRouter.previewRoute(LINUX_GPU_L4_SPEC);
-    assert.equal(noAmiDecision.target, 'modal');
+    assert.throws(
+      () => noGpuAmiRouter.previewRoute(LINUX_GPU_L4_SPEC),
+      GpuAmiNotConfiguredError,
+    );
+    // Explicit provider='modal' still routes to Modal
     assert.equal(
-      noAmiDecision.reason,
-      'aws_linux_gpu_ami_not_configured_use_modal',
+      noGpuAmiRouter.previewRoute({ ...LINUX_GPU_L4_SPEC, provider: 'modal' })
+        .target,
+      'modal',
     );
     // CPU Linux still routes to AWS EC2 when awsLinuxAmiReady=true
     assert.equal(noGpuAmiRouter.previewRoute(LINUX_8C16G_SPEC).target, 'aws-ec2');

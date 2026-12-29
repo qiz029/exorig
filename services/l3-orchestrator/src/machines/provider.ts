@@ -128,6 +128,11 @@ export interface MachineProvider {
     target: 'aws-ec2' | 'modal';
     reason: string;
   };
+  previewRoute?(spec: MachineSpec): {
+    target: 'aws-ec2' | 'modal';
+    reason: string;
+  };
+  validateSpec?(spec: MachineSpec): void;
   registerHydratedMachine?(
     machineId: string,
     provider: 'aws-ec2' | 'modal',

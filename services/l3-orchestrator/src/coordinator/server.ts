@@ -28,6 +28,7 @@ import {
 } from '../github/index.js';
 import {
   BudgetExceededError,
+  GpuAmiNotConfiguredError,
   awsEc2HourlyRateUsd,
   modalHourlyRateUsd,
 } from '../machines/index.js';
@@ -1763,6 +1764,8 @@ export class ControlPlaneServer {
           imageId: resolvedImageId || undefined,
         });
 
+        this.coordinator.validateMachineSpec(mergedSpec);
+
         const worker = await this.coordinator.createWorker({
           workerId: requestedWorkerId || undefined,
           tenantId,
@@ -2388,6 +2391,15 @@ export class ControlPlaneServer {
         sendJson(res, 402, { error: err.message, usage: err.usage }, cors);
         return;
       }
+      if (err instanceof GpuAmiNotConfiguredError) {
+        sendJson(
+          res,
+          err.statusCode,
+          { error: err.code, message: err.message },
+          cors,
+        );
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       const status = message.includes('not found') ? 404 : 400;
       sendJson(res, status, { error: message }, cors);
@@ -2569,6 +2581,8 @@ export class ControlPlaneServer {
       provider: body.provider,
       imageId: resolvedImageId || undefined,
     });
+
+    this.coordinator.validateMachineSpec(mergedSpec);
 
     const worker = await this.coordinator.createWorker({
       workerId: requestedWorkerId || undefined,

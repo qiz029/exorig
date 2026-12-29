@@ -31,6 +31,19 @@ import type {
   WaitUntilReadyOptions,
 } from './provider.js';
 
+export const DEFAULT_GPU_AMI_NOT_CONFIGURED_MESSAGE =
+  'Linux GPU AMI is not configured (EXORIG_LINUX_GPU_AMI_ID is unset). Refusing to fall back to a machine without hardware GPU graphics support.';
+
+export class GpuAmiNotConfiguredError extends Error {
+  readonly code = 'gpu_ami_not_configured';
+  readonly statusCode = 503;
+
+  constructor(message = DEFAULT_GPU_AMI_NOT_CONFIGURED_MESSAGE) {
+    super(message);
+    this.name = 'GpuAmiNotConfiguredError';
+  }
+}
+
 export interface AwsEc2MachineProviderConfig {
   region: string;
   ec2Client?: Pick<EC2Client, 'send'>;
@@ -401,23 +414,32 @@ export class AwsEc2MachineProvider implements MachineProvider {
     this.fetchFn = config.fetchFn ?? fetch;
   }
 
+  validateSpec(spec: MachineSpec): void {
+    const isGpu = spec.compute === 'gpu-l4' || spec.compute === 'gpu-a10g';
+    if (spec.os === 'linux' && isGpu) {
+      this.resolveAmiId(spec);
+    }
+  }
+
   private resolveAmiId(spec: MachineSpec): string {
     const explicit = (spec.imageId ?? '').trim();
     if (explicit.startsWith('ami-')) {
       return explicit;
     }
     const isGpu = spec.compute === 'gpu-l4' || spec.compute === 'gpu-a10g';
+    if (spec.os === 'linux' && isGpu) {
+      const gpuAmi = (
+        this.config.defaultLinuxGpuAmiId ?? this.config.linuxGpuAmiId
+      )?.trim();
+      if (gpuAmi && gpuAmi.length > 0) {
+        return gpuAmi;
+      }
+      throw new GpuAmiNotConfiguredError();
+    }
     const fallback =
       spec.os === 'windows'
         ? this.config.defaultWindowsAmiId?.trim()
-        : isGpu
-          ? (
-              this.config.defaultLinuxGpuAmiId ??
-              this.config.linuxGpuAmiId ??
-              this.config.defaultLinuxAmiId ??
-              this.config.linuxAmiId
-            )?.trim()
-          : (this.config.defaultLinuxAmiId ?? this.config.linuxAmiId)?.trim();
+        : (this.config.defaultLinuxAmiId ?? this.config.linuxAmiId)?.trim();
     if (fallback && fallback.length > 0) {
       return fallback;
     }
@@ -427,9 +449,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const envHint =
       spec.os === 'windows'
         ? 'EXORIG_WINDOWS_AMI_ID'
-        : isGpu
-          ? 'EXORIG_LINUX_GPU_AMI_ID'
-          : 'EXORIG_LINUX_AMI_ID';
+        : 'EXORIG_LINUX_AMI_ID';
     throw new Error(
       `No AWS EC2 AMI configured for os="${spec.os}" compute="${spec.compute}" (set ${envHint})`,
     );

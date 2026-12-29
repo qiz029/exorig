@@ -19,6 +19,7 @@ import type {
   BoardService,
 } from '../board/index.js';
 import {
+  GpuAmiNotConfiguredError,
   awsEc2HourlyRateUsd,
   ebsMonthlyStorageUsd,
   modalHourlyRateUsd,
@@ -2145,9 +2146,29 @@ export class CoordinatorEngine extends EventEmitter {
     return rt.injectedHandoff ? structuredClone(rt.injectedHandoff) : undefined;
   }
 
+  validateMachineSpec(spec: MachineSpec): void {
+    try {
+      if (this.machineProvider.validateSpec) {
+        this.machineProvider.validateSpec(spec);
+        return;
+      }
+      if (this.machineProvider.previewRoute) {
+        this.machineProvider.previewRoute(spec);
+      } else if (this.machineProvider.decideRoute) {
+        this.machineProvider.decideRoute(spec);
+      }
+    } catch (err) {
+      if (err instanceof GpuAmiNotConfiguredError) {
+        throw err;
+      }
+    }
+  }
+
   async createWorker(input: CreateWorkerInput): Promise<WorkerRecord> {
     // Validate adapter profile
     this.adapterRegistry.get(input.agentProfile);
+    // Validate machine spec upfront (fail loud on unconfigured Linux GPU AMI before creating record or returning 202)
+    this.validateMachineSpec(input.machineSpec);
 
     const workerId =
       input.workerId ?? `wrk-${crypto.randomBytes(6).toString('hex')}`;
@@ -2430,8 +2451,16 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.autoCollectArtifactsDir = dir;
       rt.record.auto_collect_artifacts_dir = dir;
     }
+    // Resume on a fresh or restarted machine
+    const nextMachineSpec = input.machineSpec
+      ? { ...input.machineSpec }
+      : rt.record.machineSpec;
+    const spawnNew = !rt.record.machineId || Boolean(input.machineSpec);
+    if (spawnNew) {
+      this.validateMachineSpec(nextMachineSpec);
+    }
     if (input.machineSpec) {
-      rt.record.machineSpec = { ...input.machineSpec };
+      rt.record.machineSpec = nextMachineSpec;
     }
     if (input.cwd) {
       rt.cwd = input.cwd;
@@ -2451,9 +2480,6 @@ export class CoordinatorEngine extends EventEmitter {
     rt.record.deadline_at = refreshedDeadlineIso;
     rt.record.ttlWarningSentAt = undefined;
     rt.record.ttl_warning_sent_at = undefined;
-
-    // Resume on a fresh or restarted machine
-    const spawnNew = !rt.record.machineId || Boolean(input.machineSpec);
 
     if (input.async) {
       rt.record.errorMessage = undefined;

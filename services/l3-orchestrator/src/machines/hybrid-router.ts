@@ -9,6 +9,7 @@ import type {
   MachineSpec,
   MachineStatus,
 } from '../types.js';
+import { GpuAmiNotConfiguredError } from './aws-ec2-provider.js';
 import type {
   MachineProvider,
   SpawnHooks,
@@ -26,7 +27,7 @@ export interface HybridMachineRouterConfig {
   shortBurstMaxMinutes?: number;
   /** Whether an AWS Linux worker AMI is configured (env EXORIG_LINUX_AMI_ID). When false, headless Linux CPU routes to Modal. */
   awsLinuxAmiReady?: boolean;
-  /** Whether an AWS Linux GPU worker AMI is configured (env EXORIG_LINUX_GPU_AMI_ID). When false, headless Linux GPU routes to Modal. */
+  /** Whether an AWS Linux GPU worker AMI is configured (env EXORIG_LINUX_GPU_AMI_ID). When false, Linux GPU fails loud with GpuAmiNotConfiguredError unless provider="modal" is explicitly requested. */
   awsLinuxGpuAmiReady?: boolean;
 }
 
@@ -162,6 +163,13 @@ export class HybridMachineRouter implements MachineProvider {
     return this.decideRoute(spec);
   }
 
+  validateSpec(spec: MachineSpec): void {
+    const decision = this.decideRoute(spec);
+    if (decision.target === 'aws-ec2') {
+      this.awsProvider?.validateSpec?.(spec);
+    }
+  }
+
   decideRoute(spec: MachineSpec): RoutingDecision {
     const requested = spec.provider ?? 'auto';
     const isGpu = isGpuSpec(spec);
@@ -180,6 +188,18 @@ export class HybridMachineRouter implements MachineProvider {
         );
       }
       return { target: 'modal', reason: 'explicit_modal' };
+    }
+
+    // Strict fail-loud: Linux GPU in auto or aws-ec2 mode requires a configured GPU AMI
+    // (never silently fall back to Modal or a non-GPU Linux AMI unless explicit provider='modal').
+    const hasExplicitAmi = (spec.imageId ?? '').trim().startsWith('ami-');
+    if (
+      isGpu &&
+      spec.os === 'linux' &&
+      !this.awsLinuxGpuAmiReady &&
+      !hasExplicitAmi
+    ) {
+      throw new GpuAmiNotConfiguredError();
     }
 
     if (requested === 'aws-ec2') {
@@ -233,14 +253,6 @@ export class HybridMachineRouter implements MachineProvider {
     const isShortBurst = spec.ttlMaxMinutes <= this.shortBurstMaxMinutes;
 
     if (isGpu) {
-      // Linux GPU requires a configured GPU AMI on AWS EC2; otherwise route to Modal
-      if (spec.os === 'linux' && !this.awsLinuxGpuAmiReady) {
-        return {
-          target: 'modal',
-          reason: 'aws_linux_gpu_ami_not_configured_use_modal',
-        };
-      }
-
       // Zero AWS GPU quota -> immediate Modal spillover
       if (this.awsGpuQuotaVcpus === 0) {
         return {
@@ -348,6 +360,9 @@ export class HybridMachineRouter implements MachineProvider {
         wrapHooks(target, reason),
       );
     } catch (err) {
+      if (err instanceof GpuAmiNotConfiguredError) {
+        throw err;
+      }
       // Capacity/quota spillover from AWS EC2 -> Modal in 'auto' mode for Linux workloads
       const canSpillover =
         requested === 'auto' &&
