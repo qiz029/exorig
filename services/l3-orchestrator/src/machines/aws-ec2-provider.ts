@@ -969,6 +969,38 @@ export class AwsEc2MachineProvider implements MachineProvider {
     const capturedVolumeIds = new Set<string>();
     let instanceAlreadyMissing = false;
 
+    const isAwsNotFound = (
+      err: unknown,
+      expectedCode: 'InvalidInstanceID.NotFound' | 'InvalidVolume.NotFound',
+    ): boolean => {
+      if (!err || typeof err !== 'object') {
+        return String(err).includes(expectedCode);
+      }
+      const rec = err as { name?: string; code?: string; Code?: string; message?: string };
+      const msg = rec.message ?? String(err);
+      if (
+        rec.name === expectedCode ||
+        rec.code === expectedCode ||
+        rec.Code === expectedCode ||
+        msg.includes(expectedCode)
+      ) {
+        return true;
+      }
+      if (
+        expectedCode === 'InvalidVolume.NotFound' &&
+        /The volume ['"].+['"] does not exist/i.test(msg)
+      ) {
+        return true;
+      }
+      if (
+        expectedCode === 'InvalidInstanceID.NotFound' &&
+        /The instance ID ['"].+['"] does not exist/i.test(msg)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
     const collectVolumesFromDescribe = (
       desc: unknown,
     ): { hasReservation: boolean; stateName?: string } => {
@@ -1003,8 +1035,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
       );
       collectVolumesFromDescribe(preDesc);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('InvalidInstanceID.NotFound')) {
+      if (isAwsNotFound(err, 'InvalidInstanceID.NotFound')) {
         instanceAlreadyMissing = true;
       } else {
         throw err;
@@ -1018,8 +1049,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
           new TerminateInstancesCommand({ InstanceIds: [machineId] }),
         );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('InvalidInstanceID.NotFound')) {
+        if (isAwsNotFound(err, 'InvalidInstanceID.NotFound')) {
           instanceAlreadyMissing = true;
         } else {
           throw err;
@@ -1044,8 +1074,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
           hasReservation = info.hasReservation;
           stateName = info.stateName;
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes('InvalidInstanceID.NotFound')) {
+          if (isAwsNotFound(err, 'InvalidInstanceID.NotFound')) {
             finalInstanceState = 'terminated';
             break;
           }
@@ -1074,32 +1103,50 @@ export class AwsEc2MachineProvider implements MachineProvider {
       }
 
       // 4. Verify all captured EBS volumes are deleting/deleted/gone; actively delete any orphaned 'available' volume!
-      const volumeList = Array.from(capturedVolumeIds);
-      if (volumeList.length > 0) {
+      let remainingVolumes = Array.from(capturedVolumeIds);
+      if (remainingVolumes.length > 0) {
         const volDeadline = Date.now() + Math.max(0, this.terminateTimeoutMs);
-        while (true) {
-          let volumes:
-            | Array<{ VolumeId?: string; State?: string }>
-            | undefined;
+        while (remainingVolumes.length > 0) {
+          const volumes: Array<{ VolumeId?: string; State?: string }> = [];
           try {
             const vDesc = (await this.ec2.send(
-              new DescribeVolumesCommand({ VolumeIds: volumeList }),
+              new DescribeVolumesCommand({ VolumeIds: remainingVolumes }),
             )) as { Volumes?: Array<{ VolumeId?: string; State?: string }> };
-            volumes = vDesc?.Volumes;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('InvalidVolume.NotFound')) {
-              // All volumes already deleted/gone
-              break;
+            if (Array.isArray(vDesc?.Volumes)) {
+              volumes.push(...vDesc.Volumes);
             }
-            throw err;
+          } catch (err) {
+            if (isAwsNotFound(err, 'InvalidVolume.NotFound')) {
+              if (remainingVolumes.length === 1) {
+                break;
+              }
+              // When checking multiple volumes and one already disappeared, inspect each individually
+              // so no surviving volume is missed.
+              for (const vid of remainingVolumes) {
+                try {
+                  const single = (await this.ec2.send(
+                    new DescribeVolumesCommand({ VolumeIds: [vid] }),
+                  )) as { Volumes?: Array<{ VolumeId?: string; State?: string }> };
+                  if (Array.isArray(single?.Volumes)) {
+                    volumes.push(...single.Volumes);
+                  }
+                } catch (singleErr) {
+                  if (!isAwsNotFound(singleErr, 'InvalidVolume.NotFound')) {
+                    throw singleErr;
+                  }
+                }
+              }
+            } else {
+              throw err;
+            }
           }
 
-          if (!Array.isArray(volumes) || volumes.length === 0) {
+          if (volumes.length === 0) {
             break;
           }
 
           const stillActive: string[] = [];
+          const stillActiveIds: string[] = [];
           for (const vol of volumes) {
             const vid = vol.VolumeId?.trim();
             if (!vid) continue;
@@ -1112,19 +1159,20 @@ export class AwsEc2MachineProvider implements MachineProvider {
                 await this.ec2.send(new DeleteVolumeCommand({ VolumeId: vid }));
                 deletedVolumeIds.add(vid);
               } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                if (!msg.includes('InvalidVolume.NotFound')) {
+                if (!isAwsNotFound(err, 'InvalidVolume.NotFound')) {
                   throw err;
                 }
               }
               continue;
             }
             stillActive.push(`${vid}(${st || 'unknown'})`);
+            stillActiveIds.push(vid);
           }
 
           if (stillActive.length === 0) {
             break;
           }
+          remainingVolumes = stillActiveIds;
 
           const remainingMs = volDeadline - Date.now();
           if (remainingMs <= 0) {
