@@ -209,7 +209,15 @@ describe('Wave 27 Live Collaboration — Interrupt, Steer, Active Prompt, Push S
     expect(textContentOf(activePromptBanner)).toContain('Running (1m 35s)');
     expect(textContentOf(activePromptBanner)).toContain('Refactor auth middleware');
 
-    // Click Interrupt
+    // Open More popover, then click Interrupt
+    const moreToggle = findElements(
+      tree,
+      (el) => el.type === 'button' && el.props['data-testid'] === 'worker-more-toggle-wrk-w27',
+    )[0];
+    expect(moreToggle).toBeDefined();
+    (moreToggle.props.onClick as () => void)();
+    tree = harness.render();
+
     const interruptBtn = findElements(
       tree,
       (el) => el.type === 'button' && textContentOf(el).includes('Interrupt'),
@@ -219,11 +227,12 @@ describe('Wave 27 Live Collaboration — Interrupt, Steer, Active Prompt, Push S
     expect(onInterruptWorker).toHaveBeenCalledWith('wrk-w27');
     expect(textContentOf(tree)).toContain('Interrupted active turn cleanly');
 
-    // Open Steer inline form & submit
+    // Open Message / Steer inline drawer & submit Steer
     const steerToggle = findElements(
       tree,
-      (el) => el.type === 'button' && textContentOf(el).trim() === 'Steer',
+      (el) => el.type === 'button' && el.props['data-testid'] === 'worker-message-toggle-wrk-w27',
     )[0];
+    expect(steerToggle).toBeDefined();
     (steerToggle.props.onClick as () => void)();
     tree = harness.render();
 
@@ -245,7 +254,7 @@ describe('Wave 27 Live Collaboration — Interrupt, Steer, Active Prompt, Push S
     });
     expect(onSteerWorker).toHaveBeenCalledWith('wrk-w27', 'Fix flaky auth test first');
 
-    // Click Merge main
+    // More popover is still open — click Merge main
     const mergeBtn = findElements(
       tree,
       (el) => el.type === 'button' && textContentOf(el).trim() === 'Merge main',

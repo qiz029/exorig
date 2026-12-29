@@ -261,7 +261,15 @@ describe('Wave 21 Model & Effort Selectors, Auto-Push, and Prompt Queue UX', () 
     expect(initialText).toContain('claude-opus-4-7 · high');
     expect(initialText).toContain('2 queued');
 
-    // Open Queue drawer
+    // Open More popover, then Queue drawer
+    const moreBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && el.props['data-testid'] === 'worker-more-toggle-wrk-q1',
+    )[0];
+    expect(moreBtn).toBeDefined();
+    (moreBtn.props.onClick as () => void)();
+    tree = harness.render();
+
     const queueBtn = findElements(
       tree,
       (el) => el.type === 'button' && textContentOf(el).trim() === 'Queue (2)',

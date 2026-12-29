@@ -249,7 +249,9 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     let tree = harness.render();
     const pushBtn = findElements(
       tree,
-      (el) => el.type === 'button' && textContentOf(el).includes('Push Branch / PR'),
+      (el) =>
+        el.type === 'button' &&
+        (textContentOf(el).trim() === 'Push' || el.props.title === 'Push Branch / PR'),
     )[0];
     expect(pushBtn).toBeDefined();
 
@@ -430,6 +432,15 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     });
 
     let tree = harness.render();
+    // Wave 31 defaults WorkersGridPanel to Active filter; switch to Stopped to view stopped worker
+    const viewStoppedBtn = findElements(
+      tree,
+      (el) => el.type === 'button' && textContentOf(el).includes('View 1 Stopped'),
+    )[0];
+    expect(viewStoppedBtn).toBeDefined();
+    (viewStoppedBtn.props.onClick as () => void)();
+    tree = harness.render();
+
     expect(renderToStaticMarkup(tree)).toContain('Snapshot warning:');
     expect(renderToStaticMarkup(tree)).toContain('S3 upload timeout');
 

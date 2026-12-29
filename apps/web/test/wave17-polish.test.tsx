@@ -313,7 +313,15 @@ describe('Wave 17 Web Console Polish & CLI/API Parity', () => {
     expect(initialText).toContain('snap #7');
     expect(initialText).toContain('exorig/telemetry');
 
-    // Quick follow-up prompt on running worker
+    // Quick follow-up prompt on running worker (inside on-demand Message / Steer drawer)
+    const msgToggle = findElements(
+      tree,
+      (el) => el.type === 'button' && el.props['data-testid'] === 'worker-message-toggle-wrk-run',
+    )[0];
+    expect(msgToggle).toBeDefined();
+    (msgToggle.props.onClick as () => void)();
+    tree = harness.render();
+
     const promptInput = findElements(
       tree,
       (el) => el.type === 'input' && el.props['aria-label'] === 'Quick prompt for active-dev',

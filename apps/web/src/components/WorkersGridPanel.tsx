@@ -8,7 +8,6 @@ import {
   ChevronUp,
   Clock,
   Copy,
-  Cpu,
   Download,
   ExternalLink,
   FileJson,
@@ -21,8 +20,10 @@ import {
   Layers,
   Loader2,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Monitor,
+  MoreHorizontal,
   Pause,
   Play,
   Plus,
@@ -212,6 +213,12 @@ function formatRemainingTtlMinutes(deadlineAt?: string): { minutes: number; labe
     return { minutes: remMin, label: m > 0 ? `${h}h ${m}m left` : `${h}h left` };
   }
   return { minutes: remMin, label: `${remMin}m left` };
+}
+
+function truncatePreview(text: string, maxLen = 88): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen - 1)}…`;
 }
 
 function formatArtifactBytes(bytes: number): string {
@@ -451,7 +458,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onResumeWorker,
   onSpawnWorker,
 }) => {
-  const [workerFilter, setWorkerFilter] = useState<WorkerFilterTab>('all');
+  const [workerFilter, setWorkerFilter] = useState<WorkerFilterTab>('active');
+  const [expandedDetailsByWorker, setExpandedDetailsByWorker] = useState<Record<string, boolean>>({});
+  const [openMoreWorkerId, setOpenMoreWorkerId] = useState<string | null>(null);
   const [switchModalWorker, setSwitchModalWorker] = useState<WorkerRecord | null>(null);
   const [targetAgent, setTargetAgent] = useState<AgentType>('codex');
   const [switchModel, setSwitchModel] = useState<string>('');
@@ -636,7 +645,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     w.state === 'snapshotting' ||
     w.state === 'booting' ||
     w.state === 'provisioning' ||
-    w.state === 'restoring';
+    w.state === 'restoring' ||
+    w.state === 'unreachable';
 
   const activeCount = workers.filter(isWorkerActive).length;
   const stoppedCount = workers.filter((w) => !isWorkerActive(w)).length;
@@ -1001,9 +1011,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           <div className="inline-flex flex-wrap items-center gap-0.5 exorig-well p-0.5 rounded-md text-[11px] font-mono tabular-nums">
             {(
               [
-                { id: 'all', label: `All (${workers.length})` },
                 { id: 'active', label: `Active (${activeCount})` },
                 { id: 'stopped', label: `Stopped (${stoppedCount})` },
+                { id: 'all', label: `All (${workers.length})` },
               ] as Array<{ id: WorkerFilterTab; label: string }>
             ).map((tab) => (
               <button
@@ -1013,8 +1023,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 onClick={() => setWorkerFilter(tab.id)}
                 className={`px-2.5 py-1 rounded transition cursor-pointer ${
                   workerFilter === tab.id
-                    ? 'bg-white/[0.08] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-cyan-400/15 text-cyan-100 border border-cyan-400/35'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
                 }`}
               >
                 {tab.label}
@@ -1028,7 +1038,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             <Server className="w-6 h-6 text-slate-500 mx-auto" />
             <div className="text-xs font-medium text-slate-300">No cloud agents running</div>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">
-              Launch a Code CPU, GPU Render, or Desktop GPU machine with your chosen coding agent.
+              Launch a 4c8g, 8c16g, GPU, or Windows Desktop machine with your chosen coding agent.
             </p>
             <button
               type="button"
@@ -1041,11 +1051,39 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             </button>
           </div>
         ) : visibleWorkers.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-6 text-center text-xs text-slate-400">
-            No {workerFilter} agents in this view.
+          <div
+            data-testid="workers-empty-active"
+            className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-6 text-center space-y-3"
+          >
+            <div className="text-xs font-medium text-slate-200">
+              {workerFilter === 'active'
+                ? 'All quiet · 0 active cloud machines'
+                : `No ${workerFilter} agents in this view.`}
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {workerFilter === 'active' && stoppedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setWorkerFilter('stopped')}
+                  className="px-3 py-1.5 rounded-md border border-white/[0.12] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-mono text-slate-200 transition cursor-pointer"
+                >
+                  View {stoppedCount} Stopped
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={hardStopActive}
+                onClick={() => setSpawnModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Agent
+              </button>
+            </div>
           </div>
         ) : (
-          visibleWorkers.map((worker) => {
+          <div className="max-h-[720px] overflow-y-auto pr-1 space-y-2.5">
+          {visibleWorkers.map((worker) => {
             const st = STATE_STYLES[worker.state];
             const runtimeStr = formatRuntimeDuration(worker.total_billed_seconds, worker.uptime_minutes);
             const rawLogs = logsByWorker[worker.worker_id] ?? [];
@@ -1056,249 +1094,273 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             const workerArtifacts = artifactsByWorker[worker.worker_id] ?? [];
             const pushedPrUrl = pushResults[worker.worker_id]?.pr_url ?? worker.last_pr_url;
             const pushedBranch = pushResults[worker.worker_id]?.branch ?? worker.last_pushed_branch;
+            const active = isWorkerActive(worker) && worker.state !== 'unreachable';
+            const detailsOpen = Boolean(expandedDetailsByWorker[worker.worker_id]);
+            const moreOpen = openMoreWorkerId === worker.worker_id;
+            const messageDrawerOpen = steerOpenWorkerId === worker.worker_id;
+            const hasFullPromptText = Boolean(
+              worker.active_prompt?.prompt ||
+                worker.active_prompt?.preview ||
+                (worker.current_task && worker.current_task !== 'Ready for instructions'),
+            );
+            const compactActivityText =
+              worker.active_prompt?.preview ||
+              worker.active_prompt?.prompt ||
+              worker.current_task ||
+              '';
+            const badge = providerBadgeInfo(worker.actual_provider);
+            const rateChip =
+              worker.state === 'unreachable'
+                ? '$0.00/h (billing stopped)'
+                : worker.gpu_paused
+                  ? '$0.00/h (paused)'
+                  : `$${worker.hourly_rate_usd.toFixed(2)}/h`;
 
             return (
               <div
                 key={worker.worker_id}
                 data-testid={`worker-card-${worker.worker_id}`}
-                className="rounded-lg border border-white/[0.08] bg-[#0B0E14] p-3.5 space-y-3 hover:border-white/[0.14] transition"
+                className={`exorig-worker-tile rounded-lg p-3 space-y-2.5 ${
+                  active ? 'exorig-worker-tile-active' : ''
+                }`}
               >
+                {/* Row 1: Glowing Status Dot + Title + Preset/Provider/Rate Chip + State Badge */}
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`h-2 w-2 rounded-full shrink-0 ${st.dot}`} />
-                      <span className="text-sm font-semibold tracking-tight text-white">{worker.name}</span>
-                      <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300">
-                        {presetLabelForWorker(worker)}
-                      </span>
-                      {(() => {
-                        const badge = providerBadgeInfo(worker.actual_provider);
-                        if (!badge) return null;
-                        return (
-                          <span
-                            title={
-                              worker.routing_reason
-                                ? `Routed via ${badge.label}: ${worker.routing_reason}`
-                                : `Compute provider: ${badge.label}`
-                            }
-                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${badge.cls}`}
-                          >
-                            {badge.label}
-                          </span>
-                        );
-                      })()}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] font-mono tabular-nums text-slate-400">
-                      <span className="text-slate-200">{worker.agent}</span>
-                      {(worker.model || worker.effort) && (
-                        <span
-                          data-testid={`worker-model-badge-${worker.worker_id}`}
-                          className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[10px] text-slate-300"
-                        >
-                          {[worker.model, worker.effort].filter(Boolean).join(' · ')}
-                        </span>
-                      )}
-                      {worker.credential_label && (
-                        <>
-                          <span className="text-slate-600">·</span>
-                          <span className="text-slate-300">{worker.credential_label}</span>
-                        </>
-                      )}
-                      <span className="text-slate-600">·</span>
-                      <span className="inline-flex items-center gap-1">
-                        {worker.spec.os === 'windows' ? (
-                          <Monitor className="w-3 h-3 text-sky-400" />
-                        ) : (
-                          <Terminal className="w-3 h-3 text-emerald-400" />
-                        )}
-                        {worker.spec.os}
-                      </span>
-                      <span className="text-slate-600">·</span>
-                      <span className="inline-flex items-center gap-1">
-                        <Cpu className="w-3 h-3 text-slate-500" />
-                        {worker.spec.compute}
-                      </span>
-                      <span className="text-slate-600">·</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span
-                        className={
-                          worker.state === 'unreachable'
-                            ? 'text-rose-300'
-                            : worker.gpu_paused
-                              ? 'text-emerald-400'
-                              : 'text-slate-300'
-                        }
-                      >
-                        {worker.state === 'unreachable'
-                          ? '$0.00/h (billing stopped)'
-                          : worker.gpu_paused
-                            ? '$0.00/h (paused)'
-                            : `$${worker.hourly_rate_usd.toFixed(2)}/h`}
+                        className={`h-2 w-2 rounded-full shrink-0 ${st.dot} ${
+                          worker.state === 'running' ? 'exorig-pulse-ring' : ''
+                        }`}
+                      />
+                      <span className="text-xs font-semibold tracking-tight text-white truncate max-w-[180px]">
+                        {worker.name}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {worker.worker_id}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300">
+                        {badge ? `${badge.label} · ` : ''}
+                        {presetLabelForWorker(worker)} · {rateChip}
                       </span>
                     </div>
                   </div>
 
-                  {/* Right-aligned telemetry + state badge */}
-                  <div className="flex flex-wrap items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums shrink-0">
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
-                      <Clock className="w-2.5 h-2.5 text-slate-500" />
-                      {runtimeStr}
-                    </span>
-                    {worker.state === 'running' && worker.deadline_at && (() => {
-                      const ttl = formatRemainingTtlMinutes(worker.deadline_at);
-                      if (!ttl) return null;
-                      const isLow = ttl.minutes <= 15 || Boolean(worker.ttl_warning_sent_at);
-                      return (
-                        <span className="inline-flex items-center gap-1">
-                          <span
-                            data-testid={`worker-ttl-badge-${worker.worker_id}`}
-                            title={`Deadline: ${worker.deadline_at}`}
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
-                              isLow
-                                ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
-                                : 'bg-white/[0.03] border-white/[0.08] text-slate-300'
-                            }`}
-                          >
-                            <Clock className={`w-2.5 h-2.5 ${isLow ? 'text-amber-400' : 'text-cyan-400'}`} />
-                            {ttl.label}
-                          </span>
-                          {onExtendWorkerTtl && (
-                            <button
-                              type="button"
-                              data-testid={`worker-extend-ttl-${worker.worker_id}`}
-                              disabled={extendingTtlId === worker.worker_id}
-                              onClick={() => {
-                                setExtendingTtlId(worker.worker_id);
-                                void onExtendWorkerTtl(worker.worker_id, 120).finally(() =>
-                                  setExtendingTtlId((cur) => (cur === worker.worker_id ? null : cur)),
-                                );
-                              }}
-                              title="Extend worker deadline by +2 hours"
-                              className="px-1.5 py-0.5 rounded border border-cyan-400/35 bg-cyan-400/[0.08] hover:bg-cyan-400/20 text-cyan-200 disabled:opacity-40 cursor-pointer"
-                            >
-                              +2h
-                            </button>
-                          )}
-                        </span>
-                      );
-                    })()}
-                    {worker.estimated_cost_usd !== undefined && (
-                      <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-cyan-300">
-                        Est. {formatUsd(worker.estimated_cost_usd)}
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
-                      <Layers className="w-2.5 h-2.5 text-slate-400" />
-                      snap #{worker.snapshot_seq}
-                    </span>
-                    {((worker.spec.data_disk_gb ?? 0) > 0 || (worker.spec.root_disk_gb ?? 0) > 150) && (
-                      <span
-                        data-testid={`worker-disk-badge-${worker.worker_id}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300"
-                      >
-                        <HardDrive className="w-2.5 h-2.5 text-cyan-400" />
-                        C: {formatDiskBadgeSize(worker.spec.root_disk_gb ?? 150)}
-                        {(worker.spec.data_disk_gb ?? 0) > 0
-                          ? ` · D: ${formatDiskBadgeSize(worker.spec.data_disk_gb!)} ${worker.spec.data_disk_type ?? 'st1'}`
-                          : ''}
-                      </span>
-                    )}
-                    {worker.active_prompt && (
-                      <div className="rounded bg-cyan-400/[0.07] border border-cyan-400/25 px-2.5 py-1.5 text-[11px] font-mono text-cyan-100">
-                        <span className="text-cyan-300 font-semibold mr-1.5">
-                          Running
-                          {worker.active_prompt.elapsed_sec !== undefined
-                            ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
-                            : ''}
-                          :
-                        </span>
-                        <span>{worker.active_prompt.preview || worker.active_prompt.prompt}</span>
-                      </div>
-                    )}
-
-                    {(worker.prompt_queue?.length ?? 0) > 0 && (
-                      <span
-                        data-testid={`worker-queue-badge-${worker.worker_id}`}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-400/[0.08] border border-cyan-400/30 text-cyan-300"
-                      >
-                        {worker.prompt_queue!.length} queued
-                      </span>
-                    )}
-                    <span
-                      className={`inline-flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded border ${st.badge}`}
-                    >
-                      {st.label}
-                    </span>
-                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border shrink-0 ${st.badge}`}
+                  >
+                    {st.label}
+                  </span>
                 </div>
 
-                {/* Branch / PR + accurate push status badge row when present */}
-                {(pushedPrUrl || pushedBranch || worker.last_push_status) && (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-                    {worker.last_push_status === 'pushed' && (
-                      <span
-                        data-testid={`worker-push-status-${worker.worker_id}`}
-                        className="px-2 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-emerald-300"
-                      >
-                        Pushed
-                      </span>
-                    )}
-                    {worker.last_push_status === 'no_changes' && (
-                      <span
-                        data-testid={`worker-push-status-${worker.worker_id}`}
-                        className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.1] text-slate-300"
-                      >
-                        Up to date
-                      </span>
-                    )}
-                    {worker.last_push_status === 'failed' && (
-                      <span
-                        data-testid={`worker-push-status-${worker.worker_id}`}
-                        title={worker.last_push_error || 'Last push failed'}
-                        className="px-2 py-0.5 rounded bg-rose-500/12 border border-rose-500/35 text-rose-300"
-                      >
-                        Push failed{worker.last_push_error ? `: ${worker.last_push_error}` : ''}
-                      </span>
-                    )}
-                    {pushedPrUrl ? (
-                      <a
-                        href={pushedPrUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-500/[0.08] border border-emerald-500/25 text-emerald-300 hover:border-emerald-400/50 transition"
-                      >
-                        <GitPullRequest className="w-3 h-3" />
-                        {pushedBranch || 'Open PR'}
-                        <ExternalLink className="w-2.5 h-2.5" />
-                      </a>
-                    ) : pushedBranch ? (
-                      <span className="px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-emerald-300">
-                        {pushedBranch}
-                      </span>
-                    ) : null}
-                  </div>
-                )}
-
-                {worker.active_prompt && (
-                  <div
-                    data-testid={`worker-active-prompt-${worker.worker_id}`}
-                    className="rounded-md border border-cyan-400/25 bg-cyan-400/[0.05] px-3 py-2 text-xs text-cyan-100 flex items-center justify-between gap-2"
-                  >
-                    <span className="truncate">
-                      <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-300 mr-1.5">
-                        Running
-                        {worker.active_prompt.elapsed_sec !== undefined
-                          ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
-                          : ''}
-                        :
-                      </span>
-                      {worker.active_prompt.preview || worker.active_prompt.prompt}
+                {/* Row 2: Crisp Monospace Telemetry Strip */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
+                  <span className="text-slate-200">{worker.agent}</span>
+                  {(worker.model || worker.effort) && (
+                    <span
+                      data-testid={`worker-model-badge-${worker.worker_id}`}
+                      className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300"
+                    >
+                      {[worker.model, worker.effort].filter(Boolean).join(' · ')}
                     </span>
-                  </div>
-                )}
+                  )}
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
+                    <Clock className="w-2.5 h-2.5 text-slate-500" />
+                    {runtimeStr}
+                  </span>
+                  {worker.state === 'running' && worker.deadline_at && (() => {
+                    const ttl = formatRemainingTtlMinutes(worker.deadline_at);
+                    if (!ttl) return null;
+                    const isLow = ttl.minutes <= 15 || Boolean(worker.ttl_warning_sent_at);
+                    return (
+                      <span className="inline-flex items-center gap-1">
+                        <span
+                          data-testid={`worker-ttl-badge-${worker.worker_id}`}
+                          title={`Deadline: ${worker.deadline_at}`}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                            isLow
+                              ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
+                              : 'bg-white/[0.03] border-white/[0.08] text-slate-300'
+                          }`}
+                        >
+                          <Clock className={`w-2.5 h-2.5 ${isLow ? 'text-amber-400' : 'text-cyan-400'}`} />
+                          {ttl.label}
+                        </span>
+                        {onExtendWorkerTtl && (
+                          <button
+                            type="button"
+                            data-testid={`worker-extend-ttl-${worker.worker_id}`}
+                            disabled={extendingTtlId === worker.worker_id}
+                            onClick={() => {
+                              setExtendingTtlId(worker.worker_id);
+                              void onExtendWorkerTtl(worker.worker_id, 120).finally(() =>
+                                setExtendingTtlId((cur) => (cur === worker.worker_id ? null : cur)),
+                              );
+                            }}
+                            title="Extend worker deadline by +2 hours"
+                            className="px-1.5 py-0.5 rounded border border-cyan-400/35 bg-cyan-400/[0.08] hover:bg-cyan-400/20 text-cyan-200 disabled:opacity-40 cursor-pointer"
+                          >
+                            +2h
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })()}
+                  {worker.estimated_cost_usd !== undefined && (
+                    <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-cyan-300">
+                      Est. {formatUsd(worker.estimated_cost_usd)}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
+                    <Layers className="w-2.5 h-2.5 text-slate-400" />
+                    snap #{worker.snapshot_seq}
+                  </span>
+                  {((worker.spec.data_disk_gb ?? 0) > 0 || (worker.spec.root_disk_gb ?? 0) > 150) && (
+                    <span
+                      data-testid={`worker-disk-badge-${worker.worker_id}`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300"
+                    >
+                      <HardDrive className="w-2.5 h-2.5 text-cyan-400" />
+                      C: {formatDiskBadgeSize(worker.spec.root_disk_gb ?? 150)}
+                      {(worker.spec.data_disk_gb ?? 0) > 0
+                        ? ` · D: ${formatDiskBadgeSize(worker.spec.data_disk_gb!)} ${worker.spec.data_disk_type ?? 'st1'}`
+                        : ''}
+                    </span>
+                  )}
+                  {(worker.prompt_queue?.length ?? 0) > 0 && (
+                    <span
+                      data-testid={`worker-queue-badge-${worker.worker_id}`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-400/[0.08] border border-cyan-400/30 text-cyan-300"
+                    >
+                      {worker.prompt_queue!.length} queued
+                    </span>
+                  )}
+                  {worker.last_push_status === 'pushed' && (
+                    <span
+                      data-testid={`worker-push-status-${worker.worker_id}`}
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-emerald-300"
+                    >
+                      Pushed
+                    </span>
+                  )}
+                  {worker.last_push_status === 'no_changes' && (
+                    <span
+                      data-testid={`worker-push-status-${worker.worker_id}`}
+                      className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.1] text-slate-300"
+                    >
+                      Up to date
+                    </span>
+                  )}
+                  {worker.last_push_status === 'failed' && (
+                    <span
+                      data-testid={`worker-push-status-${worker.worker_id}`}
+                      title={worker.last_push_error || 'Last push failed'}
+                      className="px-1.5 py-0.5 rounded bg-rose-500/12 border border-rose-500/35 text-rose-300"
+                    >
+                      Push failed
+                    </span>
+                  )}
+                  {pushedPrUrl ? (
+                    <a
+                      href={pushedPrUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/[0.08] border border-emerald-500/25 text-emerald-300 hover:border-emerald-400/50 transition"
+                    >
+                      <GitPullRequest className="w-2.5 h-2.5" />
+                      {pushedBranch || 'Open PR'}
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  ) : pushedBranch ? (
+                    <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-emerald-300">
+                      {pushedBranch}
+                    </span>
+                  ) : null}
+                </div>
 
-                {worker.current_task && (
-                  <div className="exorig-well rounded-md px-3 py-2 text-xs text-slate-300">
-                    {worker.current_task}
+                {/* Row 3: Collapsed Single-Line Activity Strip + On-Demand Details Toggle */}
+                {hasFullPromptText && (
+                  <div className="space-y-1.5">
+                    <div
+                      data-testid={
+                        worker.active_prompt
+                          ? `worker-active-prompt-${worker.worker_id}`
+                          : `worker-activity-strip-${worker.worker_id}`
+                      }
+                      className={`rounded-md px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 ${
+                        worker.active_prompt
+                          ? 'border border-cyan-400/25 bg-cyan-400/[0.05] text-cyan-100'
+                          : 'exorig-well text-slate-400'
+                      }`}
+                    >
+                      <span className="truncate min-w-0">
+                        {worker.active_prompt && (
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-300 mr-1.5">
+                            Running
+                            {worker.active_prompt.elapsed_sec !== undefined
+                              ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
+                              : ''}
+                            :
+                          </span>
+                        )}
+                        {truncatePreview(compactActivityText, 88)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`worker-details-toggle-${worker.worker_id}`}
+                        onClick={() =>
+                          setExpandedDetailsByWorker((prev) => ({
+                            ...prev,
+                            [worker.worker_id]: !prev[worker.worker_id],
+                          }))
+                        }
+                        className="inline-flex items-center gap-0.5 text-[10px] font-mono text-cyan-400 hover:text-cyan-300 shrink-0 cursor-pointer"
+                      >
+                        {detailsOpen ? 'Hide' : 'Details'}
+                        {detailsOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </button>
+                    </div>
+
+                    {detailsOpen && (
+                      <div
+                        data-testid={`worker-details-drawer-${worker.worker_id}`}
+                        className="exorig-well rounded-md p-2.5 space-y-2 text-[11px] text-slate-300"
+                      >
+                        {worker.active_prompt && (
+                          <div className="space-y-0.5">
+                            <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-300">
+                              Active Prompt
+                            </div>
+                            <p className="whitespace-pre-wrap break-words leading-relaxed">
+                              {worker.active_prompt.prompt || worker.active_prompt.preview}
+                            </p>
+                          </div>
+                        )}
+                        {worker.current_task &&
+                          worker.current_task !== worker.active_prompt?.prompt && (
+                            <div className="space-y-0.5">
+                              <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                                Objective / Task
+                              </div>
+                              <p className="whitespace-pre-wrap break-words leading-relaxed">
+                                {worker.current_task}
+                              </p>
+                            </div>
+                          )}
+                        {(worker.prompt_queue?.length ?? 0) > 0 && (
+                          <div className="space-y-1 pt-1 border-t border-white/[0.06]">
+                            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                              Queued ({worker.prompt_queue!.length})
+                            </div>
+                            {worker.prompt_queue!.map((q, idx) => (
+                              <div key={q.id || idx} className="font-mono text-[10px] text-slate-400">
+                                #{idx + 1} {q.prompt}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1334,154 +1396,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   </div>
                 )}
 
-                {/* Inline quick follow-up prompt on running workers */}
-                {worker.state === 'running' && onSendPrompt && (
-                  <form
-                    onSubmit={(e) => void handleQuickPromptSubmit(e, worker.worker_id)}
-                    className="flex items-center gap-2"
-                  >
-                    <input
-                      type="text"
-                      aria-label={`Quick prompt for ${worker.name}`}
-                      value={promptDrafts[worker.worker_id] ?? ''}
-                      onChange={(e) =>
-                        setPromptDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
-                      }
-                      disabled={hardStopActive || sendingPromptWorkerId === worker.worker_id}
-                      placeholder="Send quick follow-up instruction..."
-                      className="flex-1 px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
-                    />
-                    <button
-                      type="submit"
-                      disabled={
-                        hardStopActive ||
-                        sendingPromptWorkerId === worker.worker_id ||
-                        !(promptDrafts[worker.worker_id] ?? '').trim()
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer shrink-0"
-                    >
-                      {sendingPromptWorkerId === worker.worker_id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Send className="w-3.5 h-3.5" />
-                      )}
-                      {sendingPromptWorkerId === worker.worker_id ? 'Sending...' : 'Send'}
-                    </button>
-                  </form>
-                )}
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/[0.06]">
-                  {/* Primary Actions */}
+                {/* Row 4: Compact Primary Action Dock + More ▾ Toggle */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.06]">
                   {(worker.spec.display === 'virtual-gui' || worker.spec.os === 'windows') && (
                     <button
                       type="button"
                       disabled={worker.state !== 'running'}
                       onClick={() => onOpenDesktop(worker)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:bg-white/[0.04] disabled:text-slate-500 text-slate-950 font-medium text-xs transition cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:bg-white/[0.04] disabled:text-slate-500 text-slate-950 font-medium text-xs transition cursor-pointer"
                     >
-                      <Monitor className="w-3.5 h-3.5" />
+                      <Monitor className="w-3 h-3" />
                       Open Desktop
                     </button>
                   )}
-
-                  {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
-                    <button
-                      type="button"
-                      disabled={pushingWorkerId === worker.worker_id}
-                      onClick={() => void handlePushBranch(worker.worker_id)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
-                    >
-                      {pushingWorkerId === worker.worker_id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <GitPullRequest className="w-3.5 h-3.5" />
-                      )}
-                      {pushingWorkerId === worker.worker_id ? 'Pushing...' : 'Push Branch / PR'}
-                    </button>
-                  )}
-
-                  {worker.state === 'running' && onInterruptWorker && (
-                    <button
-                      type="button"
-                      disabled={interruptingWorkerId === worker.worker_id}
-                      onClick={() => void handleInterruptClick(worker.worker_id)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/35 text-amber-200 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
-                    >
-                      {interruptingWorkerId === worker.worker_id ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Pause className="w-3 h-3" />
-                      )}
-                      Interrupt
-                    </button>
-                  )}
-
-                  {worker.state === 'running' && onSteerWorker && (
-                    <button
-                      type="button"
-                      disabled={hardStopActive}
-                      onClick={() =>
-                        setSteerOpenWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
-                      }
-                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
-                        steerOpenWorkerId === worker.worker_id
-                          ? 'bg-cyan-400/15 border-cyan-400/60 text-cyan-200'
-                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-cyan-300'
-                      }`}
-                    >
-                      <Send className="w-3 h-3" />
-                      Steer
-                    </button>
-                  )}
-
-                  {worker.state === 'running' && onSyncWorker && (
-                    <div className="inline-flex items-center rounded-md border border-white/[0.08] bg-white/[0.03] overflow-hidden text-xs font-medium">
-                      <button
-                        type="button"
-                        disabled={syncingWorkerId === worker.worker_id}
-                        onClick={() => void handleSyncMain(worker.worker_id, 'fetch')}
-                        className="inline-flex items-center gap-1 px-2 py-1 hover:bg-white/[0.06] text-slate-200 hover:text-white disabled:opacity-40 transition cursor-pointer"
-                      >
-                        {syncingWorkerId === worker.worker_id ? (
-                          <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
-                        ) : (
-                          <RefreshCw className="w-3 h-3 text-cyan-400" />
-                        )}
-                        Fetch
-                      </button>
-                      <button
-                        type="button"
-                        disabled={syncingWorkerId === worker.worker_id}
-                        onClick={() => void handleSyncMain(worker.worker_id, 'merge')}
-                        className="px-2 py-1 border-l border-white/[0.08] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 disabled:opacity-40 transition cursor-pointer"
-                      >
-                        Merge main
-                      </button>
-                    </div>
-                  )}
-
-                  {(worker.state === 'stopped' || worker.state === 'unreachable') && (
-                    <button
-                      type="button"
-                      disabled={hardStopActive}
-                      onClick={() => onResumeWorker(worker.worker_id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
-                    >
-                      <Play className="w-3 h-3" />
-                      Resume
-                    </button>
-                  )}
-
-                  {/* Subtle Ghost Secondary Controls */}
-                  <button
-                    type="button"
-                    disabled={hardStopActive}
-                    onClick={() => openSwitchModal(worker)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium disabled:opacity-40 transition cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3 text-slate-400" />
-                    Switch Agent
-                  </button>
 
                   {onFetchWorkerLogs && (
                     <button
@@ -1491,8 +1418,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       }
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
                         openLogsWorkerId === worker.worker_id
-                          ? 'bg-white/[0.08] border-white/[0.18] text-white'
-                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white'
+                          ? 'bg-white/[0.09] border-white/[0.2] text-white'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] text-slate-300 hover:text-white'
                       }`}
                     >
                       <ScrollText className="w-3 h-3 text-slate-400" />
@@ -1508,8 +1435,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       }
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
                         openArtifactsWorkerId === worker.worker_id
-                          ? 'bg-white/[0.08] border-white/[0.18] text-white'
-                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white'
+                          ? 'bg-white/[0.09] border-white/[0.2] text-white'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] text-slate-300 hover:text-white'
                       }`}
                     >
                       <ImageIcon className="w-3 h-3 text-slate-400" />
@@ -1517,21 +1444,69 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </button>
                   )}
 
-                  {worker.state !== 'stopped' && onQueuePrompt && (
+                  {worker.state === 'running' && (onSendPrompt || onSteerWorker || onQueuePrompt) && (
                     <button
                       type="button"
+                      data-testid={`worker-message-toggle-${worker.worker_id}`}
+                      disabled={hardStopActive}
                       onClick={() =>
-                        setOpenQueueWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                        setSteerOpenWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
                       }
                       className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
-                        openQueueWorkerId === worker.worker_id
-                          ? 'bg-white/[0.08] border-white/[0.18] text-white'
-                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] hover:border-white/[0.14] text-slate-300 hover:text-white'
+                        messageDrawerOpen
+                          ? 'bg-cyan-400/15 border-cyan-400/60 text-cyan-200'
+                          : 'bg-white/[0.03] hover:bg-white/[0.06] border-white/[0.08] text-cyan-300'
                       }`}
                     >
-                      Queue{(worker.prompt_queue?.length ?? 0) > 0 ? ` (${worker.prompt_queue!.length})` : ''}
+                      <MessageSquare className="w-3 h-3" />
+                      Message / Steer
                     </button>
                   )}
+
+                  {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
+                    <button
+                      type="button"
+                      disabled={pushingWorkerId === worker.worker_id}
+                      onClick={() => void handlePushBranch(worker.worker_id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-slate-200 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
+                    >
+                      {pushingWorkerId === worker.worker_id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <GitPullRequest className="w-3 h-3 text-emerald-400" />
+                      )}
+                      {pushingWorkerId === worker.worker_id ? 'Pushing...' : 'Push'}
+                    </button>
+                  )}
+
+                  {(worker.state === 'stopped' || worker.state === 'unreachable') && (
+                    <button
+                      type="button"
+                      disabled={hardStopActive}
+                      onClick={() => onResumeWorker(worker.worker_id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      Resume
+                    </button>
+                  )}
+
+                  {/* Secondary Controls Popover Toggle */}
+                  <button
+                    type="button"
+                    data-testid={`worker-more-toggle-${worker.worker_id}`}
+                    onClick={() =>
+                      setOpenMoreWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer ${
+                      moreOpen
+                        ? 'bg-white/[0.09] border-white/[0.2] text-white'
+                        : 'bg-white/[0.02] hover:bg-white/[0.06] border-white/[0.08] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <MoreHorizontal className="w-3 h-3" />
+                    More
+                  </button>
 
                   {worker.state === 'stopped' ? (
                     <div className="ml-auto flex items-center gap-1.5">
@@ -1577,35 +1552,150 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   )}
                 </div>
 
-                {steerOpenWorkerId === worker.worker_id && onSteerWorker && (
-                  <form
-                    data-testid={`worker-steer-form-${worker.worker_id}`}
-                    onSubmit={(e) => void handleSteerSubmit(e, worker.worker_id)}
-                    className="exorig-well rounded-md p-2.5 flex items-center gap-2"
+                {/* Secondary Controls Row (opened via More ▾) */}
+                {moreOpen && (
+                  <div
+                    data-testid={`worker-more-menu-${worker.worker_id}`}
+                    className="exorig-well rounded-md px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs"
                   >
-                    <input
-                      type="text"
-                      aria-label={`Steer prompt for ${worker.name}`}
-                      value={steerDrafts[worker.worker_id] ?? ''}
-                      onChange={(e) =>
-                        setSteerDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
-                      }
-                      disabled={hardStopActive || steeringWorkerId === worker.worker_id}
-                      placeholder="Interrupt current turn and pivot immediately..."
-                      className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-cyan-400/35 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
-                    />
+                    {worker.state === 'running' && onInterruptWorker && (
+                      <button
+                        type="button"
+                        disabled={interruptingWorkerId === worker.worker_id}
+                        onClick={() => void handleInterruptClick(worker.worker_id)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/12 hover:bg-amber-500/20 border border-amber-500/35 text-amber-200 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
+                      >
+                        {interruptingWorkerId === worker.worker_id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Pause className="w-3 h-3" />
+                        )}
+                        Interrupt
+                      </button>
+                    )}
+
+                    {worker.state === 'running' && onSyncWorker && (
+                      <div className="inline-flex items-center rounded-md border border-white/[0.08] bg-white/[0.03] overflow-hidden text-xs font-medium">
+                        <button
+                          type="button"
+                          disabled={syncingWorkerId === worker.worker_id}
+                          onClick={() => void handleSyncMain(worker.worker_id, 'fetch')}
+                          className="inline-flex items-center gap-1 px-2 py-1 hover:bg-white/[0.06] text-slate-200 hover:text-white disabled:opacity-40 transition cursor-pointer"
+                        >
+                          {syncingWorkerId === worker.worker_id ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3 text-cyan-400" />
+                          )}
+                          Fetch
+                        </button>
+                        <button
+                          type="button"
+                          disabled={syncingWorkerId === worker.worker_id}
+                          onClick={() => void handleSyncMain(worker.worker_id, 'merge')}
+                          className="px-2 py-1 border-l border-white/[0.08] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 disabled:opacity-40 transition cursor-pointer"
+                        >
+                          Merge main
+                        </button>
+                      </div>
+                    )}
+
+                    {worker.state !== 'stopped' && onQueuePrompt && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenQueueWorkerId((curr) => (curr === worker.worker_id ? null : worker.worker_id))
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
+                      >
+                        Queue{(worker.prompt_queue?.length ?? 0) > 0 ? ` (${worker.prompt_queue!.length})` : ''}
+                      </button>
+                    )}
+
                     <button
-                      type="submit"
-                      disabled={
-                        hardStopActive ||
-                        steeringWorkerId === worker.worker_id ||
-                        !(steerDrafts[worker.worker_id] ?? '').trim()
-                      }
-                      className="px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer shrink-0"
+                      type="button"
+                      disabled={hardStopActive}
+                      onClick={() => openSwitchModal(worker)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] text-slate-300 hover:text-white text-xs font-medium disabled:opacity-40 transition cursor-pointer"
                     >
-                      {steeringWorkerId === worker.worker_id ? 'Steering...' : 'Steer Now'}
+                      <RefreshCw className="w-3 h-3 text-slate-400" />
+                      Switch Agent
                     </button>
-                  </form>
+                  </div>
+                )}
+
+                {/* On-Demand Message / Steer / Queue Drawer (Zero permanent clutter on cards!) */}
+                {messageDrawerOpen && (
+                  <div
+                    data-testid={`worker-message-drawer-${worker.worker_id}`}
+                    className="exorig-well rounded-md p-2.5 space-y-2"
+                  >
+                    {onSendPrompt && (
+                      <form
+                        onSubmit={(e) => void handleQuickPromptSubmit(e, worker.worker_id)}
+                        className="flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          aria-label={`Quick prompt for ${worker.name}`}
+                          value={promptDrafts[worker.worker_id] ?? ''}
+                          onChange={(e) =>
+                            setPromptDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
+                          }
+                          disabled={hardStopActive || sendingPromptWorkerId === worker.worker_id}
+                          placeholder="Send follow-up instruction..."
+                          className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
+                        />
+                        <button
+                          type="submit"
+                          disabled={
+                            hardStopActive ||
+                            sendingPromptWorkerId === worker.worker_id ||
+                            !(promptDrafts[worker.worker_id] ?? '').trim()
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer shrink-0"
+                        >
+                          {sendingPromptWorkerId === worker.worker_id ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Send className="w-3 h-3" />
+                          )}
+                          Send
+                        </button>
+                      </form>
+                    )}
+
+                    {onSteerWorker && (
+                      <form
+                        data-testid={`worker-steer-form-${worker.worker_id}`}
+                        onSubmit={(e) => void handleSteerSubmit(e, worker.worker_id)}
+                        className="flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          aria-label={`Steer prompt for ${worker.name}`}
+                          value={steerDrafts[worker.worker_id] ?? ''}
+                          onChange={(e) =>
+                            setSteerDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
+                          }
+                          disabled={hardStopActive || steeringWorkerId === worker.worker_id}
+                          placeholder="Interrupt active turn & steer immediately..."
+                          className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-amber-400/30 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/70"
+                        />
+                        <button
+                          type="submit"
+                          disabled={
+                            hardStopActive ||
+                            steeringWorkerId === worker.worker_id ||
+                            !(steerDrafts[worker.worker_id] ?? '').trim()
+                          }
+                          className="px-2.5 py-1.5 rounded-md bg-amber-400/90 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer shrink-0"
+                        >
+                          {steeringWorkerId === worker.worker_id ? 'Steering...' : 'Steer Now'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 )}
 
                 {collabMessages[worker.worker_id] && (
@@ -2105,7 +2195,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 })()}
               </div>
             );
-          })
+          })}
+          </div>
         )}
       </div>
 

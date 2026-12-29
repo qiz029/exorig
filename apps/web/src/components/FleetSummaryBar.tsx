@@ -1,37 +1,58 @@
 import React from 'react';
 import {
   Activity,
+  ClipboardList,
   DollarSign,
   ExternalLink,
+  Flame,
   GitPullRequest,
   OctagonAlert,
   Plus,
 } from 'lucide-react';
-import type { WorkerRecord, WorkspaceBudgetUsage } from '../types/exorig';
+import type { BoardStateResponse, WorkerRecord, WorkspaceBudgetUsage } from '../types/exorig';
 import { formatUsd } from '../utils/numericInput';
 
 interface FleetSummaryBarProps {
   projectName?: string;
   workers: WorkerRecord[];
   budget: WorkspaceBudgetUsage;
+  boardState?: BoardStateResponse | null;
   hardStopActive: boolean;
   onNewAgent: () => void;
   onEmergencyStopAll: () => void;
+  onOpenBoard?: () => void;
 }
 
 export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
   projectName,
   workers,
   budget,
+  boardState,
   hardStopActive,
   onNewAgent,
   onEmergencyStopAll,
+  onOpenBoard,
 }) => {
-  const runningCount = workers.filter((w) => w.state === 'running' || w.state === 'awaiting_approval').length;
+  const runningWorkers = workers.filter(
+    (w) => w.state === 'running' || w.state === 'awaiting_approval',
+  );
+  const runningCount = runningWorkers.length;
   const bootingCount = workers.filter(
-    (w) => w.state === 'booting' || w.state === 'provisioning' || w.state === 'restoring' || w.state === 'snapshotting',
+    (w) =>
+      w.state === 'booting' ||
+      w.state === 'provisioning' ||
+      w.state === 'restoring' ||
+      w.state === 'snapshotting',
   ).length;
-  const stoppedCount = workers.filter((w) => w.state === 'stopped' || w.state === 'idle').length;
+  const activeTotal = runningCount + bootingCount;
+  const stoppedCount = workers.filter(
+    (w) => w.state === 'stopped' || w.state === 'idle' || w.state === 'unreachable',
+  ).length;
+
+  const liveBurnUsdPerHour = runningWorkers.reduce(
+    (sum, w) => sum + (w.gpu_paused ? 0 : w.hourly_rate_usd || 0),
+    0,
+  );
 
   const latestPrWorker = workers.find((w) => Boolean(w.last_pr_url));
   const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
@@ -41,38 +62,81 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
   return (
     <section
       data-testid="fleet-summary-bar"
-      className="exorig-panel rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+      className="exorig-command-hero rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3"
     >
-      {/* Fleet Identity & Status Dots */}
+      {/* Left: Mission Title, Live Orb, Status & Board Pulse */}
       <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2 text-xs font-semibold tracking-tight text-white">
-          <Activity className="w-3.5 h-3.5 text-cyan-400" />
-          <span>{projectName ? `${projectName} Fleet` : 'Workspace Fleet'}</span>
+        <div className="flex items-center gap-2.5">
+          <div className="relative h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-300">
+            <Activity className="w-3.5 h-3.5" />
+            {activeTotal > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 exorig-pulse-ring"
+              />
+            )}
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold tracking-tight text-white">
+                {projectName ? `${projectName} Fleet` : 'Workspace Fleet'}
+              </span>
+              <span
+                data-testid="fleet-active-orb"
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] border ${
+                  activeTotal > 0
+                    ? 'bg-emerald-500/12 border-emerald-400/35 text-emerald-300'
+                    : 'bg-white/[0.04] border-white/[0.08] text-slate-400'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    activeTotal > 0 ? 'bg-emerald-400 exorig-pulse-ring' : 'bg-slate-500'
+                  }`}
+                />
+                {activeTotal} Active
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] font-mono tabular-nums text-slate-400">
+              <span className="text-emerald-300">{runningCount} Running</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-sky-300">{bootingCount} Booting</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-400">{stoppedCount} Stopped</span>
+              <span className="text-slate-600">·</span>
+              <span className="inline-flex items-center gap-0.5 text-cyan-300">
+                <Flame className="w-2.5 h-2.5" />${liveBurnUsdPerHour.toFixed(2)}/h
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="hidden sm:block h-4 w-px bg-white/[0.08]" aria-hidden="true" />
-
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums">
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-emerald-300">
-            <span
-              className={`h-1.5 w-1.5 rounded-full bg-emerald-400 ${runningCount > 0 ? 'animate-pulse' : 'opacity-40'}`}
-            />
-            {runningCount} Running
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-sky-300">
-            <span
-              className={`h-1.5 w-1.5 rounded-full bg-sky-400 ${bootingCount > 0 ? 'animate-pulse' : 'opacity-40'}`}
-            />
-            {bootingCount} Booting
-          </span>
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
-            {stoppedCount} Stopped
-          </span>
-        </div>
+        {boardState && (
+          <>
+            <div className="hidden md:block h-6 w-px bg-white/[0.08]" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="fleet-board-pulse-btn"
+              onClick={onOpenBoard}
+              className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md border border-white/[0.09] bg-[#080A0F]/80 hover:border-cyan-400/45 text-[11px] font-mono tabular-nums transition cursor-pointer"
+            >
+              <ClipboardList className="w-3 h-3 text-cyan-400" />
+              <span className="text-slate-300">R#{boardState.current_round}</span>
+              <span className="text-slate-400">
+                Open <strong className="text-white">{boardState.counts.open}</strong>
+              </span>
+              <span className="text-cyan-300">
+                Active <strong>{boardState.counts.in_progress}</strong>
+              </span>
+              <span className="text-amber-300">
+                Review <strong>{boardState.counts.pending_review}</strong>
+              </span>
+            </button>
+          </>
+        )}
       </div>
 
-      {/* Spend Meter, Latest PR & Primary Controls */}
+      {/* Right: Spend Meter, Latest PR & Primary Controls */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-[164px] space-y-1">
           <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
@@ -89,28 +153,28 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
 
         {latestPrWorker?.last_pr_url && (
           <>
-            <div className="hidden md:block h-4 w-px bg-white/[0.08]" aria-hidden="true" />
+            <div className="hidden md:block h-5 w-px bg-white/[0.08]" aria-hidden="true" />
             <a
               href={latestPrWorker.last_pr_url}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-[11px] font-mono text-emerald-300 transition"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-500/25 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.12] hover:border-emerald-400/45 text-[11px] font-mono text-emerald-300 transition"
             >
               <GitPullRequest className="w-3 h-3 text-emerald-400" />
               <span className="max-w-[140px] truncate">{latestPrWorker.last_pushed_branch || 'Latest PR'}</span>
-              <ExternalLink className="w-3 h-3 text-slate-500" />
+              <ExternalLink className="w-3 h-3 text-emerald-400/70" />
             </a>
           </>
         )}
 
-        <div className="hidden sm:block h-4 w-px bg-white/[0.08]" aria-hidden="true" />
+        <div className="hidden sm:block h-5 w-px bg-white/[0.08]" aria-hidden="true" />
 
         <div className="flex items-center gap-2">
           <button
             type="button"
             disabled={hardStopActive}
             onClick={onNewAgent}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold text-xs shadow-[0_0_20px_rgba(34,211,238,0.22)] transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             New Agent

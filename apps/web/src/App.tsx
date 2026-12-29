@@ -135,6 +135,8 @@ export const ConsoleShell: React.FC = () => {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(initialData.approvals);
   const [checkpoints, setCheckpoints] = useState<SemanticCheckpoint[]>(initialData.checkpoints);
   const [locks, setLocks] = useState<FileLock[]>(initialData.locks);
+  const [studioBoardState, setStudioBoardState] = useState<BoardStateResponse | null>(null);
+  const [studioBoardEvents, setStudioBoardEvents] = useState<BoardEvent[]>([]);
 
   const [dcvState, setDcvState] = useState<{ worker: WorkerRecord; ticket: DisplayStreamTicket } | null>(null);
 
@@ -238,6 +240,60 @@ export const ConsoleShell: React.FC = () => {
     () => workers.some((w) => w.state === 'booting' || w.state === 'provisioning' || w.state === 'snapshotting'),
     [workers],
   );
+
+  // Hydrate & live-stream active project's Board state & events for Studio Foreman Command Center
+  useEffect(() => {
+    if (!activeProjectId || session?.needs_onboarding) {
+      setStudioBoardState(null);
+      setStudioBoardEvents([]);
+      return;
+    }
+    if (!apiClient) {
+      setStudioBoardState({
+        project_id: activeProjectId,
+        head_seq: 1,
+        current_round: 1,
+        round_state: { round: 1, paused: false, budget_usd: 50, spent_usd: 0 },
+        counts: { open: 0, in_progress: 0, pending_review: 0, approved: 0, rejected: 0, cancelled: 0 },
+        open_tasks: [],
+        in_progress_tasks: [],
+        pending_review_tasks: [],
+      });
+      setStudioBoardEvents([]);
+      return;
+    }
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+    void (async () => {
+      try {
+        const [st, evRes] = await Promise.all([
+          apiClient.getBoardState(activeProjectId),
+          apiClient.readBoardEvents(activeProjectId, { since: 0, limit: 60 }),
+        ]);
+        if (cancelled) return;
+        setStudioBoardState(st);
+        setStudioBoardEvents(evRes.events);
+        unsub = apiClient.subscribeBoardEvents(activeProjectId, st.head_seq, (incoming) => {
+          if (cancelled) return;
+          setStudioBoardEvents((prev) =>
+            prev.some((e) => e.seq === incoming.seq) ? prev : [...prev, incoming],
+          );
+          void apiClient
+            .getBoardState(activeProjectId)
+            .then((nextState) => {
+              if (!cancelled) setStudioBoardState(nextState);
+            })
+            .catch(() => undefined);
+        });
+      } catch {
+        // non-fatal if board hasn't been initialized yet
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [apiClient, activeProjectId, session?.needs_onboarding]);
 
   // Auto-refresh live workers & spend while any machine is booting asynchronously
   useEffect(() => {
@@ -1730,9 +1786,11 @@ export const ConsoleShell: React.FC = () => {
                 projectName={activeProject?.name}
                 workers={projectWorkers}
                 budget={budget}
+                boardState={studioBoardState}
                 hardStopActive={hardStopActive}
                 onNewAgent={() => setRequestSpawnOpen(true)}
                 onEmergencyStopAll={handleEmergencyStopAll}
+                onOpenBoard={() => setActiveTab('board')}
               />
 
               <div className="grid grid-cols-1 2xl:grid-cols-12 gap-4">
@@ -1742,8 +1800,58 @@ export const ConsoleShell: React.FC = () => {
                     approvals={projectApprovals}
                     workers={projectWorkers}
                     selectedAgent={selectedAgent}
+                    projectId={activeProject?.project_id}
+                    projectName={activeProject?.name}
+                    boardState={studioBoardState}
+                    boardEvents={studioBoardEvents}
                     onSelectAgent={setSelectedAgent}
                     onSendPrompt={handleSendPrompt}
+                    onMessageForeman={async (message: string, asTask = false) => {
+                      const pid = activeProject?.project_id;
+                      if (!pid) return;
+                      if (apiClient) {
+                        if (asTask) {
+                          const res = await apiClient.createBoardTask(pid, { title: message });
+                          setStudioBoardEvents((prev) =>
+                            prev.some((e) => e.seq === res.event.seq) ? prev : [...prev, res.event],
+                          );
+                          const st = await apiClient.getBoardState(pid);
+                          setStudioBoardState(st);
+                          notify(`Dispatched task ${res.task.task_id} to Foreman board.`);
+                        } else {
+                          const res = await apiClient.postBoardEvent(pid, {
+                            type: 'note',
+                            message,
+                          });
+                          setStudioBoardEvents((prev) =>
+                            prev.some((e) => e.seq === res.event.seq) ? prev : [...prev, res.event],
+                          );
+                          notify('Sent directive to Foreman via project board.');
+                        }
+                        return;
+                      }
+                      const demoEv: BoardEvent = {
+                        seq: Date.now() % 10000,
+                        timestamp: new Date().toISOString(),
+                        type: asTask ? 'task.created' : 'note',
+                        actor_id: session.user.email,
+                        actor_role: 'owner',
+                        message,
+                      };
+                      setStudioBoardEvents((prev) => [...prev, demoEv]);
+                      notify(asTask ? 'Dispatched task to Foreman board.' : 'Sent message to Foreman.');
+                    }}
+                    onPauseRound={async () => {
+                      const pid = activeProject?.project_id;
+                      if (!pid) return;
+                      if (apiClient) {
+                        await apiClient.manageBoardRound(pid, { action: 'pause' });
+                        const st = await apiClient.getBoardState(pid);
+                        setStudioBoardState(st);
+                      }
+                      notify('Paused current project board round.');
+                    }}
+                    onOpenBoard={() => setActiveTab('board')}
                     onResolveApproval={handleResolveApproval}
                     disabled={hardStopActive}
                   />
