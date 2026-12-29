@@ -572,6 +572,9 @@ export class ExoRigApiClient {
       auto_push_committed_only: Boolean(
         raw.auto_push_committed_only ?? raw.autoPushCommittedOnly ?? false,
       ),
+      auto_push_create_pr: Boolean(
+        raw.auto_push_create_pr ?? raw.autoPushCreatePr ?? false,
+      ),
       auto_push_interval_minutes:
         raw.auto_push_interval_minutes !== undefined || raw.autoPushIntervalMinutes !== undefined
           ? Number(raw.auto_push_interval_minutes ?? raw.autoPushIntervalMinutes)
@@ -640,11 +643,19 @@ export class ExoRigApiClient {
           ? {
               auto_push_branch: input.auto_push_branch.trim(),
               autoPushBranch: input.auto_push_branch.trim(),
+              auto_push_committed_only: input.auto_push_committed_only ?? true,
+              autoPushCommittedOnly: input.auto_push_committed_only ?? true,
+              auto_push_create_pr: Boolean(input.auto_push_create_pr),
+              autoPushCreatePr: Boolean(input.auto_push_create_pr),
             }
-          : {}),
-        ...(input.auto_push_committed_only
-          ? { auto_push_committed_only: true, autoPushCommittedOnly: true }
-          : {}),
+          : {
+              ...(input.auto_push_committed_only
+                ? { auto_push_committed_only: true, autoPushCommittedOnly: true }
+                : {}),
+              ...(input.auto_push_create_pr
+                ? { auto_push_create_pr: true, autoPushCreatePr: true }
+                : {}),
+            }),
         ...(input.auto_push_interval_minutes !== undefined
           ? {
               auto_push_interval_minutes: input.auto_push_interval_minutes,
@@ -733,12 +744,17 @@ export class ExoRigApiClient {
   }
 
   async pushWorker(workerId: string, input: PushWorkerInput = {}): Promise<PushWorkerResult> {
+    const includeDirty = Boolean(input.include_dirty);
+    const committedOnly =
+      input.committed_only !== undefined ? Boolean(input.committed_only) : !includeDirty;
     const raw = await this.request<Record<string, unknown>>(
       `/api/v1/workers/${encodeURIComponent(workerId)}/push`,
       {
         method: 'POST',
         body: JSON.stringify({
-          create_pr: true,
+          create_pr: false,
+          include_dirty: includeDirty,
+          committed_only: committedOnly,
           ...input,
         }),
       },
@@ -747,8 +763,23 @@ export class ExoRigApiClient {
     return {
       status: String(payload.status ?? 'pushed'),
       branch: payload.branch ? String(payload.branch) : undefined,
+      target_branch: payload.target_branch
+        ? String(payload.target_branch)
+        : payload.branch
+          ? String(payload.branch)
+          : undefined,
       commit_sha: payload.commit_sha ? String(payload.commit_sha) : undefined,
       files_changed: payload.files_changed !== undefined ? Number(payload.files_changed) : undefined,
+      commits_to_push:
+        payload.commits_to_push !== undefined ? Number(payload.commits_to_push) : undefined,
+      uncommitted_files_count:
+        payload.uncommitted_files_count !== undefined
+          ? Number(payload.uncommitted_files_count)
+          : undefined,
+      include_dirty:
+        payload.include_dirty !== undefined ? Boolean(payload.include_dirty) : undefined,
+      create_pr: payload.create_pr !== undefined ? Boolean(payload.create_pr) : undefined,
+      dry_run: payload.dry_run !== undefined ? Boolean(payload.dry_run) : undefined,
       pr_url: payload.pr_url ? String(payload.pr_url) : undefined,
       pr_number: payload.pr_number !== undefined ? Number(payload.pr_number) : undefined,
       remote_url: payload.remote_url ? String(payload.remote_url) : undefined,

@@ -156,6 +156,8 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
   const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
   const autoPushCommittedOnly =
     record.autoPushCommittedOnly ?? record.auto_push_committed_only;
+  const autoPushCreatePr =
+    record.autoPushCreatePr ?? record.auto_push_create_pr;
   const autoPushIntervalMinutes =
     record.autoPushIntervalMinutes ?? record.auto_push_interval_minutes;
   const autoCollectArtifactsDir =
@@ -199,6 +201,12 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           autoPushCommittedOnly,
           auto_push_committed_only: autoPushCommittedOnly,
+        }
+      : {}),
+    ...(autoPushCreatePr !== undefined
+      ? {
+          autoPushCreatePr,
+          auto_push_create_pr: autoPushCreatePr,
         }
       : {}),
     ...(typeof autoPushIntervalMinutes === 'number' &&

@@ -69,7 +69,7 @@ claude mcp add exorig -- exorig mcp
 - `exorig_worker_steer` — Interrupt active turn and immediately steer worker onto a new prompt
 - `exorig_worker_wait` — Block until active turn (or full prompt queue with `include_queue: true`) completes
 - `exorig_queue_prompts` — Enqueue ordered prompts into a worker's server-side prompt queue for autonomous multi-turn execution
-- `exorig_push_worker` — Commit & push (or `committed_only`) a worker's branch to GitHub and open a Pull Request
+- `exorig_push_worker` — Push a worker's committed changes to a non-protected branch (safe defaults: `include_dirty: false`, `create_pr: false`, supports `dry_run: true`; pass `include_dirty: true, create_pr: true` for previous auto-commit + PR behavior)
 - `exorig_worker_sync` — Fetch, merge, or rebase latest origin refs inside a running worker's mounted Git repository (`mode`: `fetch|merge|rebase`, `ref`)
 - `exorig_worker_logs` — Inspect or stream live worker boot, agent, and snapshot logs
 - `exorig_stop_worker` — Snapshot state and stop a cloud machine
@@ -150,7 +150,7 @@ exorig worker pull-artifact <worker-id> --path /workspace/output/preview.png
 exorig worker pull-artifacts <worker-id> --dir /workspace/output --ext ".png,.mp4,.glb,.json"
 exorig artifact upload ./preview.png --worker <worker-id>
 exorig artifact upload-dir ./out --worker <worker-id> --ext ".png,.mp4,.glb,.json"
-exorig worker push <worker-id> --branch exorig/feature-work --committed-only --message "Implement changes"
+exorig worker push [<worker-id>] [--branch exorig/feature-work] [--dry-run] [--include-dirty] [--pr]  # Safe defaults: committed-only, no PR. Migration from old push behavior: exorig worker push <id> --include-dirty --pr
 exorig worker sync <worker-id> [--repo <alias>] [--merge | --rebase] [--ref main]
 exorig worker inspect <worker-id> --json
 exorig worker list --json

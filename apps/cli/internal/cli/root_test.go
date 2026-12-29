@@ -441,9 +441,9 @@ func TestCLIEndToEndCommands(t *testing.T) {
 		t.Fatalf("worker prompt failed: err=%v out=%q", err, out)
 	}
 
-	out, err = run("worker", "push", "wrk-new-99", "--branch", "exorig/fix-build", "--message", "Fix build", "--base", "main")
+	out, err = run("worker", "push", "wrk-new-99", "--branch", "exorig/fix-build", "--message", "Fix build", "--base", "main", "--pr")
 	if err != nil || !strings.Contains(out, "exorig/fix-build") || !strings.Contains(out, "deadbeef") || !strings.Contains(out, "https://github.com/org/repo/pull/314") {
-		t.Fatalf("worker push failed: err=%v out=%q", err, out)
+		t.Fatalf("worker push --pr failed: err=%v out=%q", err, out)
 	}
 
 	out, err = run("--json", "worker", "push", "wrk-new-99", "--branch", "exorig/no-pr-branch", "--no-pr")

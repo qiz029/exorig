@@ -508,7 +508,7 @@ describe('Wave 17 Track A: Project Default Image, Async Resume, Per-Worker Telem
           Authorization: `Bearer ${jwt}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ branch: 'feat/w17-telemetry' }),
+        body: JSON.stringify({ branch: 'feat/w17-telemetry', create_pr: true }),
       });
       assert.equal(pushRes.status, 200);
 

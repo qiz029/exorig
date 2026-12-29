@@ -354,7 +354,8 @@ func (s *Server) listTools() []toolDefinition {
 					"model":                    map[string]any{"type": "string", "description": "Optional model override for the agent"},
 					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
 					"auto_push_branch":           map[string]any{"type": "string", "description": "Optional Git branch to auto-push after each completed turn"},
-					"auto_push_committed_only":   map[string]any{"type": "boolean", "description": "When auto-pushing, push only committed changes"},
+					"auto_push_committed_only":   map[string]any{"type": "boolean", "description": "When auto-pushing, push only already-committed changes (default: true)"},
+					"auto_push_create_pr":        map[string]any{"type": "boolean", "description": "Automatically open a GitHub Pull Request on auto-push (default: false)"},
 					"auto_push_interval_minutes": map[string]any{"type": "integer", "description": "Optional periodic auto-push interval in minutes (default 15, 0 to disable)"},
 					"auto_collect_artifacts_dir": map[string]any{"type": "string", "description": "Optional container directory to automatically collect artifacts from after each completed turn"},
 					"round":                      map[string]any{"type": "integer", "description": "Optional project board round number to bind this worker to"},
@@ -459,7 +460,7 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_push_worker",
-			Description: "Commit and push a worker's workspace changes to a non-protected Git branch and optionally open a GitHub Pull Request. Defaults worker_id to EXORIG_WORKER_ID inside cloud workers.",
+			Description: "Push a worker's committed changes to a non-protected Git branch (safe defaults: committed-only, include_dirty=false, create_pr=false). Pass dry_run=true to preview target branch, commit count, and uncommitted files without pushing. Defaults worker_id to EXORIG_WORKER_ID inside cloud workers.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -467,8 +468,10 @@ func (s *Server) listTools() []toolDefinition {
 					"alias":          map[string]any{"type": "string"},
 					"branch":         map[string]any{"type": "string"},
 					"commit_message": map[string]any{"type": "string"},
-					"create_pr":      map[string]any{"type": "boolean"},
-					"committed_only": map[string]any{"type": "boolean", "description": "Push only already-committed changes without staging/committing dirty files"},
+					"create_pr":      map[string]any{"type": "boolean", "description": "Open/update a GitHub Pull Request (default: false)"},
+					"include_dirty":  map[string]any{"type": "boolean", "description": "Stage & commit uncommitted changes before pushing (default: false)"},
+					"dry_run":        map[string]any{"type": "boolean", "description": "Preview target branch, commits to push, and uncommitted files without pushing (default: false)"},
+					"committed_only": map[string]any{"type": "boolean", "description": "Deprecated alias (default: true): push only already-committed changes"},
 					"pr_title":       map[string]any{"type": "string"},
 					"pr_body":        map[string]any{"type": "string"},
 					"base_branch":    map[string]any{"type": "string"},
@@ -526,7 +529,8 @@ func (s *Server) listTools() []toolDefinition {
 					"model":                    map[string]any{"type": "string"},
 					"effort":                   map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "max", "xhigh"}},
 					"auto_push_branch":           map[string]any{"type": "string"},
-					"auto_push_committed_only":   map[string]any{"type": "boolean"},
+					"auto_push_committed_only":   map[string]any{"type": "boolean", "description": "When auto-pushing, push only already-committed changes (default: true)"},
+					"auto_push_create_pr":        map[string]any{"type": "boolean", "description": "Automatically open a GitHub Pull Request on auto-push (default: false)"},
 					"auto_push_interval_minutes": map[string]any{"type": "integer"},
 					"auto_collect_artifacts_dir": map[string]any{"type": "string"},
 					"wait":                       map[string]any{"type": "boolean", "description": "Wait for async booting worker to reach running state (default true, bounded to 180s)"},
@@ -1239,6 +1243,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if ttlMax <= 0 {
 			ttlMax = 240
 		}
+		autoPushCommittedOnly := boolArg(args, "auto_push_committed_only", true)
 		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
 			ProjectID:               pid,
 			Name:                    strArg(args, "name", ""),
@@ -1250,7 +1255,9 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			Model:                   strArg(args, "model", ""),
 			Effort:                  strArg(args, "effort", ""),
 			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
-			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
+			AutoPushCommittedOnly:   autoPushCommittedOnly,
+			AutoPushIncludeDirty:    !autoPushCommittedOnly,
+			AutoPushCreatePR:        boolArg(args, "auto_push_create_pr", false),
 			AutoPushIntervalMinutes: optIntArg(args, "auto_push_interval_minutes"),
 			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 			Round:                   intArg(args, "round", 0),
@@ -1417,13 +1424,24 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if workerID == "" {
 			return nil, errors.New("worker_id is required (or set EXORIG_WORKER_ID)")
 		}
-		createPR := boolArg(args, "create_pr", true)
+		createPR := boolArg(args, "create_pr", false)
+		includeDirty := boolArg(args, "include_dirty", false)
+		if _, hasDirty := args["include_dirty"]; !hasDirty {
+			if rawCO, hasCO := args["committed_only"]; hasCO {
+				if b, ok := rawCO.(bool); ok && !b {
+					includeDirty = true
+				}
+			}
+		}
+		committedOnly := !includeDirty
 		return client.PushWorker(ctx, workerID, api.PushWorkerRequest{
 			Alias:         strArg(args, "alias", ""),
 			Branch:        strArg(args, "branch", ""),
 			CommitMessage: strArg(args, "commit_message", ""),
 			CreatePR:      &createPR,
-			CommittedOnly: boolArg(args, "committed_only", false),
+			CommittedOnly: &committedOnly,
+			IncludeDirty:  &includeDirty,
+			DryRun:        boolArg(args, "dry_run", false),
 			PRTitle:       strArg(args, "pr_title", ""),
 			PRBody:        strArg(args, "pr_body", ""),
 			BaseBranch:    strArg(args, "base_branch", ""),
@@ -1466,12 +1484,15 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		if workerID == "" {
 			return nil, errors.New("worker_id is required")
 		}
+		resumeCommittedOnly := boolArg(args, "auto_push_committed_only", true)
 		worker, err := client.ResumeWorkerWithOptions(ctx, workerID, api.ResumeWorkerRequest{
-			Agent:                 strArg(args, "agent", ""),
-			Model:                 strArg(args, "model", ""),
-			Effort:                strArg(args, "effort", ""),
+			Agent:                   strArg(args, "agent", ""),
+			Model:                   strArg(args, "model", ""),
+			Effort:                  strArg(args, "effort", ""),
 			AutoPushBranch:          strArg(args, "auto_push_branch", ""),
-			AutoPushCommittedOnly:   boolArg(args, "auto_push_committed_only", false),
+			AutoPushCommittedOnly:   resumeCommittedOnly,
+			AutoPushIncludeDirty:    !resumeCommittedOnly,
+			AutoPushCreatePR:        boolArg(args, "auto_push_create_pr", false),
 			AutoPushIntervalMinutes: optIntArg(args, "auto_push_interval_minutes"),
 			AutoCollectArtifactsDir: strArg(args, "auto_collect_artifacts_dir", ""),
 		})

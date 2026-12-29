@@ -425,6 +425,7 @@ describe('Wave 14 Track B: Push+PR, WorkerStore Persistence, Auto-Snapshot, Rout
         body: JSON.stringify({
           branch: 'feat/w14-delivery',
           commit_message: 'feat: implement automated delivery',
+          create_pr: true,
         }),
       });
       assert.equal(pushRes.status, 200);

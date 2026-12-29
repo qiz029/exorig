@@ -333,6 +333,7 @@ func TestSidecarAuthCredentialsBootstrapACPPromptAndPresignedSnapshots(t *testin
 	r, raw = authedPost("/workspace/push", map[string]any{
 		"branch":         "exorig/task-wave14",
 		"commit_message": "feat: wave14 push endpoint",
+		"include_dirty":  true,
 	})
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("POST /workspace/push failed: %d %s", r.StatusCode, string(raw))

@@ -15,51 +15,76 @@ const (
 
 // PushRequest commits and pushes worker changes from a workspace repo back to a remote Git branch.
 type PushRequest struct {
-	Alias         string `json:"alias,omitempty"`
-	MountPath     string `json:"mount_path,omitempty"`
-	Branch        string `json:"branch"`
-	CommitMessage string `json:"commit_message,omitempty"`
-	AuthToken     string `json:"auth_token,omitempty"` // Transient HTTPS token; never written to .git/config or logs
-	Remote        string `json:"remote,omitempty"`
-	AllowEmpty    bool   `json:"allow_empty,omitempty"`
-	CommittedOnly bool   `json:"committed_only,omitempty"`
-	Force         bool   `json:"force,omitempty"`
-	GitUserName   string `json:"git_user_name,omitempty"`
-	GitUserEmail  string `json:"git_user_email,omitempty"`
+	Alias          string `json:"alias,omitempty"`
+	MountPath      string `json:"mount_path,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	FallbackBranch string `json:"fallback_branch,omitempty"`
+	DefaultBranch  string `json:"default_branch,omitempty"`
+	CommitMessage  string `json:"commit_message,omitempty"`
+	AuthToken      string `json:"auth_token,omitempty"` // Transient HTTPS token; never written to .git/config or logs
+	Remote         string `json:"remote,omitempty"`
+	AllowEmpty     bool   `json:"allow_empty,omitempty"`
+	CommittedOnly  *bool  `json:"committed_only,omitempty"`
+	IncludeDirty   bool   `json:"include_dirty,omitempty"`
+	DryRun         bool   `json:"dry_run,omitempty"`
+	Force          bool   `json:"force,omitempty"`
+	GitUserName    string `json:"git_user_name,omitempty"`
+	GitUserEmail   string `json:"git_user_email,omitempty"`
 }
 
 // PushResult reports the outcome of a workspace Git push operation.
 type PushResult struct {
-	Status              string `json:"status"` // "pushed" | "no_changes"
-	Branch              string `json:"branch"`
-	CommitSHA           string `json:"commit_sha"`
-	LatestCommitSubject string `json:"latest_commit_subject,omitempty"`
-	FilesChanged        int    `json:"files_changed"`
-	RemoteURL           string `json:"remote_url"`
-	UpToDate            bool   `json:"up_to_date,omitempty"`
+	Status                string `json:"status"` // "pushed" | "no_changes" | "dry_run"
+	Branch                string `json:"branch"`
+	TargetBranch          string `json:"target_branch"`
+	CommitSHA             string `json:"commit_sha"`
+	LatestCommitSubject   string `json:"latest_commit_subject,omitempty"`
+	FilesChanged          int    `json:"files_changed"`
+	CommitsToPush         int    `json:"commits_to_push"`
+	UncommittedFilesCount int    `json:"uncommitted_files_count"`
+	IncludeDirty          bool   `json:"include_dirty"`
+	DryRun                bool   `json:"dry_run"`
+	RemoteURL             string `json:"remote_url"`
+	UpToDate              bool   `json:"up_to_date,omitempty"`
 }
 
-// Push stages, commits (when dirty or AllowEmpty), and pushes a workspace Git repository
-// to `HEAD:refs/heads/<branch>` (strictly fast-forward, NEVER force-pushing or pushing to
-// protected branches) using transient HTTPS auth.
-func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, error) {
-	if req.Force {
-		return nil, fmt.Errorf("%w: force push is forbidden", ErrInvalidRepo)
+func isProtectedBranch(branch, defaultBranch string) bool {
+	lower := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(branch), "refs/heads/"))
+	if lower == "" {
+		return false
 	}
-	branch := strings.TrimSpace(req.Branch)
+	if lower == "main" || lower == "master" || strings.HasPrefix(lower, "release/") {
+		return true
+	}
+	if def := strings.ToLower(strings.TrimSpace(defaultBranch)); def != "" && lower == def {
+		return true
+	}
+	return false
+}
+
+func validatePushBranch(branch, defaultBranch string) error {
 	if branch == "" {
-		return nil, fmt.Errorf("%w: branch is required", ErrInvalidRepo)
+		return fmt.Errorf("%w: branch is required", ErrInvalidRepo)
 	}
 	if strings.HasPrefix(branch, "-") ||
 		strings.HasPrefix(branch, "+") ||
 		strings.Contains(branch, ":") ||
 		strings.Contains(branch, "..") ||
 		strings.ContainsAny(branch, " \t\r\n") {
-		return nil, fmt.Errorf("%w: invalid branch name %q", ErrInvalidRepo, branch)
+		return fmt.Errorf("%w: invalid branch name %q", ErrInvalidRepo, branch)
 	}
-	lowerBranch := strings.ToLower(strings.TrimPrefix(branch, "refs/heads/"))
-	if lowerBranch == "main" || lowerBranch == "master" || strings.HasPrefix(lowerBranch, "release/") {
-		return nil, fmt.Errorf("%w: pushing to protected branch %q is forbidden", ErrInvalidRepo, branch)
+	if isProtectedBranch(branch, defaultBranch) {
+		return fmt.Errorf("%w: pushing to protected branch %q is forbidden", ErrInvalidRepo, branch)
+	}
+	return nil
+}
+
+// Push stages (only when IncludeDirty is true), commits, and pushes a workspace Git repository
+// to `HEAD:refs/heads/<branch>` (strictly fast-forward, committed-only by default, NEVER
+// force-pushing or pushing to protected branches) using transient HTTPS auth.
+func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, error) {
+	if req.Force {
+		return nil, fmt.Errorf("%w: force push is forbidden", ErrInvalidRepo)
 	}
 
 	remote := strings.TrimSpace(req.Remote)
@@ -75,7 +100,73 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		return nil, err
 	}
 
-	// Ensure repo-local git author identity is configured.
+	// Resolve target branch: explicit branch -> current checked-out non-protected branch -> fallback_branch.
+	branch := strings.TrimSpace(req.Branch)
+	if branch == "" {
+		if cur, curErr := b.runGit(ctx, repoDir, "symbolic-ref", "--short", "-q", "HEAD"); curErr == nil {
+			cur = strings.TrimSpace(cur)
+			if cur != "" && !isProtectedBranch(cur, req.DefaultBranch) {
+				branch = cur
+			}
+		}
+	}
+	if branch == "" {
+		branch = strings.TrimSpace(req.FallbackBranch)
+	}
+	if err := validatePushBranch(branch, req.DefaultBranch); err != nil {
+		return nil, err
+	}
+
+	// Safe default: committed-only unless IncludeDirty=true or explicit CommittedOnly=false.
+	includeDirty := req.IncludeDirty || (req.CommittedOnly != nil && !*req.CommittedOnly)
+	committedOnly := !includeDirty
+
+	remoteURL, err := b.runGit(ctx, repoDir, "remote", "get-url", remote)
+	if err != nil {
+		return nil, fmt.Errorf("resolve git remote %q: %w", remote, err)
+	}
+	safeRemoteURL := redactURLUserinfo(remoteURL)
+
+	porcelain, err := b.runGit(ctx, repoDir, "status", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	uncommittedCount := countNonEmptyLines(porcelain)
+
+	headSHA, err := b.runGit(ctx, repoDir, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("resolve HEAD: %w", err)
+	}
+	headSHA = strings.TrimSpace(headSHA)
+	commitSubject, _ := b.runGit(ctx, repoDir, "log", "-1", "--pretty=%s")
+	commitSubject = strings.TrimSpace(commitSubject)
+
+	hasUnpushed, committedFiles, commitsToPush := b.detectCommittedChangesAndCount(ctx, repoDir, remote, remoteURL, req.AuthToken, branch, headSHA, req.DefaultBranch)
+
+	if req.DryRun {
+		dryCommits := commitsToPush
+		dryFiles := committedFiles
+		if includeDirty && (uncommittedCount > 0 || req.AllowEmpty) {
+			dryCommits++
+			dryFiles += uncommittedCount
+		}
+		return &PushResult{
+			Status:                "dry_run",
+			Branch:                branch,
+			TargetBranch:          branch,
+			CommitSHA:             headSHA,
+			LatestCommitSubject:   commitSubject,
+			FilesChanged:          dryFiles,
+			CommitsToPush:         dryCommits,
+			UncommittedFilesCount: uncommittedCount,
+			IncludeDirty:          includeDirty,
+			DryRun:                true,
+			RemoteURL:             safeRemoteURL,
+			UpToDate:              !hasUnpushed && (!includeDirty || uncommittedCount == 0),
+		}, nil
+	}
+
+	// Ensure repo-local git author identity is configured (only needed when committing/pushing).
 	userName := strings.TrimSpace(req.GitUserName)
 	if userName == "" {
 		existingName, _ := b.runGit(ctx, repoDir, "config", "--get", "user.name")
@@ -102,34 +193,22 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		}
 	}
 
-	remoteURL, err := b.runGit(ctx, repoDir, "remote", "get-url", remote)
-	if err != nil {
-		return nil, fmt.Errorf("resolve git remote %q: %w", remote, err)
-	}
-	safeRemoteURL := redactURLUserinfo(remoteURL)
-
-	// CommittedOnly mode: NEVER stage, commit, or alter dirty/untracked files!
-	// Push HEAD:refs/heads/<branch> only when local HEAD differs from the remote branch
-	// (or has commits ahead of the default remote base when the remote branch does not exist yet).
-	if req.CommittedOnly {
-		headSHA, err := b.runGit(ctx, repoDir, "rev-parse", "HEAD")
-		if err != nil {
-			return nil, fmt.Errorf("resolve HEAD: %w", err)
-		}
-		headSHA = strings.TrimSpace(headSHA)
-		commitSubject, _ := b.runGit(ctx, repoDir, "log", "-1", "--pretty=%s")
-		commitSubject = strings.TrimSpace(commitSubject)
-
-		hasUnpushed, filesChanged := b.detectCommittedOnlyChanges(ctx, repoDir, remote, remoteURL, req.AuthToken, branch, headSHA)
+	// Safe default (CommittedOnly mode): NEVER stage, commit, or alter dirty/untracked files!
+	if committedOnly {
 		if !hasUnpushed {
 			return &PushResult{
-				Status:              "no_changes",
-				Branch:              branch,
-				CommitSHA:           headSHA,
-				LatestCommitSubject: commitSubject,
-				FilesChanged:        0,
-				RemoteURL:           safeRemoteURL,
-				UpToDate:            true,
+				Status:                "no_changes",
+				Branch:                branch,
+				TargetBranch:          branch,
+				CommitSHA:             headSHA,
+				LatestCommitSubject:   commitSubject,
+				FilesChanged:          0,
+				CommitsToPush:         0,
+				UncommittedFilesCount: uncommittedCount,
+				IncludeDirty:          false,
+				DryRun:                false,
+				RemoteURL:             safeRemoteURL,
+				UpToDate:              true,
 			}, nil
 		}
 
@@ -140,40 +219,49 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		}
 		if strings.Contains(pushOut, "Everything up-to-date") {
 			return &PushResult{
-				Status:              "no_changes",
-				Branch:              branch,
-				CommitSHA:           headSHA,
-				LatestCommitSubject: commitSubject,
-				FilesChanged:        0,
-				RemoteURL:           safeRemoteURL,
-				UpToDate:            true,
+				Status:                "no_changes",
+				Branch:                branch,
+				TargetBranch:          branch,
+				CommitSHA:             headSHA,
+				LatestCommitSubject:   commitSubject,
+				FilesChanged:          0,
+				CommitsToPush:         0,
+				UncommittedFilesCount: uncommittedCount,
+				IncludeDirty:          false,
+				DryRun:                false,
+				RemoteURL:             safeRemoteURL,
+				UpToDate:              true,
 			}, nil
 		}
 		return &PushResult{
-			Status:              "pushed",
-			Branch:              branch,
-			CommitSHA:           headSHA,
-			LatestCommitSubject: commitSubject,
-			FilesChanged:        filesChanged,
-			RemoteURL:           safeRemoteURL,
+			Status:                "pushed",
+			Branch:                branch,
+			TargetBranch:          branch,
+			CommitSHA:             headSHA,
+			LatestCommitSubject:   commitSubject,
+			FilesChanged:          committedFiles,
+			CommitsToPush:         commitsToPush,
+			UncommittedFilesCount: uncommittedCount,
+			IncludeDirty:          false,
+			DryRun:                false,
+			RemoteURL:             safeRemoteURL,
 		}, nil
 	}
 
-	// Switch to or create target branch.
+	// Explicit IncludeDirty mode: switch to branch, stage, commit, and push.
 	if _, err := b.runGit(ctx, repoDir, "checkout", "-B", branch); err != nil {
 		return nil, fmt.Errorf("checkout branch %q: %w", branch, err)
 	}
 
-	// Stage all workspace modifications (including untracked and deleted files).
 	if _, err := b.runGit(ctx, repoDir, "add", "-A"); err != nil {
 		return nil, fmt.Errorf("git add -A: %w", err)
 	}
 
-	porcelain, err := b.runGit(ctx, repoDir, "status", "--porcelain")
+	porcelainAfter, err := b.runGit(ctx, repoDir, "status", "--porcelain")
 	if err != nil {
 		return nil, fmt.Errorf("git status: %w", err)
 	}
-	filesChanged := countNonEmptyLines(porcelain)
+	filesChanged := countNonEmptyLines(porcelainAfter)
 
 	didCommit := false
 	if filesChanged > 0 || req.AllowEmpty {
@@ -191,30 +279,35 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		didCommit = true
 	}
 
-	headSHA, err := b.runGit(ctx, repoDir, "rev-parse", "HEAD")
+	headSHA, err = b.runGit(ctx, repoDir, "rev-parse", "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("resolve HEAD: %w", err)
 	}
 	headSHA = strings.TrimSpace(headSHA)
-	commitSubject, _ := b.runGit(ctx, repoDir, "log", "-1", "--pretty=%s")
+	commitSubject, _ = b.runGit(ctx, repoDir, "log", "-1", "--pretty=%s")
 	commitSubject = strings.TrimSpace(commitSubject)
 
-	// If working tree was clean (no new commit made by Push), check whether the agent already
-	// created local unpushed commits relative to the remote branch or default remote HEAD.
-	if !didCommit {
-		hasUnpushed, unpushedFiles := b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
+	finalCommitsToPush := commitsToPush
+	if didCommit {
+		finalCommitsToPush++
+	} else {
 		if !hasUnpushed {
 			return &PushResult{
-				Status:              "no_changes",
-				Branch:              branch,
-				CommitSHA:           headSHA,
-				LatestCommitSubject: commitSubject,
-				FilesChanged:        0,
-				RemoteURL:           safeRemoteURL,
-				UpToDate:            true,
+				Status:                "no_changes",
+				Branch:                branch,
+				TargetBranch:          branch,
+				CommitSHA:             headSHA,
+				LatestCommitSubject:   commitSubject,
+				FilesChanged:          0,
+				CommitsToPush:         0,
+				UncommittedFilesCount: uncommittedCount,
+				IncludeDirty:          true,
+				DryRun:                false,
+				RemoteURL:             safeRemoteURL,
+				UpToDate:              true,
 			}, nil
 		}
-		filesChanged = unpushedFiles
+		filesChanged = committedFiles
 	}
 
 	refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
@@ -224,23 +317,33 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 	}
 	if strings.Contains(pushOut, "Everything up-to-date") {
 		return &PushResult{
-			Status:              "no_changes",
-			Branch:              branch,
-			CommitSHA:           headSHA,
-			LatestCommitSubject: commitSubject,
-			FilesChanged:        0,
-			RemoteURL:           safeRemoteURL,
-			UpToDate:            true,
+			Status:                "no_changes",
+			Branch:                branch,
+			TargetBranch:          branch,
+			CommitSHA:             headSHA,
+			LatestCommitSubject:   commitSubject,
+			FilesChanged:          0,
+			CommitsToPush:         0,
+			UncommittedFilesCount: uncommittedCount,
+			IncludeDirty:          true,
+			DryRun:                false,
+			RemoteURL:             safeRemoteURL,
+			UpToDate:              true,
 		}, nil
 	}
 
 	return &PushResult{
-		Status:              "pushed",
-		Branch:              branch,
-		CommitSHA:           headSHA,
-		LatestCommitSubject: commitSubject,
-		FilesChanged:        filesChanged,
-		RemoteURL:           safeRemoteURL,
+		Status:                "pushed",
+		Branch:                branch,
+		TargetBranch:          branch,
+		CommitSHA:             headSHA,
+		LatestCommitSubject:   commitSubject,
+		FilesChanged:          filesChanged,
+		CommitsToPush:         finalCommitsToPush,
+		UncommittedFilesCount: uncommittedCount,
+		IncludeDirty:          true,
+		DryRun:                false,
+		RemoteURL:             safeRemoteURL,
 	}, nil
 }
 
@@ -285,34 +388,82 @@ func (b *Bootstrapper) resolvePushRepoDir(alias, mountPath string) (string, erro
 	return "", fmt.Errorf("%w: multiple git repositories found in workspace; specify alias or mount_path", ErrInvalidRepo)
 }
 
-func (b *Bootstrapper) detectCommittedOnlyChanges(ctx context.Context, repoDir, remote, remoteURL, authToken, branch, headSHA string) (bool, int) {
+func (b *Bootstrapper) countCommitsBetween(ctx context.Context, repoDir, baseSHA, headSHA string) int {
+	var rangeArg string
+	if strings.TrimSpace(baseSHA) == "" {
+		rangeArg = headSHA
+	} else {
+		rangeArg = baseSHA + ".." + headSHA
+	}
+	out, err := b.runGit(ctx, repoDir, "rev-list", "--count", rangeArg)
+	if err != nil {
+		return 1
+	}
+	n := 0
+	for _, ch := range strings.TrimSpace(out) {
+		if ch >= '0' && ch <= '9' {
+			n = n*10 + int(ch-'0')
+		}
+	}
+	return n
+}
+
+func (b *Bootstrapper) detectCommittedChangesAndCount(ctx context.Context, repoDir, remote, remoteURL, authToken, branch, headSHA, defaultBranch string) (bool, int, int) {
 	// 1. Check live remote branch SHA first via `git ls-remote --heads <remote> refs/heads/<branch>`.
 	if out, err := b.runGitWithAuth(ctx, repoDir, remoteURL, authToken, "ls-remote", "--heads", remote, "refs/heads/"+branch); err == nil {
 		if remoteSHA := parseLsRemoteHeadSHA(out, "refs/heads/"+branch); remoteSHA != "" {
 			if remoteSHA == headSHA {
-				return false, 0
+				return false, 0, 0
 			}
+			commits := b.countCommitsBetween(ctx, repoDir, remoteSHA, headSHA)
 			diffOut, diffErr := b.runGit(ctx, repoDir, "diff", "--name-only", remoteSHA+".."+headSHA)
 			if diffErr != nil {
-				return true, 0
+				return true, 0, commits
 			}
-			return true, countNonEmptyLines(diffOut)
+			return true, countNonEmptyLines(diffOut), commits
 		}
-		// Remote branch does not exist yet: push if HEAD has commits ahead of remote default branch
-		// (or if remote has no tracked refs at all).
-		hasUnpushed, count := b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
+		hasUnpushed, files, commits := b.detectUnpushedCommitsWithCount(ctx, repoDir, remote, branch, headSHA, defaultBranch)
 		if hasUnpushed {
-			return true, count
+			return true, files, commits
 		}
-		// Check whether remote has ANY refs at all; if remote is completely empty, push HEAD!
 		if allRefs, allErr := b.runGitWithAuth(ctx, repoDir, remoteURL, authToken, "ls-remote", "--heads", remote); allErr == nil && strings.TrimSpace(allRefs) == "" {
-			return true, 0
+			return true, 0, b.countCommitsBetween(ctx, repoDir, "", headSHA)
 		}
-		return false, 0
+		return false, 0, 0
 	}
 
-	// Fallback to local remote-tracking refs if ls-remote failed.
-	return b.detectUnpushedCommits(ctx, repoDir, remote, branch, headSHA)
+	return b.detectUnpushedCommitsWithCount(ctx, repoDir, remote, branch, headSHA, defaultBranch)
+}
+
+func (b *Bootstrapper) detectUnpushedCommitsWithCount(ctx context.Context, repoDir, remote, branch, headSHA, defaultBranch string) (bool, int, int) {
+	candidates := []string{
+		fmt.Sprintf("refs/remotes/%s/%s", remote, branch),
+		fmt.Sprintf("refs/remotes/%s/HEAD", remote),
+	}
+	if def := strings.TrimSpace(defaultBranch); def != "" {
+		candidates = append(candidates, fmt.Sprintf("refs/remotes/%s/%s", remote, def))
+	}
+	candidates = append(candidates,
+		fmt.Sprintf("refs/remotes/%s/main", remote),
+		fmt.Sprintf("refs/remotes/%s/master", remote),
+	)
+	for _, ref := range candidates {
+		baseSHA, err := b.runGit(ctx, repoDir, "rev-parse", "--verify", ref)
+		if err != nil || strings.TrimSpace(baseSHA) == "" {
+			continue
+		}
+		baseSHA = strings.TrimSpace(baseSHA)
+		if baseSHA == headSHA {
+			return false, 0, 0
+		}
+		commits := b.countCommitsBetween(ctx, repoDir, baseSHA, headSHA)
+		diffOut, diffErr := b.runGit(ctx, repoDir, "diff", "--name-only", baseSHA+".."+headSHA)
+		if diffErr != nil {
+			return true, 0, commits
+		}
+		return true, countNonEmptyLines(diffOut), commits
+	}
+	return false, 0, 0
 }
 
 func parseLsRemoteHeadSHA(out, targetRef string) string {

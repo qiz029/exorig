@@ -136,6 +136,7 @@ type Worker struct {
 	Effort                  string         `json:"effort,omitempty"`
 	AutoPushBranch          string         `json:"auto_push_branch,omitempty"`
 	AutoPushCommittedOnly   bool           `json:"auto_push_committed_only,omitempty"`
+	AutoPushCreatePR        bool           `json:"auto_push_create_pr,omitempty"`
 	AutoPushIntervalMinutes *int           `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string         `json:"auto_collect_artifacts_dir,omitempty"`
 	Round                   int            `json:"round,omitempty"`
@@ -374,9 +375,11 @@ type SpawnWorkerRequest struct {
 	Provider              string `json:"provider,omitempty"`
 	Objective             string `json:"objective,omitempty"`
 	Model                 string `json:"model,omitempty"`
-	Effort                string `json:"effort,omitempty"`
+	Effort                  string `json:"effort,omitempty"`
 	AutoPushBranch          string `json:"auto_push_branch,omitempty"`
 	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
+	AutoPushIncludeDirty    bool   `json:"-"`
+	AutoPushCreatePR        bool   `json:"auto_push_create_pr,omitempty"`
 	AutoPushIntervalMinutes *int   `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
 	Round                   int    `json:"round,omitempty"`
@@ -405,17 +408,25 @@ type PushWorkerRequest struct {
 	PRTitle       string `json:"pr_title,omitempty"`
 	PRBody        string `json:"pr_body,omitempty"`
 	BaseBranch    string `json:"base_branch,omitempty"`
-	CommittedOnly bool   `json:"committed_only,omitempty"`
+	CommittedOnly *bool  `json:"committed_only,omitempty"`
+	IncludeDirty  *bool  `json:"include_dirty,omitempty"`
+	DryRun        bool   `json:"dry_run,omitempty"`
 }
 
 type PushWorkerResult struct {
-	Status       string `json:"status"`
-	Branch       string `json:"branch,omitempty"`
-	CommitSHA    string `json:"commit_sha,omitempty"`
-	FilesChanged int    `json:"files_changed,omitempty"`
-	PRURL        string `json:"pr_url,omitempty"`
-	PRNumber     int    `json:"pr_number,omitempty"`
-	RemoteURL    string `json:"remote_url,omitempty"`
+	Status                string `json:"status"`
+	Branch                string `json:"branch,omitempty"`
+	TargetBranch          string `json:"target_branch,omitempty"`
+	CommitSHA             string `json:"commit_sha,omitempty"`
+	FilesChanged          int    `json:"files_changed,omitempty"`
+	CommitsToPush         int    `json:"commits_to_push,omitempty"`
+	UncommittedFilesCount int    `json:"uncommitted_files_count,omitempty"`
+	IncludeDirty          bool   `json:"include_dirty,omitempty"`
+	CreatePR              bool   `json:"create_pr,omitempty"`
+	DryRun                bool   `json:"dry_run,omitempty"`
+	PRURL                 string `json:"pr_url,omitempty"`
+	PRNumber              int    `json:"pr_number,omitempty"`
+	RemoteURL             string `json:"remote_url,omitempty"`
 }
 
 type PromptWorkerRequest struct {
@@ -439,6 +450,8 @@ type ResumeWorkerRequest struct {
 	Effort                  string `json:"effort,omitempty"`
 	AutoPushBranch          string `json:"auto_push_branch,omitempty"`
 	AutoPushCommittedOnly   bool   `json:"auto_push_committed_only,omitempty"`
+	AutoPushIncludeDirty    bool   `json:"-"`
+	AutoPushCreatePR        bool   `json:"auto_push_create_pr,omitempty"`
 	AutoPushIntervalMinutes *int   `json:"auto_push_interval_minutes,omitempty"`
 	AutoCollectArtifactsDir string `json:"auto_collect_artifacts_dir,omitempty"`
 }
@@ -975,6 +988,7 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		LastPushError           string  `json:"lastPushError"`
 		AutoPushBranch          string  `json:"autoPushBranch"`
 		AutoPushCommittedOnly   bool    `json:"autoPushCommittedOnly"`
+		AutoPushCreatePR        bool    `json:"autoPushCreatePr"`
 		AutoPushIntervalMinutes *int    `json:"autoPushIntervalMinutes"`
 		AutoCollectArtifactsDir string  `json:"autoCollectArtifactsDir"`
 		DeadlineAt              string  `json:"deadlineAt"`
@@ -1099,6 +1113,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if !w.AutoPushCommittedOnly && camel.AutoPushCommittedOnly {
 			w.AutoPushCommittedOnly = true
+		}
+		if !w.AutoPushCreatePR && camel.AutoPushCreatePR {
+			w.AutoPushCreatePR = true
 		}
 		if w.AutoPushIntervalMinutes == nil && camel.AutoPushIntervalMinutes != nil {
 			v := *camel.AutoPushIntervalMinutes
@@ -1310,10 +1327,24 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	if apb := strings.TrimSpace(req.AutoPushBranch); apb != "" {
 		payload["auto_push_branch"] = apb
 		payload["autoPushBranch"] = apb
-	}
-	if req.AutoPushCommittedOnly {
-		payload["auto_push_committed_only"] = true
-		payload["autoPushCommittedOnly"] = true
+		if req.AutoPushIncludeDirty {
+			payload["auto_push_committed_only"] = false
+			payload["autoPushCommittedOnly"] = false
+		} else {
+			payload["auto_push_committed_only"] = true
+			payload["autoPushCommittedOnly"] = true
+		}
+		payload["auto_push_create_pr"] = req.AutoPushCreatePR
+		payload["autoPushCreatePr"] = req.AutoPushCreatePR
+	} else {
+		if req.AutoPushCommittedOnly {
+			payload["auto_push_committed_only"] = true
+			payload["autoPushCommittedOnly"] = true
+		}
+		if req.AutoPushCreatePR {
+			payload["auto_push_create_pr"] = true
+			payload["autoPushCreatePr"] = true
+		}
 	}
 	if req.AutoPushIntervalMinutes != nil {
 		payload["auto_push_interval_minutes"] = *req.AutoPushIntervalMinutes
@@ -1764,10 +1795,24 @@ func (c *Client) ResumeWorkerWithOptions(ctx context.Context, workerID string, r
 	if apb := strings.TrimSpace(req.AutoPushBranch); apb != "" {
 		body["auto_push_branch"] = apb
 		body["autoPushBranch"] = apb
-	}
-	if req.AutoPushCommittedOnly {
-		body["auto_push_committed_only"] = true
-		body["autoPushCommittedOnly"] = true
+		if req.AutoPushIncludeDirty {
+			body["auto_push_committed_only"] = false
+			body["autoPushCommittedOnly"] = false
+		} else {
+			body["auto_push_committed_only"] = true
+			body["autoPushCommittedOnly"] = true
+		}
+		body["auto_push_create_pr"] = req.AutoPushCreatePR
+		body["autoPushCreatePr"] = req.AutoPushCreatePR
+	} else {
+		if req.AutoPushCommittedOnly {
+			body["auto_push_committed_only"] = true
+			body["autoPushCommittedOnly"] = true
+		}
+		if req.AutoPushCreatePR {
+			body["auto_push_create_pr"] = true
+			body["autoPushCreatePr"] = true
+		}
 	}
 	if req.AutoPushIntervalMinutes != nil {
 		body["auto_push_interval_minutes"] = *req.AutoPushIntervalMinutes

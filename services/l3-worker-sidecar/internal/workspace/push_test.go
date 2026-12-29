@@ -42,6 +42,7 @@ func TestPushRealBareRepoNoChangesDirtyCommitAndAutoDetect(t *testing.T) {
 	resPush, err := b.Push(ctx, PushRequest{
 		Branch:        "exorig/worker-feat-1",
 		CommitMessage: "feat: implement cloud task",
+		IncludeDirty:  true,
 	})
 	if err != nil {
 		t.Fatalf("Push (dirty) failed: %v", err)
@@ -104,8 +105,18 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 			realArgs := []string{"push", bareDir, args[len(args)-1]}
 			return b.defaultGitExec(ctx, workdir, realArgs...)
 		}
+		if hasHeader && args[2] == "ls-remote" {
+			// Rewrite remote name "origin" to local bare repo for ls-remote check.
+			realArgs := append([]string{}, args[2:]...)
+			for i, a := range realArgs {
+				if a == "origin" {
+					realArgs[i] = bareDir
+				}
+			}
+			return b.defaultGitExec(ctx, workdir, realArgs...)
+		}
 		if hasHeader {
-			t.Fatalf("non-push command should not receive auth header: %#v", args)
+			t.Fatalf("local non-remote command should not receive auth header: %#v", args)
 		}
 		return b.defaultGitExec(ctx, workdir, args...)
 	}
@@ -115,6 +126,7 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 		Branch:        "exorig/priv-branch",
 		CommitMessage: "private update",
 		AuthToken:     tok,
+		IncludeDirty:  true,
 	})
 	if err != nil {
 		t.Fatalf("HTTPS Push failed: %v", err)
@@ -163,9 +175,10 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 		return b.defaultGitExec(ctx, workdir, args...)
 	}
 	_, err = b.Push(ctx, PushRequest{
-		Alias:     "priv",
-		Branch:    "exorig/priv-branch",
-		AuthToken: tok,
+		Alias:        "priv",
+		Branch:       "exorig/priv-branch",
+		AuthToken:    tok,
+		IncludeDirty: true,
 	})
 	if err == nil {
 		t.Fatal("expected push error")
@@ -204,23 +217,24 @@ func TestPushCommittedOnlyLeavesDirtyAndUntrackedFilesUntouched(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "scratch.tmp"), []byte("untracked file\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Default PushRequest (CommittedOnly omitted, IncludeDirty=false) MUST default to committed-only!
 	resNoCommit, err := b.Push(ctx, PushRequest{
-		Alias:         "app",
-		Branch:        "exorig/committed-only-1",
-		CommittedOnly: true,
+		Alias:  "app",
+		Branch: "exorig/committed-only-1",
 	})
 	if err != nil {
-		t.Fatalf("committed_only push (no commits) failed: %v", err)
+		t.Fatalf("default committed_only push (no commits) failed: %v", err)
 	}
-	if resNoCommit.Status != "no_changes" || resNoCommit.CommitSHA != mainSHA {
-		t.Fatalf("expected no_changes when no commits exist, got %+v", resNoCommit)
+	if resNoCommit.Status != "no_changes" || resNoCommit.CommitSHA != mainSHA || resNoCommit.UncommittedFilesCount != 2 || resNoCommit.IncludeDirty {
+		t.Fatalf("expected no_changes with 2 uncommitted files, got %+v", resNoCommit)
 	}
 	statusAfter1 := mustGit(t, repoDir, "status", "--porcelain")
 	if !strings.Contains(statusAfter1, "README.md") || !strings.Contains(statusAfter1, "scratch.tmp") {
 		t.Fatalf("expected dirty and untracked files untouched, got status:\n%s", statusAfter1)
 	}
 
-	// 2. Make a real local commit (`committed.txt`) while keeping dirty README.md & untracked scratch.tmp untouched!
+	// 2. Switch to a feature branch and make a real local commit while keeping dirty files untouched.
+	mustGit(t, repoDir, "checkout", "-b", "feat/auto-detected-branch")
 	if err := os.WriteFile(filepath.Join(repoDir, "committed.txt"), []byte("committed feature\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -228,28 +242,44 @@ func TestPushCommittedOnlyLeavesDirtyAndUntrackedFilesUntouched(t *testing.T) {
 	mustGit(t, repoDir, "commit", "-m", "feat: real committed change")
 	committedSHA := mustGit(t, repoDir, "rev-parse", "HEAD")
 
-	resPush, err := b.Push(ctx, PushRequest{
-		Alias:         "app",
-		Branch:        "exorig/committed-only-1",
-		CommittedOnly: true,
+	// DryRun with omitted Branch MUST resolve current checked-out non-protected branch & NOT push!
+	dryRes, err := b.Push(ctx, PushRequest{
+		Alias:          "app",
+		FallbackBranch: "exorig/fallback-unused",
+		DryRun:         true,
 	})
 	if err != nil {
-		t.Fatalf("committed_only push failed: %v", err)
+		t.Fatalf("dry_run push failed: %v", err)
 	}
-	if resPush.Status != "pushed" || resPush.CommitSHA != committedSHA || resPush.FilesChanged != 1 {
-		t.Fatalf("unexpected committed_only push result: %+v", resPush)
+	if dryRes.Status != "dry_run" || !dryRes.DryRun || dryRes.TargetBranch != "feat/auto-detected-branch" || dryRes.CommitsToPush != 1 || dryRes.UncommittedFilesCount != 2 || dryRes.IncludeDirty {
+		t.Fatalf("unexpected dry_run result: %+v", dryRes)
+	}
+	if _, err := b.runGit(ctx, bareDir, "rev-parse", "--verify", "refs/heads/feat/auto-detected-branch"); err == nil {
+		t.Fatalf("dry_run MUST NOT push branch to remote")
+	}
+
+	// Real push with omitted Branch pushes to checked-out feature branch (committed-only by default)!
+	resPush, err := b.Push(ctx, PushRequest{
+		Alias:          "app",
+		FallbackBranch: "exorig/fallback-unused",
+	})
+	if err != nil {
+		t.Fatalf("default committed_only push failed: %v", err)
+	}
+	if resPush.Status != "pushed" || resPush.TargetBranch != "feat/auto-detected-branch" || resPush.CommitSHA != committedSHA || resPush.FilesChanged != 1 || resPush.CommitsToPush != 1 || resPush.UncommittedFilesCount != 2 {
+		t.Fatalf("unexpected default push result: %+v", resPush)
 	}
 
 	// Verify bare repo received committed.txt ONLY (NOT dirty README.md, NOT untracked scratch.tmp).
-	remoteSHA := mustGit(t, bareDir, "rev-parse", "refs/heads/exorig/committed-only-1")
+	remoteSHA := mustGit(t, bareDir, "rev-parse", "refs/heads/feat/auto-detected-branch")
 	if remoteSHA != committedSHA {
 		t.Fatalf("bare repo SHA %s != committedSHA %s", remoteSHA, committedSHA)
 	}
-	remoteTree := mustGit(t, bareDir, "ls-tree", "--name-only", "refs/heads/exorig/committed-only-1")
+	remoteTree := mustGit(t, bareDir, "ls-tree", "--name-only", "refs/heads/feat/auto-detected-branch")
 	if !strings.Contains(remoteTree, "committed.txt") || strings.Contains(remoteTree, "scratch.tmp") {
 		t.Fatalf("unexpected remote tree:\n%s", remoteTree)
 	}
-	remoteReadme := mustGit(t, bareDir, "show", "refs/heads/exorig/committed-only-1:README.md")
+	remoteReadme := mustGit(t, bareDir, "show", "refs/heads/feat/auto-detected-branch:README.md")
 	if strings.Contains(remoteReadme, "unstaged dirty edit") {
 		t.Fatalf("dirty unstaged edit should NOT have been pushed: %q", remoteReadme)
 	}
@@ -260,11 +290,10 @@ func TestPushCommittedOnlyLeavesDirtyAndUntrackedFilesUntouched(t *testing.T) {
 		t.Fatalf("expected dirty and untracked files still untouched after push, got:\n%s", statusAfter2)
 	}
 
-	// 3. Second committed_only push with no new commits -> remote already matches HEAD -> no_changes!
+	// 3. Second push with no new commits -> remote already matches HEAD -> no_changes!
 	resAgain, err := b.Push(ctx, PushRequest{
-		Alias:         "app",
-		Branch:        "exorig/committed-only-1",
-		CommittedOnly: true,
+		Alias:          "app",
+		FallbackBranch: "exorig/fallback-unused",
 	})
 	if err != nil {
 		t.Fatalf("second committed_only push failed: %v", err)

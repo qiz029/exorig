@@ -178,10 +178,11 @@ func TestSyncFetchesRemoteRefsWithoutMutatingWorkingTreeOrGitConfig(t *testing.T
 	}
 
 	// Push returns latest_commit_subject and up_to_date: true on second committed-only push
+	committedOnlyTrue := true
 	pushRes1, err := bs.Push(ctx, PushRequest{
 		Alias:         "app",
 		Branch:        "feat/w27-subject",
-		CommittedOnly: true,
+		CommittedOnly: &committedOnlyTrue,
 	})
 	if err != nil {
 		t.Fatalf("Push 1 failed: %v", err)
@@ -192,7 +193,7 @@ func TestSyncFetchesRemoteRefsWithoutMutatingWorkingTreeOrGitConfig(t *testing.T
 	pushRes2, err := bs.Push(ctx, PushRequest{
 		Alias:         "app",
 		Branch:        "feat/w27-subject",
-		CommittedOnly: true,
+		CommittedOnly: &committedOnlyTrue,
 	})
 	if err != nil {
 		t.Fatalf("Push 2 failed: %v", err)

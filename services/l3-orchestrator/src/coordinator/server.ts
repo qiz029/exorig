@@ -1638,6 +1638,8 @@ export class ControlPlaneServer {
           auto_push_branch?: string;
           autoPushCommittedOnly?: boolean;
           auto_push_committed_only?: boolean;
+          autoPushCreatePr?: boolean;
+          auto_push_create_pr?: boolean;
           autoPushIntervalMinutes?: number;
           auto_push_interval_minutes?: number;
           autoCollectArtifactsDir?: string;
@@ -1775,6 +1777,8 @@ export class ControlPlaneServer {
           autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
           autoPushCommittedOnly:
             body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+          autoPushCreatePr:
+            body.auto_push_create_pr ?? body.autoPushCreatePr,
           autoPushIntervalMinutes:
             body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
           autoCollectArtifactsDir:
@@ -1966,6 +1970,10 @@ export class ControlPlaneServer {
             commitMessage?: string;
             committed_only?: boolean;
             committedOnly?: boolean;
+            include_dirty?: boolean;
+            includeDirty?: boolean;
+            dry_run?: boolean;
+            dryRun?: boolean;
             create_pr?: boolean;
             createPr?: boolean;
             pr_title?: string;
@@ -1981,6 +1989,8 @@ export class ControlPlaneServer {
             branch: body.branch,
             commit_message: body.commit_message ?? body.commitMessage,
             committed_only: body.committed_only ?? body.committedOnly,
+            include_dirty: body.include_dirty ?? body.includeDirty,
+            dry_run: body.dry_run ?? body.dryRun,
             create_pr: body.create_pr ?? body.createPr,
             pr_title: body.pr_title ?? body.prTitle,
             pr_body: body.pr_body ?? body.prBody,
@@ -2002,6 +2012,8 @@ export class ControlPlaneServer {
             auto_push_branch?: string;
             autoPushCommittedOnly?: boolean;
             auto_push_committed_only?: boolean;
+            autoPushCreatePr?: boolean;
+            auto_push_create_pr?: boolean;
             autoPushIntervalMinutes?: number;
             auto_push_interval_minutes?: number;
             autoCollectArtifactsDir?: string;
@@ -2059,6 +2071,8 @@ export class ControlPlaneServer {
             autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
             autoPushCommittedOnly:
               body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+            autoPushCreatePr:
+              body.auto_push_create_pr ?? body.autoPushCreatePr,
             autoPushIntervalMinutes:
               body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
             autoCollectArtifactsDir:
@@ -2406,6 +2420,8 @@ export class ControlPlaneServer {
       auto_push_branch?: string;
       autoPushCommittedOnly?: boolean;
       auto_push_committed_only?: boolean;
+      autoPushCreatePr?: boolean;
+      auto_push_create_pr?: boolean;
       autoPushIntervalMinutes?: number;
       auto_push_interval_minutes?: number;
       autoCollectArtifactsDir?: string;
@@ -2568,6 +2584,8 @@ export class ControlPlaneServer {
       autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
       autoPushCommittedOnly:
         body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+      autoPushCreatePr:
+        body.auto_push_create_pr ?? body.autoPushCreatePr,
       autoPushIntervalMinutes:
         body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
       autoCollectArtifactsDir:
@@ -2830,6 +2848,10 @@ export class ControlPlaneServer {
         commitMessage?: string;
         committed_only?: boolean;
         committedOnly?: boolean;
+        include_dirty?: boolean;
+        includeDirty?: boolean;
+        dry_run?: boolean;
+        dryRun?: boolean;
         force?: boolean;
         create_pr?: boolean;
         createPr?: boolean;
@@ -2852,20 +2874,21 @@ export class ControlPlaneServer {
         );
         return;
       }
-      const targetBranch = (body.branch ?? '').trim() || `exorig/${workerId}`;
+      const explicitBranch = (body.branch ?? '').trim();
       if (
-        await this.isProtectedBranchForProject(
+        explicitBranch &&
+        (await this.isProtectedBranchForProject(
           bound.tenantId,
           bound.projectId,
-          targetBranch,
+          explicitBranch,
           body.alias,
-        )
+        ))
       ) {
         sendJson(
           res,
           403,
           {
-            error: `Cloud Foreman cannot push directly to protected branch "${targetBranch}"`,
+            error: `Cloud Foreman cannot push directly to protected branch "${explicitBranch}"`,
             code: 'protected_branch_forbidden',
           },
           cors,
@@ -2878,9 +2901,11 @@ export class ControlPlaneServer {
         {
           alias: body.alias,
           mount_path: body.mount_path ?? body.mountPath,
-          branch: targetBranch,
+          ...(explicitBranch ? { branch: explicitBranch } : {}),
           commit_message: body.commit_message ?? body.commitMessage,
           committed_only: body.committed_only ?? body.committedOnly,
+          include_dirty: body.include_dirty ?? body.includeDirty,
+          dry_run: body.dry_run ?? body.dryRun,
           create_pr: body.create_pr ?? body.createPr,
           pr_title: body.pr_title ?? body.prTitle,
           pr_body: body.pr_body ?? body.prBody,
@@ -2958,6 +2983,8 @@ export class ControlPlaneServer {
         auto_push_branch?: string;
         autoPushCommittedOnly?: boolean;
         auto_push_committed_only?: boolean;
+        autoPushCreatePr?: boolean;
+        auto_push_create_pr?: boolean;
         autoPushIntervalMinutes?: number;
         auto_push_interval_minutes?: number;
         autoCollectArtifactsDir?: string;
@@ -3036,6 +3063,8 @@ export class ControlPlaneServer {
         autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
         autoPushCommittedOnly:
           body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+        autoPushCreatePr:
+          body.auto_push_create_pr ?? body.autoPushCreatePr,
         autoPushIntervalMinutes:
           body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
         autoCollectArtifactsDir:
@@ -3199,6 +3228,10 @@ export class ControlPlaneServer {
       commitMessage?: string;
       committed_only?: boolean;
       committedOnly?: boolean;
+      include_dirty?: boolean;
+      includeDirty?: boolean;
+      dry_run?: boolean;
+      dryRun?: boolean;
       force?: boolean;
       create_pr?: boolean;
       createPr?: boolean;
@@ -3241,16 +3274,16 @@ export class ControlPlaneServer {
       return;
     }
 
-    const effectiveBranch =
-      assignedBranch || requestedBranch || `exorig/${bound.workerId}`;
+    const effectiveBranch = assignedBranch || requestedBranch || undefined;
 
     if (
-      await this.isProtectedBranchForProject(
+      effectiveBranch &&
+      (await this.isProtectedBranchForProject(
         bound.tenantId,
         bound.projectId,
         effectiveBranch,
         body.alias,
-      )
+      ))
     ) {
       sendJson(
         res,
@@ -3270,9 +3303,11 @@ export class ControlPlaneServer {
       {
         alias: body.alias,
         mount_path: body.mount_path ?? body.mountPath,
-        branch: effectiveBranch,
+        ...(effectiveBranch ? { branch: effectiveBranch } : {}),
         commit_message: body.commit_message ?? body.commitMessage,
         committed_only: body.committed_only ?? body.committedOnly,
+        include_dirty: body.include_dirty ?? body.includeDirty,
+        dry_run: body.dry_run ?? body.dryRun,
         create_pr: body.create_pr ?? body.createPr,
         pr_title: body.pr_title ?? body.prTitle,
         pr_body: body.pr_body ?? body.prBody,

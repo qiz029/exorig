@@ -92,7 +92,10 @@ interface WorkersGridPanelProps {
   onSendPrompt?: (workerId: string, prompt: string) => Promise<void>;
   onQueuePrompt?: (workerId: string, prompt: string) => Promise<void>;
   onClearQueue?: (workerId: string) => Promise<void>;
-  onPushWorker?: (workerId: string) => Promise<PushWorkerResult>;
+  onPushWorker?: (
+    workerId: string,
+    opts?: { committed_only?: boolean; create_pr?: boolean; include_dirty?: boolean; dry_run?: boolean },
+  ) => Promise<PushWorkerResult>;
   onSyncWorker?: (workerId: string, mode?: SyncWorkerMode) => Promise<SyncWorkerResult>;
   onInterruptWorker?: (workerId: string) => Promise<InterruptWorkerResponse>;
   onSteerWorker?: (workerId: string, prompt: string) => Promise<SteerWorkerResponse>;
@@ -470,6 +473,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const [spawnModelChoice, setSpawnModelChoice] = useState<string>('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [pushingWorkerId, setPushingWorkerId] = useState<string | null>(null);
+  const [pushOpenPrByWorker, setPushOpenPrByWorker] = useState<Record<string, boolean>>({});
   const [pushResults, setPushResults] = useState<Record<string, PushWorkerResult>>({});
   const [pushErrors, setPushErrors] = useState<Record<string, string>>({});
   const [syncingWorkerId, setSyncingWorkerId] = useState<string | null>(null);
@@ -524,7 +528,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     model: '',
     effort: '',
     auto_push_branch: '',
-    auto_push_committed_only: false,
+    auto_push_committed_only: true,
+    auto_push_create_pr: false,
     auto_collect_artifacts_dir: '',
     credential_id: 'auto',
     preset: defaultPreset,
@@ -729,7 +734,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       return next;
     });
     try {
-      const res = await onPushWorker(workerId);
+      const res = await onPushWorker(workerId, {
+        committed_only: true,
+        create_pr: Boolean(pushOpenPrByWorker[workerId]),
+      });
       setPushResults((prev) => ({ ...prev, [workerId]: res }));
     } catch (err: unknown) {
       setPushErrors((prev) => ({
@@ -956,7 +964,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       model: resolvedModel,
       effort: resolvedEffort,
       auto_push_branch: resolvedAutoPushBranch,
-      auto_push_committed_only: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_committed_only) : false,
+      auto_push_committed_only: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_committed_only ?? true) : false,
+      auto_push_create_pr: resolvedAutoPushBranch ? Boolean(spawnForm.auto_push_create_pr) : false,
       auto_push_interval_minutes: resolvedAutoPushInterval,
       auto_collect_artifacts_dir: resolvedAutoArtifactsDir,
       root_disk_gb: resolvedRootDiskGb,
@@ -1475,6 +1484,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
                     <button
                       type="button"
+                      title="Push committed changes to branch (opt into Open PR in More)"
                       disabled={pushingWorkerId === worker.worker_id}
                       onClick={() => void handlePushBranch(worker.worker_id)}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-slate-200 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
@@ -1484,7 +1494,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       ) : (
                         <GitPullRequest className="w-3 h-3 text-emerald-400" />
                       )}
-                      {pushingWorkerId === worker.worker_id ? 'Pushing...' : 'Push'}
+                      {pushingWorkerId === worker.worker_id
+                        ? 'Pushing...'
+                        : pushOpenPrByWorker[worker.worker_id]
+                          ? 'Push + PR'
+                          : 'Push'}
                     </button>
                   )}
 
@@ -1567,6 +1581,25 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     data-testid={`worker-more-menu-${worker.worker_id}`}
                     className="exorig-well rounded-md px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs"
                   >
+                    {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
+                      <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] text-slate-300 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          aria-label={`Open PR on push for ${worker.name}`}
+                          data-testid={`worker-push-pr-toggle-${worker.worker_id}`}
+                          checked={Boolean(pushOpenPrByWorker[worker.worker_id])}
+                          onChange={(e) =>
+                            setPushOpenPrByWorker((prev) => ({
+                              ...prev,
+                              [worker.worker_id]: e.target.checked,
+                            }))
+                          }
+                          className="rounded border-white/[0.15] bg-[#0E1218]"
+                        />
+                        Open PR on push
+                      </label>
+                    )}
+
                     {worker.state === 'running' && onInterruptWorker && (
                       <button
                         type="button"
@@ -2844,13 +2877,29 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     <label className="flex items-center gap-2 pt-5 col-span-1 sm:col-span-2 text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={Boolean(spawnForm.auto_push_committed_only)}
+                        aria-label="Committed changes only"
+                        data-testid="spawn-auto-push-committed-only"
+                        checked={Boolean(spawnForm.auto_push_committed_only ?? true)}
                         onChange={(e) =>
                           setSpawnForm({ ...spawnForm, auto_push_committed_only: e.target.checked })
                         }
                         className="rounded border-white/[0.15] bg-[#0E1218]"
                       />
                       Committed changes only
+                    </label>
+
+                    <label className="flex items-center gap-2 col-span-2 sm:col-span-5 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        aria-label="Auto-open PR on auto-push"
+                        data-testid="spawn-auto-push-create-pr"
+                        checked={Boolean(spawnForm.auto_push_create_pr)}
+                        onChange={(e) =>
+                          setSpawnForm({ ...spawnForm, auto_push_create_pr: e.target.checked })
+                        }
+                        className="rounded border-white/[0.15] bg-[#0E1218]"
+                      />
+                      Auto-open PR on auto-push (off by default — pushes commits only)
                     </label>
 
                     <label className="space-y-1 col-span-2 sm:col-span-5">

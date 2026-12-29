@@ -215,7 +215,11 @@ exorig worker spawn \
 
 Cloud workers never store long-lived GitHub tokens on disk or in environment variables:
 - **`git fetch` (zero-leak credential helper)**: repositories cloned inside cloud workers are preconfigured with `credential.helper '!exorig git-credential'` (`useHttpPath=true`), which exchanges `EXORIG_BOARD_TOKEN` on demand for an ephemeral read-only fetch token (`store`/`erase` are silent no-ops; zero tokens hit disk or logs).
-- **Branch-scoped self-push (no force push, no protected branches)**: inside a worker, run `exorig worker push [--branch <feature-branch>] [--message "..."] [--json]` (or MCP `exorig_push_worker`) with zero `<worker-id>` argument — it defaults to `EXORIG_WORKER_ID`, authenticates via `EXORIG_BOARD_TOKEN`, and enforces non-force pushes to non-protected assigned branches only.
+- **Safe branch-scoped push defaults (`committed_only=true`, `create_pr=false`)**:
+  - `exorig worker push [<worker-id>] [--branch <feature-branch>] [--dry-run] [--include-dirty] [--pr] [--json]` (or MCP `exorig_push_worker`) defaults to pushing **already-committed changes only** (`include_dirty=false`) and does **NOT open a PR** (`create_pr=false`). Inside a worker, `<worker-id>` defaults to `EXORIG_WORKER_ID` via `EXORIG_BOARD_TOKEN`.
+  - Pass `--dry-run` (`dry_run: true`) to preview target branch, commits to push, and uncommitted file count without mutating git or pushing.
+  - On `exorig worker spawn` / `resume`, auto-push defaults to committed-only (`auto_push_committed_only=true`) and no unsolicited PRs (`auto_push_create_pr=false`; opt in with `--auto-push-pr`).
+  - **Migration from old push behavior**: `exorig worker push <id> --include-dirty --pr` reproduces the previous auto-commit + open-PR behavior.
 - **Self-scoped artifact upload & listing**: inside a worker, run `exorig artifact upload <file> [--json]`, `exorig artifact upload-dir <dir> [--ext ".png,.mp4,.glb,.json"] [--json]`, or `exorig artifact list [--json]` (or MCP `exorig_list_artifacts`) with zero `--worker` argument — defaults automatically to `EXORIG_WORKER_ID` via `EXORIG_BOARD_TOKEN`.
 
 ### Worker TTL Awareness & Graceful Wind-Down

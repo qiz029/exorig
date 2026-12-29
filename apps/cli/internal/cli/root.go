@@ -204,16 +204,16 @@ Commands:
   worker list                          List tenant workers and their compute state
   worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt, --model, --effort)
   worker queue add|list|clear <id>     Manage server-side prompt queue for autonomous multi-turn execution
-  worker push <worker-id> [flags]      Commit & push worker branch and open a GitHub PR (--branch, --committed-only, --no-pr)
+  worker push [<worker-id>] [flags]    Push committed changes to branch without opening a PR (--branch, --dry-run, --include-dirty, --pr; old behavior: --include-dirty --pr)
   worker logs <worker-id> [flags]      View or stream live worker boot, agent, and snapshot logs (--follow|-f, --tail)
   worker artifacts <worker-id>         List S3 artifacts with preview URLs for a worker
   worker pull-artifact <id> --path <p> Pull a file from worker /workspace or /scratch into S3 artifacts
   worker stop <worker-id>              Snapshot worker state to S3 and stop underlying machine
   worker ttl [<worker-id>] [--json]    Inspect worker TTL deadline & remaining lifetime (auto-auths inside workers)
   worker extend <id> --add-minutes N   Dynamically extend a running worker's max TTL deadline (owner/foreman)
-  worker resume <worker-id> [flags]    Restore worker asynchronously (--agent, --model, --effort, --auto-push-branch)
+  worker resume <worker-id> [flags]    Restore worker asynchronously (--agent, --model, --effort, --auto-push-branch, --auto-push-pr)
   worker delete <worker-id>            Permanently remove a stopped worker record
-  artifact upload <file> --worker <id> Upload a local file directly to a worker's S3 artifact store
+  artifact list|upload|upload-dir      List or upload artifacts to S3 (auto-auths via EXORIG_BOARD_TOKEN inside workers)
   desktop open <worker-id> [flags]     Open remote desktop session in browser (alias: dcv open)
   dcv open <worker-id> [flags]         Open remote desktop session in browser (--no-browser, --json)
   checkpoint list                      List semantic checkpoints
@@ -910,7 +910,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	model := fs.String("model", "", "Optional model override for the selected agent (e.g. claude-opus-4-7, gpt-5.4)")
 	effort := fs.String("effort", "", "Optional reasoning effort: low|medium|high|max|xhigh")
 	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
-	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
+	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", true, "When auto-pushing, push only already-committed changes (default: true; pass --auto-push-committed-only=false to include dirty files)")
+	autoPushPR := fs.Bool("auto-push-pr", false, "Automatically open a GitHub Pull Request on auto-push (default: false)")
 	autoPushInterval := fs.Int("auto-push-interval", -1, "Optional periodic auto-push interval in minutes when --auto-push-branch is set (default 15, 0 to disable)")
 	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
 	round := fs.Int("round", 0, "Optional board round number to bind this worker to for round spend tracking")
@@ -1082,6 +1083,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		Effort:                  strings.TrimSpace(*effort),
 		AutoPushBranch:          strings.TrimSpace(*autoPushBranch),
 		AutoPushCommittedOnly:   *autoPushCommittedOnly,
+		AutoPushIncludeDirty:    explicit["auto-push-committed-only"] && !*autoPushCommittedOnly,
+		AutoPushCreatePR:        *autoPushPR,
 		AutoPushIntervalMinutes: resolvedAutoPushInterval,
 		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
 		Round:                   *round,
@@ -1229,7 +1232,7 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 				intervalStr = fmt.Sprintf("%dm", *wk.AutoPushIntervalMinutes)
 			}
 		}
-		fmt.Fprintf(deps.Out, "Auto-Push:   %s (interval=%s, committed_only=%v)\n", wk.AutoPushBranch, intervalStr, wk.AutoPushCommittedOnly)
+		fmt.Fprintf(deps.Out, "Auto-Push:   %s (interval=%s, committed_only=%v, create_pr=%v)\n", wk.AutoPushBranch, intervalStr, wk.AutoPushCommittedOnly, wk.AutoPushCreatePR)
 	}
 	if wk.LastPushStatus != "" {
 		pushLine := wk.LastPushStatus
@@ -1912,36 +1915,51 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 	workerID, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("worker push", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	branch := fs.String("branch", "", "Target Git branch name (auto-generated if omitted)")
-	message := fs.String("message", "", "Optional commit message for uncommitted changes")
-	noPR := fs.Bool("no-pr", false, "Push branch without opening a GitHub Pull Request")
-	committedOnly := fs.Bool("committed-only", false, "Push only already-committed changes without staging/committing dirty files")
+	branch := fs.String("branch", "", "Target Git branch name (defaults to checked-out feature branch or assigned branch)")
+	message := fs.String("message", "", "Optional commit message when --include-dirty is set")
+	includeDirty := fs.Bool("include-dirty", false, "Stage and commit uncommitted working-tree changes before pushing (default: false, pushes committed commits only)")
+	openPR := fs.Bool("pr", false, "Open/update a GitHub Pull Request for the pushed branch (default: false)")
+	dryRun := fs.Bool("dry-run", false, "Preview target branch, commits to push, and uncommitted file count without pushing")
+	noPR := fs.Bool("no-pr", false, "Deprecated (default is already no PR): suppress Pull Request creation")
+	committedOnly := fs.Bool("committed-only", true, "Deprecated alias (default is already committed-only): push only already-committed changes")
 	baseBranch := fs.String("base", "", "Optional PR base branch (defaults to repository default branch)")
 	alias := fs.String("alias", "", "Optional repository alias in a multi-repo workspace")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
 	if workerID == "" && fs.NArg() > 0 {
 		workerID = fs.Arg(0)
 	}
 	workerID = firstNonEmptyStr(workerID, deps.Getenv("EXORIG_WORKER_ID"))
 	if workerID == "" {
-		return errors.New(`usage: exorig worker push [<worker-id>] [--branch <name>] [--message "<msg>"] [--no-pr] [--base <branch>] [--json]`)
+		return errors.New(`usage: exorig worker push [<worker-id>] [--branch <name>] [--include-dirty] [--pr] [--dry-run] [--message "<msg>"] [--base <branch>] [--json]`)
 	}
 
 	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
-	createPR := !*noPR
+	wantIncludeDirty := *includeDirty
+	if explicit["committed-only"] && !*committedOnly && !explicit["include-dirty"] {
+		wantIncludeDirty = true
+	}
+	wantCommittedOnly := !wantIncludeDirty
+	wantCreatePR := *openPR && !*noPR
+
 	res, err := client.PushWorker(ctx, workerID, api.PushWorkerRequest{
 		Alias:         strings.TrimSpace(*alias),
 		Branch:        strings.TrimSpace(*branch),
 		CommitMessage: strings.TrimSpace(*message),
-		CreatePR:      &createPR,
+		CreatePR:      &wantCreatePR,
 		BaseBranch:    strings.TrimSpace(*baseBranch),
-		CommittedOnly: *committedOnly,
+		CommittedOnly: &wantCommittedOnly,
+		IncludeDirty:  &wantIncludeDirty,
+		DryRun:        *dryRun,
 	})
 	if err != nil {
 		return err
@@ -1949,12 +1967,23 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 	if *asJSON {
 		return writeJSON(deps.Out, res)
 	}
+	targetBranch := firstNonEmptyStr(res.TargetBranch, res.Branch, "-")
+	openPRLabel := "no"
+	if wantCreatePR || res.CreatePR {
+		openPRLabel = "yes"
+	}
+	fmt.Fprintf(deps.Out, "Target branch: %s | Commits: %d | Uncommitted files: %d | Open PR: %s\n",
+		targetBranch, res.CommitsToPush, res.UncommittedFilesCount, openPRLabel)
+	if *dryRun || res.DryRun || res.Status == "dry_run" {
+		fmt.Fprintf(deps.Out, "Dry run only — nothing was committed or pushed on worker %s.\n", workerID)
+		return nil
+	}
 	if res.Status == "no_changes" {
-		fmt.Fprintf(deps.Out, "Worker %s has no uncommitted changes to push (branch=%s)\n", workerID, fallbackStr(res.Branch, "-"))
+		fmt.Fprintf(deps.Out, "Worker %s has no committed changes to push (branch=%s)\n", workerID, targetBranch)
 		return nil
 	}
 	fmt.Fprintf(deps.Out, "Pushed worker %s -> branch %s (commit=%s, files=%d)\n",
-		workerID, fallbackStr(res.Branch, "-"), fallbackStr(res.CommitSHA, "-"), res.FilesChanged)
+		workerID, targetBranch, fallbackStr(res.CommitSHA, "-"), res.FilesChanged)
 	if res.PRURL != "" {
 		fmt.Fprintf(deps.Out, "Pull Request: %s\n", res.PRURL)
 	}
@@ -2117,7 +2146,8 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	model := fs.String("model", "", "Optional model override on resume")
 	effort := fs.String("effort", "", "Optional reasoning effort on resume: low|medium|high|max|xhigh")
 	autoPushBranch := fs.String("auto-push-branch", "", "Optional Git branch to automatically push after each completed turn")
-	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", false, "When auto-pushing, push only already-committed changes")
+	autoPushCommittedOnly := fs.Bool("auto-push-committed-only", true, "When auto-pushing, push only already-committed changes (default: true; pass --auto-push-committed-only=false to include dirty files)")
+	autoPushPR := fs.Bool("auto-push-pr", false, "Automatically open a GitHub Pull Request on auto-push (default: false)")
 	autoPushInterval := fs.Int("auto-push-interval", -1, "Optional periodic auto-push interval in minutes when --auto-push-branch is set (default 15, 0 to disable)")
 	autoArtifactsDir := fs.String("auto-artifacts-dir", "", "Optional container directory to automatically collect artifacts from after each completed turn")
 	noWait := fs.Bool("no-wait", false, "Return immediately while worker resumes asynchronously")
@@ -2126,6 +2156,10 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
 	}
+	explicit := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
 	if workerID == "" && fs.NArg() > 0 {
 		workerID = fs.Arg(0)
 	}
@@ -2161,6 +2195,8 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 		Effort:                  strings.TrimSpace(*effort),
 		AutoPushBranch:          strings.TrimSpace(*autoPushBranch),
 		AutoPushCommittedOnly:   *autoPushCommittedOnly,
+		AutoPushIncludeDirty:    explicit["auto-push-committed-only"] && !*autoPushCommittedOnly,
+		AutoPushCreatePR:        *autoPushPR,
 		AutoPushIntervalMinutes: resolvedAutoPushInterval,
 		AutoCollectArtifactsDir: strings.TrimSpace(*autoArtifactsDir),
 	})

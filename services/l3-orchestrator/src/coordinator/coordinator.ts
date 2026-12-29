@@ -83,6 +83,7 @@ export interface CreateWorkerInput {
   effort?: string;
   autoPushBranch?: string;
   autoPushCommittedOnly?: boolean;
+  autoPushCreatePr?: boolean;
   autoPushIntervalMinutes?: number;
   autoCollectArtifactsDir?: string;
   machineSpec: MachineSpec;
@@ -106,6 +107,7 @@ export interface ResumeWorkerInput {
   effort?: string;
   autoPushBranch?: string;
   autoPushCommittedOnly?: boolean;
+  autoPushCreatePr?: boolean;
   autoPushIntervalMinutes?: number;
   autoCollectArtifactsDir?: string;
   machineSpec?: MachineSpec;
@@ -148,6 +150,8 @@ export interface WorkerPushInput {
   branch?: string;
   commit_message?: string;
   committed_only?: boolean;
+  include_dirty?: boolean;
+  dry_run?: boolean;
   create_pr?: boolean;
   pr_title?: string;
   pr_body?: string;
@@ -155,12 +159,19 @@ export interface WorkerPushInput {
 }
 
 export interface WorkerPushResult {
-  status: 'pushed' | 'no_changes';
+  worker_id?: string;
+  status: 'pushed' | 'no_changes' | 'dry_run';
   up_to_date?: boolean;
   branch: string;
+  target_branch: string;
   commit_sha: string;
   latest_commit_subject?: string;
   files_changed: number;
+  commits_to_push: number;
+  uncommitted_files_count: number;
+  include_dirty: boolean;
+  create_pr: boolean;
+  dry_run: boolean;
   remote_url?: string;
   pr_url?: string;
   pr_number?: number;
@@ -1209,8 +1220,13 @@ export class CoordinatorEngine extends EventEmitter {
           rt.record.workerId,
           {
             branch: autoPushBranch,
-            committed_only: true,
-            create_pr: !rt.record.lastPrUrl,
+            committed_only:
+              (rt.record.autoPushCommittedOnly ??
+                rt.record.auto_push_committed_only) !== false,
+            create_pr:
+              Boolean(
+                rt.record.autoPushCreatePr ?? rt.record.auto_push_create_pr,
+              ) && !rt.record.lastPrUrl,
           },
         );
         if (res.status === 'pushed') {
@@ -1598,11 +1614,13 @@ export class CoordinatorEngine extends EventEmitter {
         if (autoPushBranch && rt.sidecarHttpUrl) {
           await this.pushWorker(rt.record.tenantId, rt.record.workerId, {
             branch: autoPushBranch,
-            committed_only: Boolean(
-              rt.record.autoPushCommittedOnly ??
-                rt.record.auto_push_committed_only,
-            ),
-            create_pr: !rt.record.lastPrUrl,
+            committed_only:
+              (rt.record.autoPushCommittedOnly ??
+                rt.record.auto_push_committed_only) !== false,
+            create_pr:
+              Boolean(
+                rt.record.autoPushCreatePr ?? rt.record.auto_push_create_pr,
+              ) && !rt.record.lastPrUrl,
           }).catch(() => undefined);
         }
         await this.stopWorker(rt.record.tenantId, rt.record.workerId, {
@@ -2145,6 +2163,18 @@ export class CoordinatorEngine extends EventEmitter {
     const trimmedModel = input.model?.trim() || undefined;
     const trimmedEffort = input.effort?.trim() || undefined;
     const trimmedAutoPushBranch = input.autoPushBranch?.trim() || undefined;
+    const resolvedAutoPushCommittedOnly =
+      input.autoPushCommittedOnly !== undefined
+        ? Boolean(input.autoPushCommittedOnly)
+        : trimmedAutoPushBranch
+          ? true
+          : undefined;
+    const resolvedAutoPushCreatePr =
+      input.autoPushCreatePr !== undefined
+        ? Boolean(input.autoPushCreatePr)
+        : trimmedAutoPushBranch
+          ? false
+          : undefined;
     const resolvedAutoPushInterval =
       input.autoPushIntervalMinutes !== undefined &&
       Number.isFinite(input.autoPushIntervalMinutes)
@@ -2195,10 +2225,16 @@ export class CoordinatorEngine extends EventEmitter {
             auto_push_branch: trimmedAutoPushBranch,
           }
         : {}),
-      ...(input.autoPushCommittedOnly !== undefined
+      ...(resolvedAutoPushCommittedOnly !== undefined
         ? {
-            autoPushCommittedOnly: Boolean(input.autoPushCommittedOnly),
-            auto_push_committed_only: Boolean(input.autoPushCommittedOnly),
+            autoPushCommittedOnly: resolvedAutoPushCommittedOnly,
+            auto_push_committed_only: resolvedAutoPushCommittedOnly,
+          }
+        : {}),
+      ...(resolvedAutoPushCreatePr !== undefined
+        ? {
+            autoPushCreatePr: resolvedAutoPushCreatePr,
+            auto_push_create_pr: resolvedAutoPushCreatePr,
           }
         : {}),
       ...(resolvedAutoPushInterval !== undefined
@@ -2358,6 +2394,22 @@ export class CoordinatorEngine extends EventEmitter {
     if (input.autoPushCommittedOnly !== undefined) {
       rt.record.autoPushCommittedOnly = Boolean(input.autoPushCommittedOnly);
       rt.record.auto_push_committed_only = Boolean(input.autoPushCommittedOnly);
+    } else if (
+      (rt.record.autoPushBranch ?? rt.record.auto_push_branch) &&
+      rt.record.autoPushCommittedOnly === undefined
+    ) {
+      rt.record.autoPushCommittedOnly = true;
+      rt.record.auto_push_committed_only = true;
+    }
+    if (input.autoPushCreatePr !== undefined) {
+      rt.record.autoPushCreatePr = Boolean(input.autoPushCreatePr);
+      rt.record.auto_push_create_pr = Boolean(input.autoPushCreatePr);
+    } else if (
+      (rt.record.autoPushBranch ?? rt.record.auto_push_branch) &&
+      rt.record.autoPushCreatePr === undefined
+    ) {
+      rt.record.autoPushCreatePr = false;
+      rt.record.auto_push_create_pr = false;
     }
     if (
       input.autoPushIntervalMinutes !== undefined &&
@@ -3079,9 +3131,12 @@ export class CoordinatorEngine extends EventEmitter {
     )?.trim();
     if (!autoPushBranch || !rt.sidecarHttpUrl) return;
 
-    const committedOnly = Boolean(
-      rt.record.autoPushCommittedOnly ?? rt.record.auto_push_committed_only,
-    );
+    const committedOnly =
+      (rt.record.autoPushCommittedOnly ??
+        rt.record.auto_push_committed_only) !== false;
+    const shouldCreatePr =
+      Boolean(rt.record.autoPushCreatePr ?? rt.record.auto_push_create_pr) &&
+      !rt.record.lastPrUrl;
     try {
       const pushResult = await this.pushWorker(
         rt.record.tenantId,
@@ -3089,7 +3144,7 @@ export class CoordinatorEngine extends EventEmitter {
         {
           branch: autoPushBranch,
           committed_only: committedOnly,
-          create_pr: !rt.record.lastPrUrl,
+          create_pr: shouldCreatePr,
         },
       );
       this.appendLog(
@@ -3139,7 +3194,16 @@ export class CoordinatorEngine extends EventEmitter {
         )
       : undefined;
 
-    const branch = (input.branch ?? '').trim() || `exorig/${workerId}`;
+    const explicitBranch = (input.branch ?? '').trim();
+    const fallbackBranch =
+      (rt.record.autoPushBranch ?? rt.record.auto_push_branch)?.trim() ||
+      `exorig/${workerId}`;
+    const includeDirty =
+      input.include_dirty === true || input.committed_only === false;
+    const committedOnly = !includeDirty;
+    const dryRun = input.dry_run === true;
+    const shouldCreatePr = input.create_pr === true;
+
     const objectiveSnippet = (rt.record.objective || workerId)
       .replace(/\s+/g, ' ')
       .trim()
@@ -3148,9 +3212,13 @@ export class CoordinatorEngine extends EventEmitter {
       (input.commit_message ?? '').trim() || `exorig: ${objectiveSnippet}`;
 
     const sidecarPayload: Record<string, unknown> = {
-      branch,
+      ...(explicitBranch ? { branch: explicitBranch } : {}),
+      fallback_branch: fallbackBranch,
+      ...(target?.baseBranch ? { default_branch: target.baseBranch } : {}),
       commit_message: commitMessage,
-      ...(input.committed_only ? { committed_only: true } : {}),
+      committed_only: committedOnly,
+      include_dirty: includeDirty,
+      ...(dryRun ? { dry_run: true } : {}),
     };
     const resolvedAlias = (input.alias ?? target?.alias)?.trim();
     const resolvedMount = (input.mount_path ?? target?.mountPath)?.trim();
@@ -3159,12 +3227,17 @@ export class CoordinatorEngine extends EventEmitter {
     if (target?.authToken) sidecarPayload.auth_token = target.authToken;
 
     let pushResp: {
-      status?: 'pushed' | 'no_changes';
+      status?: 'pushed' | 'no_changes' | 'dry_run';
       up_to_date?: boolean;
       branch?: string;
+      target_branch?: string;
       commit_sha?: string;
       latest_commit_subject?: string;
       files_changed?: number;
+      commits_to_push?: number;
+      uncommitted_files_count?: number;
+      include_dirty?: boolean;
+      dry_run?: boolean;
       remote_url?: string;
     };
     try {
@@ -3182,22 +3255,64 @@ export class CoordinatorEngine extends EventEmitter {
         pushResp = {
           status: 'no_changes',
           up_to_date: true,
-          branch,
+          branch: explicitBranch || fallbackBranch,
+          target_branch: explicitBranch || fallbackBranch,
           commit_sha: rt.vcsRevision,
           files_changed: 0,
+          commits_to_push: 0,
+          uncommitted_files_count: 0,
         };
       } else {
-        const failedAt = new Date().toISOString();
-        rt.record.lastPushStatus = 'failed';
-        rt.record.last_push_status = 'failed';
-        rt.record.lastPushAt = failedAt;
-        rt.record.last_push_at = failedAt;
-        rt.record.lastPushError = errMsg;
-        rt.record.last_push_error = errMsg;
-        rt.record.updatedAt = failedAt;
-        await this.persistWorker(rt).catch(() => undefined);
+        if (!dryRun) {
+          const failedAt = new Date().toISOString();
+          rt.record.lastPushStatus = 'failed';
+          rt.record.last_push_status = 'failed';
+          rt.record.lastPushAt = failedAt;
+          rt.record.last_push_at = failedAt;
+          rt.record.lastPushError = errMsg;
+          rt.record.last_push_error = errMsg;
+          rt.record.updatedAt = failedAt;
+          await this.persistWorker(rt).catch(() => undefined);
+        }
         throw err;
       }
+    }
+
+    const pushedBranch =
+      pushResp.target_branch ||
+      pushResp.branch ||
+      explicitBranch ||
+      fallbackBranch;
+    const commitSha = pushResp.commit_sha ?? '';
+    const latestCommitSubject = (pushResp.latest_commit_subject ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const filesChanged = Number(pushResp.files_changed ?? 0);
+    const commitsToPush = Number(
+      pushResp.commits_to_push ?? (pushResp.status === 'pushed' ? 1 : 0),
+    );
+    const uncommittedFilesCount = Number(pushResp.uncommitted_files_count ?? 0);
+    const remoteUrl = pushResp.remote_url;
+
+    if (dryRun || pushResp.status === 'dry_run') {
+      return {
+        worker_id: workerId,
+        status: 'dry_run',
+        ...(pushResp.up_to_date ? { up_to_date: true } : {}),
+        branch: pushedBranch,
+        target_branch: pushedBranch,
+        commit_sha: commitSha,
+        ...(latestCommitSubject
+          ? { latest_commit_subject: latestCommitSubject }
+          : {}),
+        files_changed: filesChanged,
+        commits_to_push: commitsToPush,
+        uncommitted_files_count: uncommittedFilesCount,
+        include_dirty: includeDirty,
+        create_pr: shouldCreatePr,
+        dry_run: true,
+        ...(remoteUrl ? { remote_url: remoteUrl } : {}),
+      };
     }
 
     const status: 'pushed' | 'no_changes' =
@@ -3205,13 +3320,6 @@ export class CoordinatorEngine extends EventEmitter {
         ? 'no_changes'
         : 'pushed';
     const upToDate = status === 'no_changes' || Boolean(pushResp.up_to_date);
-    const pushedBranch = pushResp.branch || branch;
-    const commitSha = pushResp.commit_sha ?? '';
-    const latestCommitSubject = (pushResp.latest_commit_subject ?? '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const filesChanged = Number(pushResp.files_changed ?? 0);
-    const remoteUrl = pushResp.remote_url;
     const nowIso = new Date().toISOString();
 
     if (commitSha) {
@@ -3233,20 +3341,27 @@ export class CoordinatorEngine extends EventEmitter {
     await this.persistWorker(rt);
 
     const result: WorkerPushResult = {
+      worker_id: workerId,
       status,
       ...(upToDate ? { up_to_date: true } : {}),
       branch: pushedBranch,
+      target_branch: pushedBranch,
       commit_sha: commitSha,
       ...(latestCommitSubject
         ? { latest_commit_subject: latestCommitSubject }
         : {}),
       files_changed: filesChanged,
+      commits_to_push: commitsToPush,
+      uncommitted_files_count: uncommittedFilesCount,
+      include_dirty: includeDirty,
+      create_pr: shouldCreatePr,
+      dry_run: false,
       ...(remoteUrl ? { remote_url: remoteUrl } : {}),
     };
 
     if (
       status === 'pushed' &&
-      input.create_pr !== false &&
+      shouldCreatePr &&
       this.createPullRequest
     ) {
       const gitUrl = target?.gitUrl ?? remoteUrl;

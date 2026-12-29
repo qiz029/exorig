@@ -260,7 +260,10 @@ describe('Custom Environment Image support in + New Agent modal and API client',
 
     tree = harness.render();
     const html = renderToStaticMarkup(tree);
-    expect(onPushWorker).toHaveBeenCalledWith('wrk-run-01');
+    expect(onPushWorker).toHaveBeenCalledWith('wrk-run-01', {
+      committed_only: true,
+      create_pr: false,
+    });
     expect(html).toContain('exorig/wrk-run-01');
     expect(html).toContain('abc1234');
     expect(html).toContain('https://github.com/org/repo/pull/42');

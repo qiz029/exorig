@@ -629,7 +629,11 @@ describe('Wave 27: Mid-Turn Interrupt & Steer, Active Wait, SSE Events, Git Sync
             Authorization: `Bearer ${h.jwtA}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ branch: 'feat/w27-pr', committed_only: true }),
+          body: JSON.stringify({
+            branch: 'feat/w27-pr',
+            committed_only: true,
+            create_pr: true,
+          }),
         }),
         fetch(`${h.url}/api/v1/workers/wrk-w27-push-sync/push`, {
           method: 'POST',
@@ -686,7 +690,11 @@ describe('Wave 27: Mid-Turn Interrupt & Steer, Active Wait, SSE Events, Git Sync
             Authorization: `Bearer ${h.jwtA}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ branch: 'feat/w27-pr', committed_only: true }),
+          body: JSON.stringify({
+            branch: 'feat/w27-pr',
+            committed_only: true,
+            create_pr: true,
+          }),
         },
       );
       assert.equal(upToDateRes.status, 200);

@@ -174,6 +174,7 @@ export interface WorkerRecord {
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
   auto_push_committed_only?: boolean;
+  auto_push_create_pr?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
   deadline_at?: string;
@@ -495,6 +496,7 @@ export interface SpawnWorkerInput {
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
   auto_push_committed_only?: boolean;
+  auto_push_create_pr?: boolean;
   auto_push_interval_minutes?: number;
   auto_collect_artifacts_dir?: string;
   deadline_at?: string;
@@ -528,13 +530,21 @@ export interface PushWorkerInput {
   pr_body?: string;
   base_branch?: string;
   committed_only?: boolean;
+  include_dirty?: boolean;
+  dry_run?: boolean;
 }
 
 export interface PushWorkerResult {
-  status: 'pushed' | 'no_changes' | string;
+  status: 'pushed' | 'no_changes' | 'dry_run' | string;
   branch?: string;
+  target_branch?: string;
   commit_sha?: string;
   files_changed?: number;
+  commits_to_push?: number;
+  uncommitted_files_count?: number;
+  include_dirty?: boolean;
+  create_pr?: boolean;
+  dry_run?: boolean;
   pr_url?: string;
   pr_number?: number;
   remote_url?: string;

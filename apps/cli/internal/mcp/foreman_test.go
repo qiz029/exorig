@@ -214,3 +214,101 @@ func TestMCPP02WorkerSelfDefaultsPushAndArtifacts(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPP03SafePushDefaultsAndDryRun(t *testing.T) {
+	var pushBody map[string]any
+	var spawnBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-p03-mcp/push":
+			_ = json.NewDecoder(r.Body).Decode(&pushBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":                  "dry_run",
+				"dry_run":                 true,
+				"target_branch":           "feat/mcp-p03",
+				"commits_to_push":         2,
+				"uncommitted_files_count": 1,
+				"create_pr":               false,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{"workerId": "wrk-p03-mcp", "state": "running"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{
+		"EXORIG_BOARD_TOKEN":   "exb_p03_mcp_tok",
+		"EXORIG_BOARD_API_URL": srv.URL,
+		"EXORIG_WORKER_ID":     "wrk-p03-mcp",
+		"EXORIG_PROJECT_ID":    "prj-p03",
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing-session.json"),
+		HTTPClient:    srv.Client(),
+		Getenv:        func(k string) string { return env[k] },
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	// Default exorig_push_worker: committed_only=true, include_dirty=false, create_pr=false, dry_run supported
+	pushResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "exorig_push_worker",
+			"arguments": map[string]any{"dry_run": true},
+		},
+	})
+	if strings.Contains(pushResp, `"isError":true`) ||
+		pushBody["committed_only"] != true ||
+		pushBody["include_dirty"] != false ||
+		pushBody["create_pr"] != false ||
+		pushBody["dry_run"] != true {
+		t.Fatalf("unexpected MCP safe push defaults: resp=%s body=%+v", pushResp, pushBody)
+	}
+
+	// Default exorig_spawn_worker with auto_push_branch: committed_only=true, auto_push_create_pr=false
+	spawnResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"name":             "p03-auto",
+				"auto_push_branch": "exorig/p03-auto",
+				"wait":             false,
+			},
+		},
+	})
+	if strings.Contains(spawnResp, `"isError":true`) ||
+		spawnBody["auto_push_committed_only"] != true ||
+		spawnBody["auto_push_create_pr"] != false {
+		t.Fatalf("unexpected MCP spawn auto-push defaults: resp=%s body=%+v", spawnResp, spawnBody)
+	}
+
+	_ = inW.Close()
+}

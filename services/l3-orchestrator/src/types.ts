@@ -220,6 +220,8 @@ export interface WorkerRecord {
   auto_push_branch?: string;
   autoPushCommittedOnly?: boolean;
   auto_push_committed_only?: boolean;
+  autoPushCreatePr?: boolean;
+  auto_push_create_pr?: boolean;
   autoPushIntervalMinutes?: number;
   auto_push_interval_minutes?: number;
   autoCollectArtifactsDir?: string;

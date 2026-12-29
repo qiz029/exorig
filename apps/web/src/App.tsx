@@ -903,11 +903,20 @@ export const ConsoleShell: React.FC = () => {
     notify(`Cleared prompt queue on ${workerId}.`);
   };
 
-  const handlePushWorker = async (workerId: string): Promise<PushWorkerResult> => {
+  const handlePushWorker = async (
+    workerId: string,
+    opts?: { committed_only?: boolean; create_pr?: boolean; include_dirty?: boolean; dry_run?: boolean },
+  ): Promise<PushWorkerResult> => {
+    const pushOpts = {
+      committed_only: opts?.include_dirty ? false : (opts?.committed_only ?? true),
+      create_pr: Boolean(opts?.create_pr),
+      ...(opts?.include_dirty !== undefined ? { include_dirty: opts.include_dirty } : {}),
+      ...(opts?.dry_run !== undefined ? { dry_run: opts.dry_run } : {}),
+    };
     if (apiClient) {
-      const res = await apiClient.pushWorker(workerId, { create_pr: true });
+      const res = await apiClient.pushWorker(workerId, pushOpts);
       if (res.status === 'no_changes') {
-        notify(`Worker ${workerId} has no uncommitted changes to push.`);
+        notify(`Worker ${workerId} has no committed changes to push.`);
       } else {
         notify(
           res.pr_url
@@ -922,12 +931,21 @@ export const ConsoleShell: React.FC = () => {
     const demoResult: PushWorkerResult = {
       status: 'pushed',
       branch: demoBranch,
+      target_branch: demoBranch,
       commit_sha: 'a1b2c3d',
       files_changed: 3,
-      pr_url: 'https://github.com/org/repo/pull/101',
-      pr_number: 101,
+      commits_to_push: 1,
+      uncommitted_files_count: 0,
+      create_pr: pushOpts.create_pr,
+      ...(pushOpts.create_pr
+        ? { pr_url: 'https://github.com/org/repo/pull/101', pr_number: 101 }
+        : {}),
     };
-    notify(`Pushed ${demoBranch} and opened PR #101.`);
+    notify(
+      pushOpts.create_pr
+        ? `Pushed ${demoBranch} and opened PR #101.`
+        : `Pushed committed changes to ${demoBranch}.`,
+    );
     return demoResult;
   };
 
