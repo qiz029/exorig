@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
 import {
   BookOpen,
   Check,
@@ -59,9 +60,11 @@ const PROVIDER_SECTIONS: Array<{
   agentName: string;
   cliAlias: 'claude' | 'codex' | 'antigravity';
   subtitle: string;
+  subtitleZh: string;
   defaultLabelPlaceholder: string;
   apiKeyPlaceholder: string;
   oauthPlaceholder: string;
+  oauthPlaceholderZh: string;
   setupCommand?: string;
   bundleFileHint?: string;
   supportsBundle: boolean;
@@ -72,9 +75,11 @@ const PROVIDER_SECTIONS: Array<{
     agentName: 'Claude Code',
     cliAlias: 'claude',
     subtitle: 'Anthropic subscriptions & API keys',
+    subtitleZh: 'Anthropic 订阅账号与 API 密钥',
     defaultLabelPlaceholder: 'Claude Max #1',
     apiKeyPlaceholder: 'sk-ant-api03-...',
     oauthPlaceholder: 'Paste token from `claude setup-token`',
+    oauthPlaceholderZh: '粘贴由 `claude setup-token` 生成的令牌',
     setupCommand: 'claude setup-token',
     supportsBundle: false,
     supportsOAuthToken: true,
@@ -84,9 +89,11 @@ const PROVIDER_SECTIONS: Array<{
     agentName: 'Codex',
     cliAlias: 'codex',
     subtitle: 'OpenAI subscriptions (auth.json) & API keys',
+    subtitleZh: 'OpenAI 订阅凭证（auth.json）与 API 密钥',
     defaultLabelPlaceholder: 'Codex Pro #1',
     apiKeyPlaceholder: 'sk-proj-...',
     oauthPlaceholder: 'Paste auth.json contents or upload file below',
+    oauthPlaceholderZh: '粘贴 auth.json 内容或在下方上传文件',
     setupCommand: 'codex login --device-auth',
     bundleFileHint: '~/.codex/auth.json',
     supportsBundle: true,
@@ -97,9 +104,11 @@ const PROVIDER_SECTIONS: Array<{
     agentName: 'Antigravity',
     cliAlias: 'antigravity',
     subtitle: 'Google subscriptions (OAuth token / JSON) & API keys',
+    subtitleZh: 'Google 订阅凭证（OAuth 令牌 / JSON）与 API 密钥',
     defaultLabelPlaceholder: 'Antigravity Main',
     apiKeyPlaceholder: 'AIza...',
     oauthPlaceholder: 'Paste OAuth token or upload oauth_creds.json',
+    oauthPlaceholderZh: '粘贴 OAuth 令牌或上传 oauth_creds.json',
     bundleFileHint: '~/.gemini/oauth_creds.json',
     supportsBundle: true,
     supportsOAuthToken: true,
@@ -123,6 +132,8 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   onSaveGitHubPat,
   onDeleteGitHubPat,
 }) => {
+  const { isZh, tx } = useI18n();
+
   const [budgetCapDraft, setBudgetCapDraft] = useState<string>(String(tenant.budget_usd_monthly));
   const [maxWorkersDraft, setMaxWorkersDraft] = useState<string>(String(tenant.max_concurrent_machines));
   const [savingQuota, setSavingQuota] = useState(false);
@@ -159,7 +170,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
     setAddingProvider(provider);
     setAccountLabel(
       existingCount === 0
-        ? section?.defaultLabelPlaceholder ?? 'Primary Account'
+        ? section?.defaultLabelPlaceholder ?? tx('Primary Account', '主账号')
         : `${section?.agentName ?? provider} #${existingCount + 1}`,
     );
     setAuthTab('subscription');
@@ -201,7 +212,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
     const label = accountLabel.trim();
     if (!label) {
-      setErrorMsg('Please enter an account label.');
+      setErrorMsg(tx('Please enter an account label.', '请输入账号名称标签。'));
       return;
     }
 
@@ -211,17 +222,21 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
     if (mode === 'auth_bundle') {
       if (!rawBundle) {
-        setErrorMsg('Please upload or paste the credentials JSON file.');
+        setErrorMsg(tx('Please upload or paste the credentials JSON file.', '请上传或粘贴凭证 JSON 文件内容。'));
         return;
       }
       try {
         JSON.parse(rawBundle);
       } catch {
-        setErrorMsg('Uploaded credentials bundle is not valid JSON.');
+        setErrorMsg(tx('Uploaded credentials bundle is not valid JSON.', '上传的凭证文件不是有效的 JSON 格式。'));
         return;
       }
     } else if (!rawSecret) {
-      setErrorMsg(mode === 'api_key' ? 'Please enter an API key.' : 'Please paste your OAuth token.');
+      setErrorMsg(
+        mode === 'api_key'
+          ? tx('Please enter an API key.', '请输入 API 密钥。')
+          : tx('Please paste your OAuth token.', '请粘贴 OAuth 令牌。'),
+      );
       return;
     }
 
@@ -243,9 +258,14 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
         is_default: markDefault,
       });
       setAddingProvider(null);
-      setStatusMsg(`Saved "${label}" in encrypted workspace vault. Plaintext is never stored in browser or echoed back.`);
+      setStatusMsg(
+        tx(
+          `Saved "${label}" in encrypted workspace vault. Plaintext is never stored in browser or echoed back.`,
+          `已将“${label}”保存至加密工作区密钥库，明文不会保存在浏览器中，也不会再次回显。`,
+        ),
+      );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to save account credential');
+      setErrorMsg(err instanceof Error ? err.message : tx('Failed to save account credential', '保存账号凭证失败'));
     } finally {
       setSavingCred(false);
     }
@@ -256,9 +276,9 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
     setErrorMsg(null);
     try {
       await onSetDefaultCredential(credentialId);
-      setStatusMsg('Updated default account.');
+      setStatusMsg(tx('Updated default account.', '已更新默认账号。'));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to set default account');
+      setErrorMsg(err instanceof Error ? err.message : tx('Failed to set default account', '设置默认账号失败'));
     } finally {
       setBusyCredId(null);
     }
@@ -269,22 +289,54 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
     setErrorMsg(null);
     try {
       await onDeleteCredential(credentialId);
-      setStatusMsg(`Removed "${label}" from workspace vault.`);
+      setStatusMsg(tx(`Removed "${label}" from workspace vault.`, `已从工作区密钥库移除“${label}”。`));
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove account');
+      setErrorMsg(err instanceof Error ? err.message : tx('Failed to remove account', '移除账号失败'));
     } finally {
       setBusyCredId(null);
     }
   };
 
+  const validateLocalizedInt = (
+    draft: string,
+    enLabel: string,
+    zhLabel: string,
+    min: number,
+    max: number,
+  ): { ok: true; value: number } | { ok: false; error: string } => {
+    const res = validateIntegerDraft(draft, enLabel, min, max);
+    if (res.ok || !isZh) return res;
+    const trimmed = draft.trim();
+    if (trimmed === '') {
+      return { ok: false, error: `${zhLabel}为必填项（${min}–${max}）。` };
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed) || Number.isNaN(parsed)) {
+      return { ok: false, error: `${zhLabel}必须是有效整数。` };
+    }
+    return { ok: false, error: `${zhLabel}必须在 ${min} 到 ${max} 之间。` };
+  };
+
   const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
-    const budgetCheck = validateIntegerDraft(budgetCapDraft, 'Monthly USD Hard Cap', 25, 5000);
+    const budgetCheck = validateLocalizedInt(
+      budgetCapDraft,
+      'Monthly USD Hard Cap',
+      '月度消费上限（美元）',
+      25,
+      5000,
+    );
     if (!budgetCheck.ok) {
       setErrorMsg(budgetCheck.error);
       return;
     }
-    const workersCheck = validateIntegerDraft(maxWorkersDraft, 'Max Concurrent Machines', 1, 100);
+    const workersCheck = validateLocalizedInt(
+      maxWorkersDraft,
+      'Max Concurrent Machines',
+      '最大并发机器数',
+      1,
+      100,
+    );
     if (!workersCheck.ok) {
       setErrorMsg(workersCheck.error);
       return;
@@ -301,10 +353,13 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
       setBudgetCapDraft(String(budgetCheck.value));
       setMaxWorkersDraft(String(workersCheck.value));
       setStatusMsg(
-        `Saved workspace limits: $${budgetCheck.value}/mo cap, max ${workersCheck.value} concurrent machines.`,
+        tx(
+          `Saved workspace limits: $${budgetCheck.value}/mo cap, max ${workersCheck.value} concurrent machines.`,
+          `已保存工作区配额：月度上限 $${budgetCheck.value}，最多 ${workersCheck.value} 台并发机器。`,
+        ),
       );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to update workspace limits');
+      setErrorMsg(err instanceof Error ? err.message : tx('Failed to update workspace limits', '更新工作区配额失败'));
     } finally {
       setSavingQuota(false);
     }
@@ -312,17 +367,35 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    const budgetCheck = validateIntegerDraft(inviteBudgetDraft, 'Invite Monthly Budget', 25, 2000);
+    const budgetCheck = validateLocalizedInt(
+      inviteBudgetDraft,
+      'Invite Monthly Budget',
+      '邀请月度预算',
+      25,
+      2000,
+    );
     if (!budgetCheck.ok) {
       setErrorMsg(budgetCheck.error);
       return;
     }
-    const workersCheck = validateIntegerDraft(inviteMaxWorkersDraft, 'Invite Max Machines', 1, 100);
+    const workersCheck = validateLocalizedInt(
+      inviteMaxWorkersDraft,
+      'Invite Max Machines',
+      '邀请最大机器数',
+      1,
+      100,
+    );
     if (!workersCheck.ok) {
       setErrorMsg(workersCheck.error);
       return;
     }
-    const hoursCheck = validateIntegerDraft(inviteExpiresHoursDraft, 'Invite Expiry (hours)', 1, 720);
+    const hoursCheck = validateLocalizedInt(
+      inviteExpiresHoursDraft,
+      'Invite Expiry (hours)',
+      '邀请有效期（小时）',
+      1,
+      720,
+    );
     if (!hoursCheck.ok) {
       setErrorMsg(hoursCheck.error);
       return;
@@ -337,9 +410,14 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
         max_concurrent_machines: workersCheck.value,
         expires_in_hours: hoursCheck.value,
       });
-      setStatusMsg(`Generated single-use invite code ${created.code}.`);
+      setStatusMsg(
+        tx(
+          `Generated single-use invite code ${created.code}.`,
+          `已生成一次性邀请码 ${created.code}。`,
+        ),
+      );
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to generate invite code');
+      setErrorMsg(err instanceof Error ? err.message : tx('Failed to generate invite code', '生成邀请码失败'));
     } finally {
       setCreatingInvite(false);
     }
@@ -353,7 +431,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
         setCopiedKey((curr) => (curr === marker ? null : curr));
       }, 2000);
     } catch {
-      setErrorMsg('Clipboard write blocked by browser permissions.');
+      setErrorMsg(tx('Clipboard write blocked by browser permissions.', '浏览器权限阻止了剪贴板写入。'));
     }
   };
 
@@ -378,15 +456,20 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <KeyRound className="w-3.5 h-3.5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white tracking-tight">AI Accounts &amp; Credentials Vault</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('AI Accounts & Credentials Vault', 'AI 账号与凭证密钥库')}
+              </h2>
               <p className="text-xs text-slate-500">
-                Connect multiple subscriptions or API keys per agent · ExoRig load-balances across accounts automatically
+                {tx(
+                  'Connect multiple subscriptions or API keys per agent · ExoRig load-balances across accounts automatically',
+                  '为每个 Agent 绑定多个订阅或 API 密钥 · ExoRig 将自动在多账号间负载均衡',
+                )}
               </p>
             </div>
           </div>
           <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
             <ShieldCheck className="w-3 h-3" />
-            Zero-Echo Encrypted Vault
+            {tx('Zero-Echo Encrypted Vault', '零回显加密密钥库')}
           </span>
         </div>
 
@@ -406,10 +489,10 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold tracking-tight text-white">{sec.agentName}</span>
                       <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
-                        {list.length} {list.length === 1 ? 'account' : 'accounts'}
+                        {tx(`${list.length} ${list.length === 1 ? 'account' : 'accounts'}`, `${list.length} 个账号`)}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-500">{sec.subtitle}</p>
+                    <p className="text-[11px] text-slate-500">{isZh ? sec.subtitleZh : sec.subtitle}</p>
                   </div>
 
                   <button
@@ -418,7 +501,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-slate-200 text-xs font-medium transition cursor-pointer"
                   >
                     {isAdding ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5 text-cyan-400" />}
-                    {isAdding ? 'Close' : 'Add Account'}
+                    {isAdding ? tx('Close', '收起') : tx('Add Account', '添加账号')}
                   </button>
                 </div>
 
@@ -430,7 +513,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                   >
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <label className="space-y-1.5">
-                        <span className="text-slate-300 font-medium">Account Label</span>
+                        <span className="text-slate-300 font-medium">{tx('Account Label', '账号标签')}</span>
                         <input
                           required
                           value={accountLabel}
@@ -441,7 +524,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                       </label>
 
                       <div className="space-y-1.5">
-                        <span className="text-slate-300 font-medium block">Authentication Type</span>
+                        <span className="text-slate-300 font-medium block">{tx('Authentication Type', '认证方式')}</span>
                         <div className="grid grid-cols-2 gap-1.5">
                           <button
                             type="button"
@@ -452,7 +535,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                 : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
                             }`}
                           >
-                            Subscription (OAuth)
+                            {tx('Subscription (OAuth)', '订阅账号（OAuth）')}
                           </button>
                           <button
                             type="button"
@@ -463,7 +546,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                 : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
                             }`}
                           >
-                            API Key
+                            {tx('API Key', 'API 密钥')}
                           </button>
                         </div>
                       </div>
@@ -474,7 +557,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                         {/* One-click CLI helper */}
                         <div className="exorig-well rounded-md p-3 space-y-2">
                           <div className="text-[11px] font-medium text-slate-300">
-                            Quick connect from your laptop terminal:
+                            {tx('Quick connect from your laptop terminal:', '在本机终端一键同步连接：')}
                           </div>
                           {sec.setupCommand && (
                             <div className="flex items-center justify-between gap-2 rounded bg-[#0E1218] border border-white/[0.07] px-2.5 py-1.5 font-mono text-[11px] text-cyan-200">
@@ -489,7 +572,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                 ) : (
                                   <Copy className="w-3.5 h-3.5" />
                                 )}
-                                Copy
+                                {tx('Copy', '复制')}
                               </button>
                             </div>
                           )}
@@ -505,7 +588,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                               ) : (
                                 <Copy className="w-3.5 h-3.5" />
                               )}
-                              Copy
+                              {tx('Copy', '复制')}
                             </button>
                           </div>
                         </div>
@@ -522,7 +605,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                   : 'border-white/[0.08] text-slate-400'
                               }`}
                             >
-                              OAuth Token
+                              {tx('OAuth Token', 'OAuth 令牌')}
                             </button>
                             <button
                               type="button"
@@ -533,7 +616,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                   : 'border-white/[0.08] text-slate-400'
                               }`}
                             >
-                              Credentials JSON File
+                              {tx('Credentials JSON File', '凭证 JSON 文件')}
                             </button>
                           </div>
                         )}
@@ -543,7 +626,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                             <div className="flex flex-wrap items-center gap-2">
                               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.06] text-slate-200 cursor-pointer">
                                 <Upload className="w-3.5 h-3.5 text-cyan-400" />
-                                <span>Upload {sec.bundleFileHint ?? 'credentials JSON'}</span>
+                                <span>{tx('Upload', '上传')} {sec.bundleFileHint ?? tx('credentials JSON', '凭证 JSON')}</span>
                                 <input
                                   type="file"
                                   accept=".json,application/json"
@@ -553,7 +636,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                               </label>
                               {bundleFileName && (
                                 <span className="text-[11px] font-mono text-emerald-300">
-                                  Loaded: {bundleFileName}
+                                  {tx('Loaded:', '已加载：')} {bundleFileName}
                                 </span>
                               )}
                             </div>
@@ -561,7 +644,10 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                               rows={3}
                               value={bundleDraft}
                               onChange={(e) => setBundleDraft(e.target.value)}
-                              placeholder={`Or paste JSON contents from ${sec.bundleFileHint ?? 'credentials file'}`}
+                              placeholder={tx(
+                                `Or paste JSON contents from ${sec.bundleFileHint ?? 'credentials file'}`,
+                                `或直接粘贴 ${sec.bundleFileHint ?? '凭证文件'} 中的 JSON 内容`,
+                              )}
                               autoComplete="off"
                               spellCheck={false}
                               className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
@@ -574,7 +660,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                             spellCheck={false}
                             value={secretDraft}
                             onChange={(e) => setSecretDraft(e.target.value)}
-                            placeholder={sec.oauthPlaceholder}
+                            placeholder={isZh ? sec.oauthPlaceholderZh : sec.oauthPlaceholder}
                             className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                           />
                         )}
@@ -598,7 +684,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                           checked={markDefault}
                           onChange={(e) => setMarkDefault(e.target.checked)}
                         />
-                        Set as default account for {sec.agentName}
+                        {tx(`Set as default account for ${sec.agentName}`, `设为 ${sec.agentName} 的默认账号`)}
                       </label>
 
                       <div className="flex items-center gap-2">
@@ -607,7 +693,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                           onClick={closeAddDrawer}
                           className="px-3 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
                         >
-                          Cancel
+                          {tx('Cancel', '取消')}
                         </button>
                         <button
                           type="submit"
@@ -615,7 +701,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                           className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
                         >
                           <Save className="w-3.5 h-3.5" />
-                          {savingCred ? 'Saving...' : 'Save Account'}
+                          {savingCred ? tx('Saving...', '保存中…') : tx('Save Account', '保存账号')}
                         </button>
                       </div>
                     </div>
@@ -626,8 +712,9 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                 <div className="p-3 space-y-2">
                   {list.length === 0 ? (
                     <div className="px-3 py-4 text-center text-xs text-slate-500">
-                      No {sec.agentName} accounts connected yet. Click <span className="text-slate-300">Add Account</span>{' '}
-                      above to connect a subscription or API key.
+                      {tx(`No ${sec.agentName} accounts connected yet. Click `, `尚未绑定 ${sec.agentName} 账号。点击上方 `)}
+                      <span className="text-slate-300">{tx('Add Account', '添加账号')}</span>{' '}
+                      {tx('above to connect a subscription or API key.', '以绑定订阅凭证或 API 密钥。')}
                     </div>
                   ) : (
                     list.map((cred) => {
@@ -648,12 +735,12 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                     : 'bg-white/[0.04] text-cyan-300 border-white/[0.09]'
                                 }`}
                               >
-                                {isSub ? 'Subscription' : 'API Key'}
+                                {isSub ? tx('Subscription', '订阅账号') : tx('API Key', 'API 密钥')}
                               </span>
                               {cred.is_default && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-300 border border-emerald-500/25">
                                   <Star className="w-2.5 h-2.5 fill-current" />
-                                  Default
+                                  {tx('Default', '默认')}
                                 </span>
                               )}
                               <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-slate-300">
@@ -662,9 +749,14 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                               </span>
                             </div>
                             <div className="text-[11px] font-mono tabular-nums text-slate-500 flex items-center gap-2">
-                              <span>{cred.active_workers ?? 0} active agents</span>
+                              <span>
+                                {tx(
+                                  `${cred.active_workers ?? 0} active agents`,
+                                  `${cred.active_workers ?? 0} 个运行中 Agent`,
+                                )}
+                              </span>
                               <span>·</span>
-                              <span>updated {cred.updated_at}</span>
+                              <span>{tx('updated', '更新于')} {cred.updated_at}</span>
                             </div>
                           </div>
 
@@ -676,7 +768,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                                 onClick={() => void handleSetDefault(cred.credential_id)}
                                 className="px-2.5 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-[11px] text-slate-200 disabled:opacity-40 cursor-pointer"
                               >
-                                Set Default
+                                {tx('Set Default', '设为默认')}
                               </button>
                             )}
                             <button
@@ -686,7 +778,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.02] hover:bg-rose-500/[0.1] hover:border-rose-500/35 text-[11px] text-slate-400 hover:text-rose-300 disabled:opacity-40 cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
-                              Remove
+                              {tx('Remove', '移除')}
                             </button>
                           </div>
                         </div>
@@ -716,20 +808,29 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <Sliders className="w-3.5 h-3.5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white tracking-tight">Workspace Spend Cap &amp; Machine Limits</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('Workspace Spend Cap & Machine Limits', '工作区消费上限与机器配额')}
+              </h2>
               <p className="text-xs text-slate-500">
-                Workspace <span className="font-mono text-cyan-400">{tenant.name || tenant.tenant_id}</span>
+                {tx('Workspace', '工作区')} <span className="font-mono text-cyan-400">{tenant.name || tenant.tenant_id}</span>
               </p>
             </div>
           </div>
           <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300">
-            role: {isAdmin ? 'admin' : tenant.role ?? 'member'}
+            {tx('role:', '角色：')}{' '}
+            {isAdmin
+              ? tx('admin', '管理员')
+              : tenant.role === 'admin'
+                ? tx('admin', '管理员')
+                : tenant.role === 'member' || !tenant.role
+                  ? tx('member', '成员')
+                  : tenant.role}
           </span>
         </div>
 
         <form onSubmit={(e) => void handleSaveQuota(e)} className="p-5 grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
           <label className="space-y-1.5 text-xs">
-            <span className="text-slate-300 font-medium">Monthly USD Hard Cap</span>
+            <span className="text-slate-300 font-medium">{tx('Monthly USD Hard Cap', '月度消费上限（美元）')}</span>
             <input
               type="text"
               inputMode="numeric"
@@ -744,7 +845,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
           </label>
 
           <label className="space-y-1.5 text-xs">
-            <span className="text-slate-300 font-medium">Max Concurrent Machines</span>
+            <span className="text-slate-300 font-medium">{tx('Max Concurrent Machines', '最大并发机器数')}</span>
             <input
               type="text"
               inputMode="numeric"
@@ -765,7 +866,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs transition cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              {savingQuota ? 'Saving...' : 'Save Limits'}
+              {savingQuota ? tx('Saving...', '保存中…') : tx('Save Limits', '保存配额')}
             </button>
           </div>
         </form>
@@ -779,15 +880,20 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <UserPlus className="w-3.5 h-3.5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white tracking-tight">Friend &amp; Teammate Invites</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('Friend & Teammate Invites', '团队与好友邀请')}
+              </h2>
               <p className="text-xs text-slate-500">
-                Mint single-use invite codes with their own isolated monthly spend cap
+                {tx(
+                  'Mint single-use invite codes with their own isolated monthly spend cap',
+                  '生成带独立月度消费上限的一次性邀请码',
+                )}
               </p>
             </div>
           </div>
           {!isAdmin && (
             <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300">
-              Admin only
+              {tx('Admin only', '仅管理员可用')}
             </span>
           )}
         </div>
@@ -799,7 +905,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
             >
               <label className="space-y-1 text-xs">
-                <span className="text-slate-300">Monthly Budget ($)</span>
+                <span className="text-slate-300">{tx('Monthly Budget ($)', '月度预算（$）')}</span>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -813,7 +919,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               </label>
 
               <label className="space-y-1 text-xs">
-                <span className="text-slate-300">Max Machines</span>
+                <span className="text-slate-300">{tx('Max Machines', '最大机器数')}</span>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -827,7 +933,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               </label>
 
               <label className="space-y-1 text-xs">
-                <span className="text-slate-300">Expires In (hours)</span>
+                <span className="text-slate-300">{tx('Expires In (hours)', '有效期（小时）')}</span>
                 <input
                   type="text"
                   inputMode="numeric"
@@ -846,12 +952,12 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                {creatingInvite ? 'Generating...' : 'Generate Invite'}
+                {creatingInvite ? tx('Generating...', '生成中…') : tx('Generate Invite', '生成邀请码')}
               </button>
             </form>
           ) : (
             <p className="text-xs text-slate-400">
-              Only workspace administrators can generate invite codes.
+              {tx('Only workspace administrators can generate invite codes.', '仅工作区管理员可生成邀请码。')}
             </p>
           )}
 
@@ -865,7 +971,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                   <div className="space-y-0.5">
                     <div className="font-mono text-sm font-semibold text-cyan-300 tracking-wider">{inv.code}</div>
                     <div className="text-[11px] font-mono tabular-nums text-slate-400">
-                      ${inv.budget_usd_monthly}/mo · max {inv.max_concurrent_machines} machines · expires{' '}
+                      ${inv.budget_usd_monthly}{tx('/mo', '/月')} · {tx(`max ${inv.max_concurrent_machines} machines`, `最多 ${inv.max_concurrent_machines} 台机器`)} · {tx('expires', '过期时间')}{' '}
                       {inv.expires_at || '72h'}
                     </div>
                   </div>
@@ -874,16 +980,27 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        const agentPrompt = [
-                          `Help me set up ExoRig using my invite code: ${inv.code}`,
-                          '',
-                          'Read https://app.exorig.dev/llms.txt and https://app.exorig.dev/skill.md, then walk me through:',
-                          '1. Install the `exorig` CLI (`curl -fsSL https://app.exorig.dev/install.sh | sh` on macOS/Linux or `irm https://app.exorig.dev/install.ps1 | iex` on Windows) and optionally register `exorig mcp` as an MCP tool server.',
-                          '2. Run `exorig login --device` so I can approve sign-in in my browser.',
-                          `3. Run \`exorig tenant redeem ${inv.code}\` to join my workspace.`,
-                          '4. Ask which of my local AI subscriptions (Claude Code, Codex, Antigravity) I want to connect and run `exorig credentials sync <claude|codex|antigravity> --label "..."` (never read or print any secret tokens into chat).',
-                          '5. Connect GitHub (`exorig git connect` or `exorig git sync --from-gh`), create an ExoRig project (`exorig project create` + `exorig project repo add`), and help me launch my first cloud agent.',
-                        ].join('\n');
+                        const agentPrompt = isZh
+                          ? [
+                              `请帮我使用邀请码 ${inv.code} 配置并接入 ExoRig。`,
+                              '',
+                              '请先阅读 https://app.exorig.dev/llms.txt 和 https://app.exorig.dev/skill.md，然后一步步引导我完成：',
+                              '1. 安装 `exorig` CLI（macOS/Linux 执行 `curl -fsSL https://app.exorig.dev/install.sh | sh`，Windows 执行 `irm https://app.exorig.dev/install.ps1 | iex`），并按需注册 `exorig mcp` 作为 MCP 工具服务。',
+                              '2. 运行 `exorig login --device`，让我在浏览器中批准设备登录。',
+                              `3. 运行 \`exorig tenant redeem ${inv.code}\` 加入我的工作区。`,
+                              '4. 询问我想绑定哪些本地 AI 订阅（Claude Code、Codex、Antigravity），并通过 `exorig credentials sync <claude|codex|antigravity> --label "..."` 安全同步（切勿读取或在对话中打印任何明文密钥）。',
+                              '5. 连接 GitHub（`exorig git connect` 或 `exorig git sync --from-gh`），创建 ExoRig 项目（`exorig project create` + `exorig project repo add`），并帮我启动第一个云端 Agent。',
+                            ].join('\n')
+                          : [
+                              `Help me set up ExoRig using my invite code: ${inv.code}`,
+                              '',
+                              'Read https://app.exorig.dev/llms.txt and https://app.exorig.dev/skill.md, then walk me through:',
+                              '1. Install the `exorig` CLI (`curl -fsSL https://app.exorig.dev/install.sh | sh` on macOS/Linux or `irm https://app.exorig.dev/install.ps1 | iex` on Windows) and optionally register `exorig mcp` as an MCP tool server.',
+                              '2. Run `exorig login --device` so I can approve sign-in in my browser.',
+                              `3. Run \`exorig tenant redeem ${inv.code}\` to join my workspace.`,
+                              '4. Ask which of my local AI subscriptions (Claude Code, Codex, Antigravity) I want to connect and run `exorig credentials sync <claude|codex|antigravity> --label "..."` (never read or print any secret tokens into chat).',
+                              '5. Connect GitHub (`exorig git connect` or `exorig git sync --from-gh`), create an ExoRig project (`exorig project create` + `exorig project repo add`), and help me launch my first cloud agent.',
+                            ].join('\n');
                         void handleCopy(agentPrompt, `prompt:${inv.code}`);
                       }}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-xs font-medium text-slate-950 transition cursor-pointer"
@@ -891,12 +1008,12 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                       {copiedKey === `prompt:${inv.code}` ? (
                         <>
                           <Check className="w-3.5 h-3.5" />
-                          Prompt Copied
+                          {tx('Prompt Copied', '已复制引导提示词')}
                         </>
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          Copy Agent Setup Prompt
+                          {tx('Copy Agent Setup Prompt', '复制 Agent 配置提示词')}
                         </>
                       )}
                     </button>
@@ -909,12 +1026,12 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
                       {copiedKey === `code:${inv.code}` ? (
                         <>
                           <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          Copied
+                          {tx('Copied', '已复制')}
                         </>
                       ) : (
                         <>
                           <Copy className="w-3.5 h-3.5" />
-                          Copy Code
+                          {tx('Copy Code', '复制邀请码')}
                         </>
                       )}
                     </button>
@@ -934,9 +1051,16 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
               <Terminal className="w-3.5 h-3.5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white tracking-tight">Local CLI &amp; Coding Agent Setup</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('Local CLI & Coding Agent Setup', '本地 CLI 与编程 Agent 配置')}
+              </h2>
               <p className="text-xs text-slate-500">
-                Install the CLI, authenticate your terminal, and register the built-in <code className="font-mono text-slate-300">exorig mcp</code> server
+                {tx(
+                  'Install the CLI, authenticate your terminal, and register the built-in ',
+                  '安装 CLI、完成终端登录认证，并注册内置的 ',
+                )}
+                <code className="font-mono text-slate-300">exorig mcp</code>
+                {tx(' server', ' 服务')}
               </p>
             </div>
           </div>
@@ -954,21 +1078,23 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-200 hover:text-white text-xs font-medium transition cursor-pointer"
           >
             <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
-            View Full Docs &amp; CLI
+            {tx('View Full Docs & CLI', '查看完整文档与 CLI')}
           </button>
         </div>
 
         <div className="p-4 space-y-3 text-xs">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-slate-300 font-medium">1. Install CLI &amp; Agent Skill (macOS / Linux)</span>
+              <span className="text-slate-300 font-medium">
+                {tx('1. Install CLI & Agent Skill (macOS / Linux)', '1. 安装 CLI 与 Agent Skill（macOS / Linux）')}
+              </span>
               <button
                 type="button"
                 onClick={() => void handleCopy('curl -fsSL https://app.exorig.dev/install.sh | sh', 'install-snippet')}
                 className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
               >
                 {copiedKey === 'install-snippet' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedKey === 'install-snippet' ? 'Copied' : 'Copy'}
+                {copiedKey === 'install-snippet' ? tx('Copied', '已复制') : tx('Copy', '复制')}
               </button>
             </div>
             <pre className="exorig-well rounded-md px-3.5 py-2.5 font-mono text-xs text-cyan-200 overflow-x-auto">
@@ -978,14 +1104,16 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-slate-300 font-medium">2. Authenticate CLI (Browser Device Approval)</span>
+              <span className="text-slate-300 font-medium">
+                {tx('2. Authenticate CLI (Browser Device Approval)', '2. 登录认证 CLI（浏览器设备授权）')}
+              </span>
               <button
                 type="button"
                 onClick={() => void handleCopy(cliLoginSnippet, 'cli-snippet')}
                 className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
               >
                 {copiedKey === 'cli-snippet' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedKey === 'cli-snippet' ? 'Copied' : 'Copy'}
+                {copiedKey === 'cli-snippet' ? tx('Copied', '已复制') : tx('Copy', '复制')}
               </button>
             </div>
             <pre className="exorig-well rounded-md px-3.5 py-2.5 font-mono text-xs text-cyan-200 overflow-x-auto">
@@ -995,18 +1123,23 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-slate-300 font-medium">3. Register ExoRig MCP Server with Coding Agents</span>
+              <span className="text-slate-300 font-medium">
+                {tx('3. Register ExoRig MCP Server with Coding Agents', '3. 在编程 Agent 中注册 ExoRig MCP 服务')}
+              </span>
               <button
                 type="button"
                 onClick={() => void handleCopy('claude mcp add exorig -- exorig mcp', 'mcp-snippet')}
                 className="inline-flex items-center gap-1 text-[11px] font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
               >
                 {copiedKey === 'mcp-snippet' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedKey === 'mcp-snippet' ? 'Copied' : 'Copy'}
+                {copiedKey === 'mcp-snippet' ? tx('Copied', '已复制') : tx('Copy', '复制')}
               </button>
             </div>
             <pre className="exorig-well rounded-md px-3.5 py-2.5 font-mono text-xs text-emerald-200 overflow-x-auto">
-              {`claude mcp add exorig -- exorig mcp\n# Or configure stdio command "exorig mcp" in Codex / Antigravity`}
+              {tx(
+                'claude mcp add exorig -- exorig mcp\n# Or configure stdio command "exorig mcp" in Codex / Antigravity',
+                'claude mcp add exorig -- exorig mcp\n# 或在 Codex / Antigravity 中配置 stdio 命令 "exorig mcp"',
+              )}
             </pre>
           </div>
         </div>

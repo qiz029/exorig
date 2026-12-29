@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from '../i18n/I18nContext';
 import {
   BookOpen,
   Check,
@@ -47,7 +48,9 @@ interface ConnectorsPanelProps {
 const DEFAULT_TEMPLATES: Array<{
   template: ConnectorTemplateId;
   label: string;
+  labelZh?: string;
   description: string;
+  descriptionZh: string;
   default_host: string;
   allowed_hosts: string[];
   auth_scheme: ConnectorAuthScheme;
@@ -60,6 +63,7 @@ const DEFAULT_TEMPLATES: Array<{
     template: 'fal',
     label: 'fal.ai',
     description: 'Hosted inference, model catalog & pricing API (queue.fal.run, fal.run, api.fal.ai)',
+    descriptionZh: '托管推理、模型目录与计费查询 API（queue.fal.run、fal.run、api.fal.ai）',
     default_host: 'queue.fal.run',
     allowed_hosts: ['queue.fal.run', 'fal.run', 'api.fal.ai', 'rest.alpha.fal.ai'],
     auth_scheme: 'header',
@@ -84,6 +88,7 @@ const DEFAULT_TEMPLATES: Array<{
     template: 'openai',
     label: 'OpenAI',
     description: 'OpenAI REST APIs (images, audio, embeddings, responses)',
+    descriptionZh: 'OpenAI REST API（图像、音频、向量嵌入与响应接口）',
     default_host: 'api.openai.com',
     allowed_hosts: ['api.openai.com'],
     auth_scheme: 'bearer',
@@ -94,6 +99,7 @@ const DEFAULT_TEMPLATES: Array<{
     template: 'replicate',
     label: 'Replicate',
     description: 'Hosted model predictions and batch inference API',
+    descriptionZh: '托管模型预测与批量推理 API',
     default_host: 'api.replicate.com',
     allowed_hosts: ['api.replicate.com'],
     auth_scheme: 'bearer',
@@ -104,6 +110,7 @@ const DEFAULT_TEMPLATES: Array<{
     template: 'elevenlabs',
     label: 'ElevenLabs',
     description: 'Voice synthesis & audio generation API',
+    descriptionZh: '语音合成与音频生成 API',
     default_host: 'api.elevenlabs.io',
     allowed_hosts: ['api.elevenlabs.io'],
     auth_scheme: 'header',
@@ -115,7 +122,9 @@ const DEFAULT_TEMPLATES: Array<{
   {
     template: 'custom',
     label: 'Custom HTTP',
+    labelZh: '自定义 HTTP',
     description: 'Any public HTTPS external API with allowlisted hosts & auth injection',
+    descriptionZh: '支持域名白名单与服务端鉴权注入的任意公网 HTTPS 接口',
     default_host: '',
     allowed_hosts: [],
     auth_scheme: 'bearer',
@@ -175,6 +184,10 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
   onDeleteConnector,
   onFetchAudit,
 }) => {
+  const { isZh, tx } = useI18n();
+  const txRef = useRef(tx);
+  txRef.current = tx;
+
   const [connectors, setConnectors] = useState<ConnectorRecord[]>([]);
   const [templates, setTemplates] = useState<ConnectorTemplate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -229,7 +242,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setConnectors(list);
       setError(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load tool connectors');
+      setError(err instanceof Error ? err.message : txRef.current('Failed to load tool connectors', '加载外部工具代理失败'));
     } finally {
       setLoading(false);
     }
@@ -250,7 +263,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
         setError(null);
       } catch (err: unknown) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load tool connectors');
+          setError(err instanceof Error ? err.message : txRef.current('Failed to load tool connectors', '加载外部工具代理失败'));
         }
       } finally {
         if (!cancelled) setLoading(false);
@@ -266,7 +279,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
     const localTpl = DEFAULT_TEMPLATES.find((t) => t.template === tplId) ?? DEFAULT_TEMPLATES[0];
     setSelectedTemplate(tplId);
     setNameDraft(localTpl.sampleName);
-    setDescDraft(serverTpl?.description ?? localTpl.description);
+    setDescDraft(isZh ? localTpl.descriptionZh : (serverTpl?.description ?? localTpl.description));
     setSecretDraft('');
     setHostDraft(serverTpl?.default_host ?? localTpl.default_host);
     setAllowedHostsDraft((serverTpl?.allowed_hosts ?? localTpl.allowed_hosts).join(', '));
@@ -296,7 +309,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
     const cleanName = nameDraft.trim().toLowerCase();
     const cleanSecret = secretDraft.trim();
     if (!cleanName || !cleanSecret) {
-      setError('Connector name and API secret are required.');
+      setError(tx('Connector name and API secret are required.', '请填写连接器名称和 API 密钥。'));
       return;
     }
     const parsedHosts = allowedHostsDraft
@@ -340,7 +353,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setAddModalOpen(false);
       setConnectors((prev) => [created, ...prev.filter((c) => c.name !== created.name)]);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to create connector');
+      setError(err instanceof Error ? err.message : tx('Failed to create connector', '创建外部工具代理失败'));
     } finally {
       setBusyKey(null);
     }
@@ -353,7 +366,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       const updated = await onUpdateConnector(conn.name, { enabled: !conn.enabled });
       setConnectors((prev) => prev.map((c) => (c.name === conn.name ? updated : c)));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update connector state');
+      setError(err instanceof Error ? err.message : tx('Failed to update connector state', '更新代理启用状态失败'));
     } finally {
       setBusyKey(null);
     }
@@ -371,7 +384,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setRotatingConnector(null);
       setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to rotate secret');
+      setError(err instanceof Error ? err.message : tx('Failed to rotate secret', '轮换密钥失败'));
     } finally {
       setBusyKey(null);
     }
@@ -387,7 +400,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
       setEditingCostConnector(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update connector cost');
+      setError(err instanceof Error ? err.message : tx('Failed to update connector cost', '更新单次调用成本失败'));
     } finally {
       setBusyKey(null);
     }
@@ -402,7 +415,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
       setGuideConnector(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update usage guide');
+      setError(err instanceof Error ? err.message : tx('Failed to update usage guide', '更新使用指南失败'));
     } finally {
       setBusyKey(null);
     }
@@ -416,7 +429,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setConnectors((prev) => prev.filter((c) => c.name !== name));
       if (auditConnector === name) setAuditConnector(null);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to delete connector');
+      setError(err instanceof Error ? err.message : tx('Failed to delete connector', '删除外部工具代理失败'));
     } finally {
       setBusyKey(null);
     }
@@ -430,7 +443,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       const rows = await onFetchAudit(name, 50);
       setAuditEntries(rows);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load connector audit log');
+      setError(err instanceof Error ? err.message : tx('Failed to load connector audit log', '加载代理审计日志失败'));
     } finally {
       setAuditLoading(false);
     }
@@ -459,10 +472,13 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-semibold tracking-tight text-white">
-                External API Tools &amp; Connectors
+                {tx('External API Tools & Connectors', '外部工具代理与 API 连接器')}
               </h2>
               <p className="text-xs text-slate-500">
-                Zero-leak vault &amp; authenticated HTTP proxy — secrets stay server-side and never enter cloud agent machines
+                {tx(
+                  'Zero-leak vault & authenticated HTTP proxy — secrets stay server-side and never enter cloud agent machines',
+                  '零泄露密钥库与鉴权 HTTP 代理 — 密钥始终留在服务端，绝不进入云端 Agent 机器',
+                )}
               </p>
             </div>
           </div>
@@ -471,7 +487,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
             <button
               type="button"
               onClick={() => void refresh()}
-              title="Refresh connectors"
+              title={tx('Refresh connectors', '刷新外部工具代理')}
               className="p-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-slate-400 hover:text-white cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -482,7 +498,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Add Connector
+              {tx('Add Connector', '添加连接器')}
             </button>
           </div>
         </div>
@@ -490,10 +506,10 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
         {/* 1-Click Template Cards */}
         <div className="p-4 space-y-2.5 bg-[#0B0E14]">
           <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span className="font-medium text-slate-300">Quick-Add Templates</span>
+            <span className="font-medium text-slate-300">{tx('Quick-Add Templates', '快捷模板')}</span>
             <span className="inline-flex items-center gap-1 font-mono text-emerald-300/90">
               <ShieldCheck className="w-3.5 h-3.5" />
-              Encrypted vault · Host allowlist · Auto-redacted proxy
+              {tx('Encrypted vault · Host allowlist · Auto-redacted proxy', '加密密钥库 · 域名白名单 · 响应自动脱敏代理')}
             </span>
           </div>
 
@@ -507,10 +523,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                 className="p-3 rounded-lg border border-white/[0.08] bg-[#080A0F] hover:border-cyan-400/60 hover:bg-cyan-400/[0.04] text-left transition cursor-pointer space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-semibold text-white">{tpl.label}</span>
+                  <span className="text-xs font-semibold text-white">
+                    {isZh && tpl.labelZh ? tpl.labelZh : tpl.label}
+                  </span>
                   <Plus className="w-3.5 h-3.5 text-cyan-400" />
                 </div>
-                <p className="text-[11px] text-slate-400 leading-snug">{tpl.description}</p>
+                <p className="text-[11px] text-slate-400 leading-snug">
+                  {isZh ? tpl.descriptionZh : tpl.description}
+                </p>
                 {tpl.default_host && (
                   <div className="text-[10px] font-mono text-slate-500 truncate">{tpl.default_host}</div>
                 )}
@@ -532,10 +552,12 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
         <div className="px-5 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-cyan-400" />
-            <h3 className="text-xs font-semibold text-white">Configured Workspace Connectors</h3>
+            <h3 className="text-xs font-semibold text-white">
+              {tx('Configured Workspace Connectors', '已配置的工作区工具代理')}
+            </h3>
           </div>
           <span className="text-[11px] font-mono tabular-nums text-slate-500">
-            {connectors.length} configured
+            {tx(`${connectors.length} configured`, `已配置 ${connectors.length} 个`)}
           </span>
         </div>
 
@@ -543,15 +565,26 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
           {loading ? (
             <div className="py-8 flex items-center justify-center gap-2 text-xs font-mono text-slate-400">
               <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
-              <span>Loading connectors...</span>
+              <span>{tx('Loading connectors...', '正在加载外部工具代理…')}</span>
             </div>
           ) : connectors.length === 0 ? (
             <div className="py-8 text-center space-y-2">
               <p className="text-xs text-slate-400">
-                No external API connectors configured yet. Pick a template above (such as <span className="font-mono text-cyan-300">fal.ai</span>) to store an API key safely in the workspace vault.
+                {tx(
+                  'No external API connectors configured yet. Pick a template above (such as ',
+                  '尚未配置任何外部 API 工具代理。可先在上方选择一个模板（例如 ',
+                )}
+                <span className="font-mono text-cyan-300">fal.ai</span>
+                {tx(
+                  ') to store an API key safely in the workspace vault.',
+                  '），将 API 密钥安全存入工作区密钥库。',
+                )}
               </p>
               <p className="text-[11px] font-mono text-slate-500">
-                Cloud agents call authorized APIs via: exorig tool call &lt;name&gt; POST /path --data &apos;...&apos;
+                {tx(
+                  "Cloud agents call authorized APIs via: exorig tool call <name> POST /path --data '...'",
+                  "云端 Agent 可通过以下命令调用已授权 API：exorig tool call <name> POST /path --data '...'",
+                )}
               </p>
             </div>
           ) : (
@@ -583,7 +616,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                                 : 'bg-amber-500/12 border-amber-500/35 text-amber-300'
                             }`}
                           >
-                            {conn.enabled ? 'Enabled' : 'Disabled'}
+                            {conn.enabled ? tx('Enabled', '已启用') : tx('Disabled', '已停用')}
                           </span>
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] font-mono text-[10px] text-slate-300">
                             <Lock className="w-2.5 h-2.5 text-emerald-400" />
@@ -594,7 +627,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                               data-testid={`connector-cost-badge-${conn.name}`}
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/35 font-mono tabular-nums text-[10px] text-cyan-200"
                             >
-                              ${conn.cost_per_call_usd!.toFixed(4)}/call
+                              ${conn.cost_per_call_usd!.toFixed(4)}{tx('/call', '/次')}
                             </span>
                           )}
                         </div>
@@ -602,14 +635,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           <p className="text-xs text-slate-400">{conn.description}</p>
                         )}
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-400">
-                          <span>Host: <strong className="text-slate-200">{conn.default_host}</strong></span>
-                          <span>Allowed: {conn.allowed_hosts.join(', ')}</span>
-                          <span>Rate: {conn.rate_limit_rpm} RPM</span>
+                          <span>{tx('Host:', '默认主机：')} <strong className="text-slate-200">{conn.default_host}</strong></span>
+                          <span>{tx('Allowed:', '允许域名：')} {conn.allowed_hosts.join(', ')}</span>
+                          <span>{tx('Rate:', '限流：')} {conn.rate_limit_rpm} RPM</span>
                           <span>
-                            Today: {conn.calls_today} / {conn.daily_call_limit > 0 ? conn.daily_call_limit : 'unlim'}
+                            {tx('Today:', '今日调用：')} {conn.calls_today} / {conn.daily_call_limit > 0 ? conn.daily_call_limit : tx('unlim', '不限')}
                           </span>
                           <span>
-                            Scope: {conn.project_ids.length === 0 ? 'All projects' : conn.project_ids.join(', ')}
+                            {tx('Scope:', '作用范围：')} {conn.project_ids.length === 0 ? tx('All projects', '全部项目') : conn.project_ids.join(', ')}
                           </span>
                         </div>
                       </div>
@@ -626,7 +659,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           ) : (
                             <ToggleLeft className="w-3.5 h-3.5 text-amber-400" />
                           )}
-                          {conn.enabled ? 'Disable' : 'Enable'}
+                          {conn.enabled ? tx('Disable', '停用') : tx('Enable', '启用')}
                         </button>
 
                         <button
@@ -638,7 +671,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
                         >
                           <KeyRound className="w-3 h-3 text-cyan-400" />
-                          Rotate Secret
+                          {tx('Rotate Secret', '轮换密钥')}
                         </button>
 
                         <button
@@ -654,7 +687,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
                         >
                           <DollarSign className="w-3 h-3 text-cyan-400" />
-                          Edit Cost
+                          {tx('Edit Cost', '编辑单价')}
                         </button>
 
                         <button
@@ -670,7 +703,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
                         >
                           <BookOpen className="w-3 h-3 text-cyan-400" />
-                          Usage Guide
+                          {tx('Usage Guide', '使用指南')}
                         </button>
 
                         <button
@@ -679,7 +712,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
                         >
                           <FileSearch className="w-3 h-3 text-cyan-400" />
-                          Audit Log
+                          {tx('Audit Log', '审计日志')}
                         </button>
 
                         <button
@@ -689,7 +722,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-500/30 bg-rose-500/[0.08] hover:bg-rose-500/20 text-[11px] text-rose-200 disabled:opacity-40 cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
-                          Delete
+                          {tx('Delete', '删除')}
                         </button>
                       </div>
                     </div>
@@ -704,10 +737,13 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           type="password"
                           autoComplete="new-password"
                           required
-                          aria-label={`New secret for ${conn.name}`}
+                          aria-label={tx(`New secret for ${conn.name}`, `${conn.name} 的新密钥`)}
                           value={rotateSecretDraft}
                           onChange={(e) => setRotateSecretDraft(e.target.value)}
-                          placeholder="Enter new API key (masked; never displayed again)"
+                          placeholder={tx(
+                            'Enter new API key (masked; never displayed again)',
+                            '输入新的 API 密钥（保存后脱敏，不再明文展示）',
+                          )}
                           className="flex-1 min-w-[220px] px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                         />
                         <button
@@ -715,7 +751,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           disabled={busyKey === `rotate:${conn.name}` || !rotateSecretDraft.trim()}
                           className="px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer"
                         >
-                          Save New Secret
+                          {tx('Save New Secret', '保存新密钥')}
                         </button>
                         <button
                           type="button"
@@ -725,7 +761,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           }}
                           className="px-2.5 py-1.5 rounded-md border border-white/[0.1] text-xs text-slate-300 cursor-pointer"
                         >
-                          Cancel
+                          {tx('Cancel', '取消')}
                         </button>
                       </form>
                     )}
@@ -738,11 +774,11 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                         className="pt-2 border-t border-white/[0.07] flex flex-wrap items-center gap-2"
                       >
                         <label className="inline-flex items-center gap-2 text-xs text-slate-300">
-                          <span>Est. cost / call (USD)</span>
+                          <span>{tx('Est. cost / call (USD)', '预估单次调用成本（USD）')}</span>
                           <input
                             type="text"
                             inputMode="decimal"
-                            aria-label={`Est. cost / call (USD) for ${conn.name}`}
+                            aria-label={tx(`Est. cost / call (USD) for ${conn.name}`, `${conn.name} 的预估单次调用成本（USD）`)}
                             value={editCostDraft}
                             onChange={(e) => setEditCostDraft(sanitizeDecimalDraft(e.target.value))}
                             placeholder="0.04"
@@ -754,14 +790,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                           disabled={busyKey === `cost:${conn.name}`}
                           className="px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer"
                         >
-                          Save Cost
+                          {tx('Save Cost', '保存单价')}
                         </button>
                         <button
                           type="button"
                           onClick={() => setEditingCostConnector(null)}
                           className="px-2.5 py-1.5 rounded-md border border-white/[0.1] text-xs text-slate-300 cursor-pointer"
                         >
-                          Cancel
+                          {tx('Cancel', '取消')}
                         </button>
                       </form>
                     )}
@@ -775,13 +811,15 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                       >
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-300 font-medium">
-                            Agent Usage Guide (served by <code className="font-mono text-cyan-300">exorig tool guide {conn.name}</code>)
+                            {tx('Agent Usage Guide (served by ', 'Agent 使用指南（通过 ')}
+                            <code className="font-mono text-cyan-300">exorig tool guide {conn.name}</code>
+                            {tx(')', ' 获取）')}
                           </span>
-                          <span className="text-slate-500">Never include secrets</span>
+                          <span className="text-slate-500">{tx('Never include secrets', '切勿包含任何密钥')}</span>
                         </div>
                         <textarea
                           rows={5}
-                          aria-label={`Usage guide for ${conn.name}`}
+                          aria-label={tx(`Usage guide for ${conn.name}`, `${conn.name} 的使用指南`)}
                           value={editGuideDraft}
                           onChange={(e) => setEditGuideDraft(e.target.value)}
                           className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70"
@@ -792,14 +830,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                             onClick={() => setGuideConnector(null)}
                             className="px-2.5 py-1 rounded-md border border-white/[0.1] text-xs text-slate-300 cursor-pointer"
                           >
-                            Cancel
+                            {tx('Cancel', '取消')}
                           </button>
                           <button
                             type="submit"
                             disabled={busyKey === `guide:${conn.name}`}
                             className="px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer"
                           >
-                            Save Guide
+                            {tx('Save Guide', '保存指南')}
                           </button>
                         </div>
                       </form>
@@ -821,7 +859,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                         ) : (
                           <Copy className="w-3 h-3" />
                         )}
-                        {copiedKey === conn.name ? 'Copied' : 'Copy Command'}
+                        {copiedKey === conn.name ? tx('Copied', '已复制') : tx('Copy Command', '复制命令')}
                       </button>
                     </div>
                   </div>
@@ -839,12 +877,12 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
             <div className="flex items-center gap-2">
               <FileSearch className="w-4 h-4 text-cyan-400" />
               <h3 className="text-xs font-semibold text-white">
-                Proxy Audit Log · <span className="font-mono text-cyan-300">{auditConnector}</span>
+                {tx('Proxy Audit Log', '代理审计日志')} · <span className="font-mono text-cyan-300">{auditConnector}</span>
               </h3>
             </div>
             <button
               type="button"
-              aria-label="Close audit log"
+              aria-label={tx('Close audit log', '关闭审计日志')}
               onClick={() => setAuditConnector(null)}
               className="text-slate-400 hover:text-white cursor-pointer"
             >
@@ -856,22 +894,25 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
             {auditLoading ? (
               <div className="py-6 flex items-center justify-center gap-2 text-xs font-mono text-slate-400">
                 <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
-                <span>Loading audit events...</span>
+                <span>{tx('Loading audit events...', '正在加载审计记录…')}</span>
               </div>
             ) : auditEntries.length === 0 ? (
               <div className="py-6 text-center text-xs text-slate-500">
-                No proxied calls recorded for {auditConnector} yet.
+                {tx(
+                  `No proxied calls recorded for ${auditConnector} yet.`,
+                  `${auditConnector} 暂无代理调用记录。`,
+                )}
               </div>
             ) : (
               <table className="w-full text-left text-xs font-mono tabular-nums">
                 <thead>
                   <tr className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-white/[0.07]">
-                    <th className="pb-2 pr-3">Timestamp</th>
-                    <th className="pb-2 pr-3">Caller</th>
-                    <th className="pb-2 pr-3">Request</th>
-                    <th className="pb-2 pr-3">Status</th>
-                    <th className="pb-2 pr-3">Latency</th>
-                    <th className="pb-2">Blocked Reason</th>
+                    <th className="pb-2 pr-3">{tx('Timestamp', '时间')}</th>
+                    <th className="pb-2 pr-3">{tx('Caller', '调用方')}</th>
+                    <th className="pb-2 pr-3">{tx('Request', '请求')}</th>
+                    <th className="pb-2 pr-3">{tx('Status', '状态码')}</th>
+                    <th className="pb-2 pr-3">{tx('Latency', '耗时')}</th>
+                    <th className="pb-2">{tx('Blocked Reason', '拦截原因')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.05] text-slate-200">
@@ -911,11 +952,11 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
           >
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <h3 className="text-sm font-semibold text-white">
-                Add External API Connector ({selectedTemplate})
+                {tx(`Add External API Connector (${selectedTemplate})`, `添加外部工具代理（${selectedTemplate}）`)}
               </h3>
               <button
                 type="button"
-                aria-label="Close add connector modal"
+                aria-label={tx('Close add connector modal', '关闭添加连接器弹窗')}
                 onClick={() => setAddModalOpen(false)}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
@@ -926,11 +967,11 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
             <form onSubmit={(e) => void handleCreateSubmit(e)} className="p-5 space-y-3.5 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Connector Name</span>
+                  <span className="text-slate-300 font-medium">{tx('Connector Name', '连接器名称')}</span>
                   <input
                     type="text"
                     required
-                    aria-label="Connector Name"
+                    aria-label={tx('Connector Name', '连接器名称')}
                     value={nameDraft}
                     onChange={(e) => setNameDraft(e.target.value)}
                     placeholder="fal"
@@ -939,16 +980,16 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                 </label>
 
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Template</span>
+                  <span className="text-slate-300 font-medium">{tx('Template', '模板')}</span>
                   <select
-                    aria-label="Connector Template"
+                    aria-label={tx('Connector Template', '连接器模板')}
                     value={selectedTemplate}
                     onChange={(e) => openTemplateModal(e.target.value as ConnectorTemplateId)}
                     className="w-full px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-white focus:outline-none focus:border-cyan-400/70"
                   >
                     {DEFAULT_TEMPLATES.map((t) => (
                       <option key={t.template} value={t.template}>
-                        {t.label} ({t.template})
+                        {isZh && t.labelZh ? t.labelZh : t.label} ({t.template})
                       </option>
                     ))}
                   </select>
@@ -956,30 +997,36 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
               </div>
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">API Key / Secret</span>
+                <span className="text-slate-300 font-medium">{tx('API Key / Secret', 'API 密钥 / Secret')}</span>
                 <input
                   type="password"
                   required
                   autoComplete="new-password"
-                  aria-label="API Secret"
+                  aria-label={tx('API Secret', 'API 密钥')}
                   value={secretDraft}
                   onChange={(e) => setSecretDraft(e.target.value)}
-                  placeholder="Stored encrypted in vault — never shown again after saving"
+                  placeholder={tx(
+                    'Stored encrypted in vault — never shown again after saving',
+                    '加密存入密钥库 — 保存后不再明文显示',
+                  )}
                   className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                 />
                 <span className="text-[10px] text-emerald-300/85 block">
-                  Only the last 4 characters are kept as a hint. Cloud agents never receive this secret.
+                  {tx(
+                    'Only the last 4 characters are kept as a hint. Cloud agents never receive this secret.',
+                    '仅保留末尾 4 位作为提示，云端 Agent 永远无法读取该密钥。',
+                  )}
                 </span>
               </label>
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">Description (optional)</span>
+                <span className="text-slate-300 font-medium">{tx('Description (optional)', '描述（可选）')}</span>
                 <input
                   type="text"
-                  aria-label="Connector Description"
+                  aria-label={tx('Connector Description', '连接器描述')}
                   value={descDraft}
                   onChange={(e) => setDescDraft(e.target.value)}
-                  placeholder="Purpose of this API connector"
+                  placeholder={tx('Purpose of this API connector', '说明该 API 连接器的用途')}
                   className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
@@ -988,11 +1035,11 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                 <div className="exorig-well rounded-md p-3 space-y-2.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <label className="block space-y-1">
-                      <span className="text-slate-300">Default HTTPS Host</span>
+                      <span className="text-slate-300">{tx('Default HTTPS Host', '默认 HTTPS 域名')}</span>
                       <input
                         type="text"
                         required
-                        aria-label="Default HTTPS Host"
+                        aria-label={tx('Default HTTPS Host', '默认 HTTPS 域名')}
                         value={hostDraft}
                         onChange={(e) => setHostDraft(e.target.value)}
                         placeholder="api.example.com"
@@ -1000,26 +1047,26 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                       />
                     </label>
                     <label className="block space-y-1">
-                      <span className="text-slate-300">Auth Scheme</span>
+                      <span className="text-slate-300">{tx('Auth Scheme', '鉴权方式')}</span>
                       <select
-                        aria-label="Auth Scheme"
+                        aria-label={tx('Auth Scheme', '鉴权方式')}
                         value={authSchemeDraft}
                         onChange={(e) => setAuthSchemeDraft(e.target.value as ConnectorAuthScheme)}
                         className="w-full px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-white"
                       >
-                        <option value="bearer">Bearer Token</option>
-                        <option value="header">Custom Header</option>
-                        <option value="basic">HTTP Basic</option>
-                        <option value="query">Query Parameter</option>
+                        <option value="bearer">{tx('Bearer Token', 'Bearer Token')}</option>
+                        <option value="header">{tx('Custom Header', '自定义请求头')}</option>
+                        <option value="basic">{tx('HTTP Basic', 'HTTP Basic 认证')}</option>
+                        <option value="query">{tx('Query Parameter', 'URL 查询参数')}</option>
                       </select>
                     </label>
                   </div>
 
                   <label className="block space-y-1">
-                    <span className="text-slate-300">Allowed HTTPS Hosts (comma-separated)</span>
+                    <span className="text-slate-300">{tx('Allowed HTTPS Hosts (comma-separated)', '允许的 HTTPS 域名（逗号分隔）')}</span>
                     <input
                       type="text"
-                      aria-label="Allowed HTTPS Hosts"
+                      aria-label={tx('Allowed HTTPS Hosts', '允许的 HTTPS 域名')}
                       value={allowedHostsDraft}
                       onChange={(e) => setAllowedHostsDraft(e.target.value)}
                       placeholder="api.example.com, cdn.example.com"
@@ -1030,10 +1077,10 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                   {authSchemeDraft === 'header' && (
                     <div className="grid grid-cols-2 gap-2.5">
                       <label className="block space-y-1">
-                        <span className="text-slate-300">Header Name</span>
+                        <span className="text-slate-300">{tx('Header Name', '请求头名称')}</span>
                         <input
                           type="text"
-                          aria-label="Header Name"
+                          aria-label={tx('Header Name', '请求头名称')}
                           value={headerNameDraft}
                           onChange={(e) => setHeaderNameDraft(e.target.value)}
                           placeholder="X-API-Key"
@@ -1041,10 +1088,10 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                         />
                       </label>
                       <label className="block space-y-1">
-                        <span className="text-slate-300">Header Prefix</span>
+                        <span className="text-slate-300">{tx('Header Prefix', '请求头前缀')}</span>
                         <input
                           type="text"
-                          aria-label="Header Prefix"
+                          aria-label={tx('Header Prefix', '请求头前缀')}
                           value={headerPrefixDraft}
                           onChange={(e) => setHeaderPrefixDraft(e.target.value)}
                           placeholder="Key "
@@ -1056,10 +1103,10 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
 
                   {authSchemeDraft === 'query' && (
                     <label className="block space-y-1">
-                      <span className="text-slate-300">Query Parameter Name</span>
+                      <span className="text-slate-300">{tx('Query Parameter Name', '查询参数名')}</span>
                       <input
                         type="text"
-                        aria-label="Query Parameter"
+                        aria-label={tx('Query Parameter', '查询参数')}
                         value={queryParamDraft}
                         onChange={(e) => setQueryParamDraft(e.target.value)}
                         placeholder="api_key"
@@ -1073,12 +1120,12 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
               {/* Rate Limits & Cost per Call (text + numeric/decimal inputMode) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Rate Limit (RPM)</span>
+                  <span className="text-slate-300 font-medium">{tx('Rate Limit (RPM)', '频率限制（RPM）')}</span>
                   <input
                     type="text"
                     inputMode="numeric"
                     pattern="[0-9]*"
-                    aria-label="Rate Limit (RPM)"
+                    aria-label={tx('Rate Limit (RPM)', '频率限制（RPM）')}
                     value={rpmDraft}
                     onChange={(e) => setRpmDraft(sanitizeIntegerDraft(e.target.value))}
                     onBlur={() => setRpmDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 6000))}
@@ -1088,12 +1135,12 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                 </label>
 
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Daily Call Limit</span>
+                  <span className="text-slate-300 font-medium">{tx('Daily Call Limit', '每日调用上限')}</span>
                   <input
                     type="text"
                     inputMode="numeric"
                     pattern="[0-9]*"
-                    aria-label="Daily Call Limit"
+                    aria-label={tx('Daily Call Limit', '每日调用上限')}
                     value={dailyLimitDraft}
                     onChange={(e) => setDailyLimitDraft(sanitizeIntegerDraft(e.target.value))}
                     onBlur={() => setDailyLimitDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 100000))}
@@ -1103,11 +1150,11 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                 </label>
 
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Est. cost / call (USD)</span>
+                  <span className="text-slate-300 font-medium">{tx('Est. cost / call (USD)', '预估单次成本（USD）')}</span>
                   <input
                     type="text"
                     inputMode="decimal"
-                    aria-label="Est. cost / call (USD)"
+                    aria-label={tx('Est. cost / call (USD)', '预估单次成本（USD）')}
                     value={costPerCallDraft}
                     onChange={(e) => setCostPerCallDraft(sanitizeDecimalDraft(e.target.value))}
                     placeholder="0.04"
@@ -1119,7 +1166,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
               {/* Project Scope Picker */}
               <div className="exorig-well rounded-md p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-300 font-medium">Project Access Scope</span>
+                  <span className="text-slate-300 font-medium">{tx('Project Access Scope', '项目访问范围')}</span>
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1127,14 +1174,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                       onChange={(e) => setScopeAllProjects(e.target.checked)}
                       className="rounded border-white/[0.15] bg-[#080A0F]"
                     />
-                    All workspace projects
+                    {tx('All workspace projects', '工作区全部项目')}
                   </label>
                 </div>
 
                 {!scopeAllProjects && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     {projects.length === 0 ? (
-                      <span className="text-[11px] text-slate-500">No projects created yet.</span>
+                      <span className="text-[11px] text-slate-500">{tx('No projects created yet.', '尚未创建任何项目。')}</span>
                     ) : (
                       projects.map((p) => {
                         const checked = selectedProjectIds.includes(p.project_id);
@@ -1169,16 +1216,19 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                   onClick={() => setShowAddGuide((v) => !v)}
                   className="w-full flex items-center justify-between text-[11px] text-slate-300 hover:text-white cursor-pointer"
                 >
-                  <span className="font-medium">Agent Usage Guide (pre-filled from template)</span>
-                  <span className="font-mono text-cyan-400">{showAddGuide ? 'Hide' : 'Customize'}</span>
+                  <span className="font-medium">{tx('Agent Usage Guide (pre-filled from template)', 'Agent 使用指南（已按模板预填）')}</span>
+                  <span className="font-mono text-cyan-400">{showAddGuide ? tx('Hide', '收起') : tx('Customize', '自定义')}</span>
                 </button>
                 {showAddGuide && (
                   <textarea
                     rows={5}
-                    aria-label="Connector Usage Guide"
+                    aria-label={tx('Connector Usage Guide', '连接器使用指南')}
                     value={guideDraft}
                     onChange={(e) => setGuideDraft(e.target.value)}
-                    placeholder="Concise instructions for cloud agents (model search, pricing, invocation examples — never include secrets)"
+                    placeholder={tx(
+                      'Concise instructions for cloud agents (model search, pricing, invocation examples — never include secrets)',
+                      '面向云端 Agent 的简明调用说明（模型查询、计费、调用示例 — 切勿包含密钥）',
+                    )}
                     className="w-full px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70"
                   />
                 )}
@@ -1190,14 +1240,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                   onClick={() => setAddModalOpen(false)}
                   className="px-3 py-1.5 rounded-md border border-white/[0.1] bg-white/[0.03] text-slate-300 cursor-pointer"
                 >
-                  Cancel
+                  {tx('Cancel', '取消')}
                 </button>
                 <button
                   type="submit"
                   disabled={busyKey === 'create' || !nameDraft.trim() || !secretDraft.trim()}
                   className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
                 >
-                  {busyKey === 'create' ? 'Saving...' : 'Save Connector'}
+                  {busyKey === 'create' ? tx('Saving...', '保存中…') : tx('Save Connector', '保存连接器')}
                 </button>
               </div>
             </form>

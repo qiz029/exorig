@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import type {
   AddRepoInput,
   CreateProjectInput,
@@ -51,6 +52,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   onClose,
   onCreate,
 }) => {
+  const { isZh, tx } = useI18n();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [repoSearch, setRepoSearch] = useState('');
@@ -150,7 +152,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
       setRepos([]);
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to create project');
+      setError(err instanceof Error ? err.message : tx('Failed to create project', '创建项目失败'));
     } finally {
       setSubmitting(false);
     }
@@ -182,16 +184,21 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               <FolderPlus className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold tracking-tight text-white">New Project</h3>
+              <h3 className="text-sm font-semibold tracking-tight text-white">
+                {tx('New Project', '新建项目')}
+              </h3>
               <p className="text-xs text-slate-400">
-                Group mounted repositories, coordinator activity, and checkpoints — no machines are provisioned until you launch an agent
+                {tx(
+                  'Group mounted repositories, coordinator activity, and checkpoints — no machines are provisioned until you launch an agent',
+                  '统一管理挂载的代码仓库、协作动态与检查点——在启动智能体前不会创建任何云主机',
+                )}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close modal"
+            aria-label={tx('Close modal', '关闭弹窗')}
             className="text-slate-400 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -204,22 +211,25 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
           )}
 
           <label className="block space-y-1.5">
-            <span className="text-slate-300 font-medium">Project Name</span>
+            <span className="text-slate-300 font-medium">{tx('Project Name', '项目名称')}</span>
             <input
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Core Platform"
+              placeholder={tx('Core Platform', '核心平台')}
               className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
             />
           </label>
 
           <label className="block space-y-1.5">
-            <span className="text-slate-300 font-medium">Description (optional)</span>
+            <span className="text-slate-300 font-medium">{tx('Description (optional)', '项目描述（可选）')}</span>
             <input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Short summary of what agents work on in this project"
+              placeholder={tx(
+                'Short summary of what agents work on in this project',
+                '简述智能体在此项目中处理的工作内容',
+              )}
               className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
             />
           </label>
@@ -229,10 +239,10 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-slate-300 font-medium">
                 <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Mounted Git Repositories</span>
+                <span>{tx('Mounted Git Repositories', '挂载的 Git 仓库')}</span>
                 {repos.length > 0 && (
                   <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.05] text-cyan-300 border border-white/[0.08]">
-                    {repos.length} selected
+                    {isZh ? `已选 ${repos.length} 个` : `${repos.length} selected`}
                   </span>
                 )}
               </div>
@@ -242,7 +252,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-200 font-medium transition cursor-pointer"
               >
                 <Plus className="w-3 h-3 text-cyan-400" />
-                Add Custom URL
+                {tx('Add Custom URL', '添加自定义地址')}
               </button>
             </div>
 
@@ -250,14 +260,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               <div className="exorig-well rounded-md p-3 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-slate-300">
-                    Click repositories to mount or unmount
+                    {tx('Click repositories to mount or unmount', '点击仓库以挂载或取消挂载')}
                   </span>
                   <div className="relative w-48">
                     <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       value={repoSearch}
                       onChange={(e) => setRepoSearch(e.target.value)}
-                      placeholder="Filter repos..."
+                      placeholder={tx('Filter repos...', '筛选仓库...')}
                       className="w-full pl-7 pr-2 py-1 rounded-md bg-[#0E1218] border border-white/[0.1] text-[11px] text-slate-200 focus:outline-none focus:border-cyan-400/70"
                     />
                   </div>
@@ -293,8 +303,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             {repos.length === 0 ? (
               <div className="rounded-md border border-dashed border-white/[0.1] bg-[#080A0F]/60 px-3.5 py-4 text-center text-[11px] text-slate-500">
                 {githubRepos.length > 0
-                  ? 'No repositories mounted yet. Select one or more repositories above, or click "+ Add Custom URL".'
-                  : 'No repositories mounted yet. Click "+ Add Custom URL" now or attach repositories later.'}
+                  ? tx(
+                      'No repositories mounted yet. Select one or more repositories above, or click "+ Add Custom URL".',
+                      '尚未挂载仓库。请在上方选择一个或多个仓库，或点击“+ 添加自定义地址”。',
+                    )
+                  : tx(
+                      'No repositories mounted yet. Click "+ Add Custom URL" now or attach repositories later.',
+                      '尚未挂载仓库。现在可点击“+ 添加自定义地址”，也可稍后再关联仓库。',
+                    )}
               </div>
             ) : (
               <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
@@ -340,7 +356,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                           onClick={() => updateRepo(r.id, { showAdvanced: !r.showAdvanced })}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[11px] text-slate-400 hover:text-slate-200 transition cursor-pointer shrink-0"
                         >
-                          Advanced
+                          {tx('Advanced', '高级选项')}
                           {r.showAdvanced ? (
                             <ChevronUp className="w-3 h-3" />
                           ) : (
@@ -352,8 +368,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                           type="button"
                           onClick={() => removeRepoRow(r.id)}
                           className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                          aria-label={`Remove ${effectiveAlias}`}
-                          title="Remove repository"
+                          aria-label={isZh ? `移除 ${effectiveAlias}` : `Remove ${effectiveAlias}`}
+                          title={tx('Remove repository', '移除仓库')}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -362,7 +378,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       {r.showAdvanced && (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-white/[0.06]">
                           <label className="space-y-1">
-                            <span className="text-[10px] uppercase tracking-wider text-slate-500">Branch</span>
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                              {tx('Branch', '分支')}
+                            </span>
                             <input
                               value={r.default_branch}
                               onChange={(e) => updateRepo(r.id, { default_branch: e.target.value })}
@@ -372,7 +390,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                           </label>
 
                           <label className="space-y-1">
-                            <span className="text-[10px] uppercase tracking-wider text-slate-500">Mount Path</span>
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                              {tx('Mount Path', '挂载路径')}
+                            </span>
                             <div className="flex items-center px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-400">
                               <span className="text-slate-500 mr-0.5">/workspace/</span>
                               <input
@@ -387,7 +407,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                           </label>
 
                           <label className="space-y-1">
-                            <span className="text-[10px] uppercase tracking-wider text-slate-500">Sync Strategy</span>
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                              {tx('Sync Strategy', '同步策略')}
+                            </span>
                             <select
                               value={r.large_file_policy}
                               onChange={(e) =>
@@ -395,9 +417,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                               }
                               className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-200 focus:outline-none focus:border-cyan-400/70"
                             >
-                              <option value="inline">inline (standard)</option>
+                              <option value="inline">{tx('inline (standard)', 'inline（标准）')}</option>
                               <option value="git-lfs">git-lfs</option>
-                              <option value="manifest-pointer">external (large binaries)</option>
+                              <option value="manifest-pointer">
+                                {tx('external (large binaries)', 'external（大文件指针）')}
+                              </option>
                             </select>
                           </label>
                         </div>
@@ -415,14 +439,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
               onClick={onClose}
               className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
             >
-              Cancel
+              {tx('Cancel', '取消')}
             </button>
             <button
               type="submit"
               disabled={submitting || !name.trim()}
               className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
             >
-              {submitting ? 'Creating...' : 'Create Project'}
+              {submitting ? tx('Creating...', '创建中...') : tx('Create Project', '创建项目')}
             </button>
           </div>
         </form>

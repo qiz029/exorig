@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, FileText, Film, X } from 'lucide-react';
 import type { WorkerArtifact } from '../../types/exorig';
+import { useI18n } from '../../i18n/I18nContext';
 import { classifyArtifact } from './mediaType';
 import { Model3DViewer } from './Model3DViewer';
 import { ReportArtifactCard } from './ReportArtifactCard';
@@ -17,6 +18,7 @@ export const ArtifactMediaLightbox: React.FC<ArtifactMediaLightboxProps> = ({
   artifact,
   onClose,
 }) => {
+  const { tx } = useI18n();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
 
@@ -77,11 +79,11 @@ export const ArtifactMediaLightbox: React.FC<ArtifactMediaLightboxProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium"
             >
               <Download className="w-3.5 h-3.5" />
-              Download
+              {tx('Download', '下载')}
             </a>
             <button
               type="button"
-              aria-label="Close lightbox"
+              aria-label={tx('Close lightbox', '关闭预览灯箱')}
               onClick={onClose}
               className="p-1 text-slate-400 hover:text-white cursor-pointer"
             >
@@ -111,7 +113,7 @@ export const ArtifactMediaLightbox: React.FC<ArtifactMediaLightboxProps> = ({
               />
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Speed</span>
+                  <span className="text-slate-500">{tx('Speed', '倍速')}</span>
                   {SPEED_OPTIONS.map((rate) => {
                     const active = playbackRate === rate;
                     return (
@@ -133,10 +135,10 @@ export const ArtifactMediaLightbox: React.FC<ArtifactMediaLightboxProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Frame (30fps)</span>
+                  <span className="text-slate-500">{tx('Frame (30fps)', '逐帧（30fps）')}</span>
                   <button
                     type="button"
-                    aria-label="Step back one frame"
+                    aria-label={tx('Step back one frame', '后退一帧')}
                     onClick={() => handleStepFrame(-1)}
                     className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.07] text-slate-200 cursor-pointer"
                   >
@@ -145,7 +147,7 @@ export const ArtifactMediaLightbox: React.FC<ArtifactMediaLightboxProps> = ({
                   </button>
                   <button
                     type="button"
-                    aria-label="Step forward one frame"
+                    aria-label={tx('Step forward one frame', '前进一帧')}
                     onClick={() => handleStepFrame(1)}
                     className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.07] text-slate-200 cursor-pointer"
                   >

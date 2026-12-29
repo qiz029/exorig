@@ -9,6 +9,7 @@ import {
   OctagonAlert,
   Plus,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import type { BoardStateResponse, WorkerRecord, WorkspaceBudgetUsage } from '../types/exorig';
 import { formatUsd } from '../utils/numericInput';
 
@@ -33,6 +34,7 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
   onEmergencyStopAll,
   onOpenBoard,
 }) => {
+  const { isZh, tx } = useI18n();
   const runningWorkers = workers.filter(
     (w) => w.state === 'running' || w.state === 'awaiting_approval',
   );
@@ -79,7 +81,11 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold tracking-tight text-white">
-                {projectName ? `${projectName} Fleet` : 'Workspace Fleet'}
+                {projectName
+                  ? isZh
+                    ? `${projectName} 集群`
+                    : `${projectName} Fleet`
+                  : tx('Workspace Fleet', '工作空间集群')}
               </span>
               <span
                 data-testid="fleet-active-orb"
@@ -94,15 +100,21 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
                     activeTotal > 0 ? 'bg-emerald-400 exorig-pulse-ring' : 'bg-slate-500'
                   }`}
                 />
-                {activeTotal} Active
+                {activeTotal} {tx('Active', '活跃')}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] font-mono tabular-nums text-slate-400">
-              <span className="text-emerald-300">{runningCount} Running</span>
+              <span className="text-emerald-300">
+                {runningCount} {tx('Running', '运行中')}
+              </span>
               <span className="text-slate-600">·</span>
-              <span className="text-sky-300">{bootingCount} Booting</span>
+              <span className="text-sky-300">
+                {bootingCount} {tx('Booting', '启动中')}
+              </span>
               <span className="text-slate-600">·</span>
-              <span className="text-slate-400">{stoppedCount} Stopped</span>
+              <span className="text-slate-400">
+                {stoppedCount} {tx('Stopped', '已停止')}
+              </span>
               <span className="text-slate-600">·</span>
               <span className="inline-flex items-center gap-0.5 text-cyan-300">
                 <Flame className="w-2.5 h-2.5" />${liveBurnUsdPerHour.toFixed(2)}/h
@@ -123,13 +135,13 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
               <ClipboardList className="w-3 h-3 text-cyan-400" />
               <span className="text-slate-300">R#{boardState.current_round}</span>
               <span className="text-slate-400">
-                Open <strong className="text-white">{boardState.counts.open}</strong>
+                {tx('Open', '待领取')} <strong className="text-white">{boardState.counts.open}</strong>
               </span>
               <span className="text-cyan-300">
-                Active <strong>{boardState.counts.in_progress}</strong>
+                {tx('Active', '进行中')} <strong>{boardState.counts.in_progress}</strong>
               </span>
               <span className="text-amber-300">
-                Review <strong>{boardState.counts.pending_review}</strong>
+                {tx('Review', '待审核')} <strong>{boardState.counts.pending_review}</strong>
               </span>
             </button>
           </>
@@ -161,7 +173,9 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-500/25 bg-emerald-500/[0.06] hover:bg-emerald-500/[0.12] hover:border-emerald-400/45 text-[11px] font-mono text-emerald-300 transition"
             >
               <GitPullRequest className="w-3 h-3 text-emerald-400" />
-              <span className="max-w-[140px] truncate">{latestPrWorker.last_pushed_branch || 'Latest PR'}</span>
+              <span className="max-w-[140px] truncate">
+                {latestPrWorker.last_pushed_branch || tx('Latest PR', '最新 PR')}
+              </span>
               <ExternalLink className="w-3 h-3 text-emerald-400/70" />
             </a>
           </>
@@ -177,7 +191,7 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold text-xs shadow-[0_0_20px_rgba(34,211,238,0.22)] transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            New Agent
+            {tx('New Agent', '新建智能体')}
           </button>
 
           <button
@@ -186,7 +200,7 @@ export const FleetSummaryBar: React.FC<FleetSummaryBarProps> = ({
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-rose-500/[0.08] hover:bg-rose-500/[0.16] border border-rose-500/30 hover:border-rose-500/45 text-rose-300 text-xs font-medium transition cursor-pointer"
           >
             <OctagonAlert className="w-3.5 h-3.5" />
-            Emergency Stop
+            {tx('Emergency Stop', '紧急停止')}
           </button>
         </div>
       </div>

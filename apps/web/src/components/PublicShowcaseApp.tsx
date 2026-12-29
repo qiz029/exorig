@@ -29,7 +29,9 @@ import type {
   ShowcaseReleasePlatform,
 } from '../types/exorig';
 import { getPublicShowcaseApiBaseUrl } from '../utils/hostRouting';
+import { useI18n } from '../i18n/I18nContext';
 import { ExoRigMark } from './ExoRigLogo';
+import { LanguageToggle } from './LanguageToggle';
 import { DURATION_FAST, DURATION_PANEL, EXORIG_EASE, EXORIG_SPRING } from './MotionPrimitives';
 
 interface PublicShowcaseAppProps {
@@ -43,31 +45,32 @@ interface PublicShowcaseAppProps {
   onFetchProject?: (handle: string, slug: string) => Promise<PublicProjectDetailResponse>;
 }
 
-const PLATFORM_META: Record<
-  ShowcaseReleasePlatform,
-  { label: string; cls: string }
-> = {
-  macos: {
-    label: 'macOS',
-    cls: 'bg-sky-500/12 border-sky-400/35 text-sky-200',
-  },
-  windows: {
-    label: 'Windows',
-    cls: 'bg-indigo-500/12 border-indigo-400/35 text-indigo-200',
-  },
-  linux: {
-    label: 'Linux',
-    cls: 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200',
-  },
-  web: {
-    label: 'Web',
-    cls: 'bg-cyan-500/12 border-cyan-400/35 text-cyan-200',
-  },
-  other: {
-    label: 'Build',
-    cls: 'bg-white/[0.05] border-white/[0.12] text-slate-300',
-  },
-};
+function buildPlatformMeta(
+  tx: (en: string, zh: string) => string,
+): Record<ShowcaseReleasePlatform, { label: string; cls: string }> {
+  return {
+    macos: {
+      label: 'macOS',
+      cls: 'bg-sky-500/12 border-sky-400/35 text-sky-200',
+    },
+    windows: {
+      label: 'Windows',
+      cls: 'bg-indigo-500/12 border-indigo-400/35 text-indigo-200',
+    },
+    linux: {
+      label: 'Linux',
+      cls: 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200',
+    },
+    web: {
+      label: tx('Web', '网页版'),
+      cls: 'bg-cyan-500/12 border-cyan-400/35 text-cyan-200',
+    },
+    other: {
+      label: tx('Build', '构建包'),
+      cls: 'bg-white/[0.05] border-white/[0.12] text-slate-300',
+    },
+  };
+}
 
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -96,6 +99,8 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
   onFetchSite,
   onFetchProject,
 }) => {
+  const { tx, isZh } = useI18n();
+  const platformMeta = buildPlatformMeta(tx);
   const resolvedApiBase = apiBaseUrl ?? getPublicShowcaseApiBaseUrl();
   const [activeSlug, setActiveSlug] = useState<string | undefined>(initialSlug);
   const [site, setSite] = useState<PublicSiteResponse | null>(initialSite);
@@ -106,6 +111,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
     initialSlug ? !initialProjectDetail : !initialSite,
   );
   const [error, setError] = useState<string | null>(null);
+  const [errorFallbackKind, setErrorFallbackKind] = useState<'project' | 'site' | null>(null);
   const [activeMediaId, setActiveMediaId] = useState<string | null>(null);
   const [lightboxMedia, setLightboxMedia] = useState<ShowcaseMediaItem | null>(null);
   const [expandedPostId, setExpandedPostId] = useState<string | null>(null);
@@ -129,10 +135,12 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
         setProjectDetail(initialProjectDetail);
         setLoading(false);
         setError(null);
+        setErrorFallbackKind(null);
         return;
       }
       setLoading(true);
       setError(null);
+      setErrorFallbackKind(null);
       const loader = onFetchProject
         ? onFetchProject(handle, activeSlug)
         : fetchPublicShowcaseProject(handle, activeSlug, resolvedApiBase);
@@ -145,7 +153,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
         })
         .catch((err: unknown) => {
           if (cancelled) return;
-          setError(err instanceof Error ? err.message : 'Unable to load project showcase');
+          if (err instanceof Error && err.message) {
+            setError(err.message);
+            setErrorFallbackKind(null);
+          } else {
+            setError(null);
+            setErrorFallbackKind('project');
+          }
           setLoading(false);
         });
       return () => {
@@ -157,10 +171,12 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
       setSite(initialSite);
       setLoading(false);
       setError(null);
+      setErrorFallbackKind(null);
       return;
     }
     setLoading(true);
     setError(null);
+    setErrorFallbackKind(null);
     const siteLoader = onFetchSite
       ? onFetchSite(handle)
       : fetchPublicShowcaseSite(handle, resolvedApiBase);
@@ -172,7 +188,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'Showcase site not found');
+        if (err instanceof Error && err.message) {
+          setError(err.message);
+          setErrorFallbackKind(null);
+        } else {
+          setError(null);
+          setErrorFallbackKind('site');
+        }
         setLoading(false);
       });
     return () => {
@@ -224,6 +246,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
     orderedMedia.find((m) => m.media_id === project?.cover_media_id) ??
     orderedMedia[0] ??
     null;
+  const resolvedError =
+    error ??
+    (errorFallbackKind === 'project'
+      ? tx('Unable to load project showcase', '无法加载项目展示页')
+      : errorFallbackKind === 'site'
+        ? tx('Showcase site not found', '未找到该作品主页')
+        : null);
 
   return (
     <div
@@ -245,7 +274,11 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           >
             <img
               src={activeProfile.banner_url}
-              alt={`${activeProfile.display_name || handle} banner`}
+              alt={
+                isZh
+                  ? `${activeProfile.display_name || handle} 横幅`
+                  : `${activeProfile.display_name || handle} banner`
+              }
               className="w-full h-full object-cover"
             />
             <div
@@ -291,6 +324,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 text-xs">
+            <LanguageToggle compact />
             {activeProfile?.website_url && (
               <a
                 href={activeProfile.website_url}
@@ -299,7 +333,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-slate-200 transition"
               >
                 <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                Website
+                {tx('Website', '个人网站')}
                 <ExternalLink className="w-3 h-3 text-slate-400" />
               </a>
             )}
@@ -313,15 +347,17 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
         {loading ? (
           <div className="exorig-panel rounded-lg p-12 flex flex-col items-center justify-center gap-3 text-xs font-mono text-slate-400">
             <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
-            <span>Loading showcase...</span>
+            <span>{tx('Loading showcase...', '正在加载作品主页…')}</span>
           </div>
-        ) : error ? (
+        ) : resolvedError ? (
           <div
             data-testid="public-showcase-error"
             className="exorig-panel rounded-lg p-10 text-center space-y-3"
           >
-            <div className="text-sm font-semibold text-white">Showcase not found</div>
-            <p className="text-xs text-slate-400 max-w-md mx-auto">{error}</p>
+            <div className="text-sm font-semibold text-white">
+              {tx('Showcase not found', '未找到作品主页')}
+            </div>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">{resolvedError}</p>
             {activeSlug && (
               <button
                 type="button"
@@ -329,7 +365,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 text-slate-950 font-medium text-xs cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Back to all projects
+                {tx('Back to all projects', '返回全部项目')}
               </button>
             )}
           </div>
@@ -344,7 +380,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-400 hover:text-cyan-300 transition cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                All Projects
+                {tx('All Projects', '全部项目')}
               </button>
 
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -398,7 +434,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                       </div>
                       <div className="space-y-1">
                         <div className="text-sm font-semibold text-white">
-                          {selectedMedia.title || 'Interactive 3D Asset'}
+                          {selectedMedia.title || tx('Interactive 3D Asset', '交互式 3D 资产')}
                         </div>
                         <div className="text-xs font-mono text-slate-400">
                           {selectedMedia.content_type} · {formatFileSize(selectedMedia.size_bytes)}
@@ -412,7 +448,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-violet-100 text-xs font-medium"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          Download 3D Model
+                          {tx('Download 3D Model', '下载 3D 模型')}
                         </a>
                       )}
                     </div>
@@ -425,12 +461,12 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                       />
                       <button
                         type="button"
-                        aria-label="Open fullscreen preview"
+                        aria-label={tx('Open fullscreen preview', '全屏预览')}
                         onClick={() => setLightboxMedia(selectedMedia)}
                         className="absolute bottom-3 right-3 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-black/75 hover:bg-black/90 border border-white/[0.15] text-[11px] font-mono text-slate-200 cursor-pointer"
                       >
                         <Maximize2 className="w-3 h-3 text-cyan-400" />
-                        Fullscreen
+                        {tx('Fullscreen', '全屏查看')}
                       </button>
                     </>
                   ) : null}
@@ -465,13 +501,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                           {m.kind === 'image' && m.url ? (
                             <img
                               src={m.url}
-                              alt={m.title || 'Media thumbnail'}
+                              alt={m.title || tx('Media thumbnail', '媒体缩略图')}
                               className="w-full h-full object-cover"
                             />
                           ) : m.kind === 'video' ? (
                             <div className="flex flex-col items-center gap-0.5 text-[10px] font-mono text-cyan-300">
                               <Film className="w-4 h-4" />
-                              Video
+                              {tx('Video', '视频')}
                             </div>
                           ) : (
                             <div className="flex flex-col items-center gap-0.5 text-[10px] font-mono text-violet-300">
@@ -492,7 +528,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
               {project.description_markdown && (
                 <section className="lg:col-span-7 exorig-panel rounded-lg p-5 space-y-2">
                   <h2 className="text-xs font-mono uppercase tracking-wider text-slate-400">
-                    Overview
+                    {tx('Overview', '项目简介')}
                   </h2>
                   <div className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
                     {project.description_markdown}
@@ -509,22 +545,23 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Download className="w-4 h-4 text-emerald-400" />
-                    <h2 className="text-xs font-semibold text-white">Downloads</h2>
+                    <h2 className="text-xs font-semibold text-white">{tx('Downloads', '版本下载')}</h2>
                   </div>
                   <span className="font-mono text-[11px] tabular-nums text-slate-500">
-                    {project.releases.length}{' '}
-                    {project.releases.length === 1 ? 'build' : 'builds'}
+                    {isZh
+                      ? `${project.releases.length} 个构建`
+                      : `${project.releases.length} ${project.releases.length === 1 ? 'build' : 'builds'}`}
                   </span>
                 </div>
 
                 <div className="p-4 space-y-2.5">
                   {project.releases.length === 0 ? (
                     <div className="text-xs text-slate-500 text-center py-4">
-                      No downloadable builds published yet.
+                      {tx('No downloadable builds published yet.', '暂未发布可供下载的客户端构建。')}
                     </div>
                   ) : (
                     project.releases.map((rel) => {
-                      const pMeta = PLATFORM_META[rel.platform] ?? PLATFORM_META.other;
+                      const pMeta = platformMeta[rel.platform] ?? platformMeta.other;
                       return (
                         <div
                           key={rel.release_id}
@@ -549,8 +586,9 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                                 )}
                               </div>
                               <div className="text-[11px] font-mono tabular-nums text-slate-400 truncate">
-                                {rel.filename} · {formatFileSize(rel.size_bytes)} ·{' '}
-                                {rel.download_count} downloads
+                                {isZh
+                                  ? `${rel.filename} · ${formatFileSize(rel.size_bytes)} · ${rel.download_count} 次下载`
+                                  : `${rel.filename} · ${formatFileSize(rel.size_bytes)} · ${rel.download_count} downloads`}
                               </div>
                             </div>
 
@@ -561,7 +599,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs shrink-0 transition"
                               >
                                 <Download className="w-3.5 h-3.5" />
-                                Download
+                                {tx('Download', '下载')}
                               </a>
                             )}
                           </div>
@@ -587,11 +625,14 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <FileText className="w-4 h-4 text-cyan-400" />
-                    <h2 className="text-xs font-semibold text-white">Updates & Changelog</h2>
+                    <h2 className="text-xs font-semibold text-white">
+                      {tx('Updates & Changelog', '开发日志与更新记录')}
+                    </h2>
                   </div>
                   <span className="font-mono text-[11px] tabular-nums text-slate-500">
-                    {publishedPosts.length}{' '}
-                    {publishedPosts.length === 1 ? 'update' : 'updates'}
+                    {isZh
+                      ? `${publishedPosts.length} 篇更新`
+                      : `${publishedPosts.length} ${publishedPosts.length === 1 ? 'update' : 'updates'}`}
                   </span>
                 </div>
 
@@ -629,7 +670,9 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                                 </span>
                               )}
                               {post.author_label && (
-                                <span className="text-slate-300">by {post.author_label}</span>
+                                <span className="text-slate-300">
+                                  {isZh ? `作者：${post.author_label}` : `by ${post.author_label}`}
+                                </span>
                               )}
                               {post.tags.map((t) => (
                                 <span
@@ -681,12 +724,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
               <div className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-cyan-400" />
                 <h1 className="text-sm font-semibold tracking-tight text-white">
-                  Published Projects
+                  {tx('Published Projects', '已发布项目')}
                 </h1>
               </div>
               <span className="text-xs font-mono tabular-nums text-slate-500">
-                {site?.projects.length ?? 0}{' '}
-                {(site?.projects.length ?? 0) === 1 ? 'project' : 'projects'}
+                {isZh
+                  ? `${site?.projects.length ?? 0} 个项目`
+                  : `${site?.projects.length ?? 0} ${(site?.projects.length ?? 0) === 1 ? 'project' : 'projects'}`}
               </span>
             </div>
 
@@ -696,9 +740,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 className="exorig-panel rounded-lg p-12 text-center space-y-2"
               >
                 <Sparkles className="w-6 h-6 text-cyan-400/70 mx-auto" />
-                <div className="text-sm font-semibold text-white">No public projects yet</div>
+                <div className="text-sm font-semibold text-white">
+                  {tx('No public projects yet', '暂无公开项目')}
+                </div>
                 <p className="text-xs text-slate-400">
-                  @{handle} hasn&apos;t published any showcase projects yet.
+                  {isZh
+                    ? `@${handle} 暂未发布任何公开展示项目。`
+                    : `@${handle} hasn't published any showcase projects yet.`}
                 </p>
               </div>
             ) : (
@@ -770,7 +818,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                         <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
                           <div className="flex flex-wrap items-center gap-1">
                             {card.platforms.map((plat) => {
-                              const meta = PLATFORM_META[plat] ?? PLATFORM_META.other;
+                              const meta = platformMeta[plat] ?? platformMeta.other;
                               return (
                                 <span
                                   key={plat}
@@ -782,7 +830,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                             })}
                           </div>
                           <span className="text-slate-500">
-                            {card.media_count} media
+                            {isZh ? `${card.media_count} 项媒体` : `${card.media_count} media`}
                           </span>
                         </div>
                       </div>
@@ -811,7 +859,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           >
             <button
               type="button"
-              aria-label="Close fullscreen preview"
+              aria-label={tx('Close fullscreen preview', '关闭全屏预览')}
               onClick={() => setLightboxMedia(null)}
               className="absolute top-4 right-4 p-2 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-white cursor-pointer"
             >
@@ -819,7 +867,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
             </button>
             <motion.img
               src={lightboxMedia.url}
-              alt={lightboxMedia.title || 'Preview'}
+              alt={lightboxMedia.title || tx('Preview', '预览')}
               initial={{ opacity: 0, scale: 0.94 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
@@ -840,7 +888,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           className="inline-flex items-center gap-1.5 hover:text-cyan-300 transition"
         >
           <ExoRigMark size={16} />
-          Powered by ExoRig
+          {tx('Powered by ExoRig', '由 ExoRig 强力驱动')}
         </a>
       </footer>
     </div>

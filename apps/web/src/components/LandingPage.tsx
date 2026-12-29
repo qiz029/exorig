@@ -13,6 +13,8 @@ import {
 import { AgentLogo, OsLogo } from './AgentLogo';
 import { ExoRigWordmark } from './ExoRigLogo';
 import { GitHubRepoLink } from './GitHubRepoLink';
+import { LanguageToggle } from './LanguageToggle';
+import { useI18n } from '../i18n/I18nContext';
 import {
   DURATION_FAST,
   DURATION_PANEL,
@@ -53,240 +55,328 @@ interface HeroScenarioSpec {
   ticker: Array<{ id: string; time: string; tag: string; msg: string }>;
 }
 
-const HERO_SCENARIOS: Record<HeroScenario, HeroScenarioSpec> = {
-  fleet: {
-    id: 'fleet',
-    label: 'Game Studio',
-    foremanTitle: 'Cloud Foreman · Round #4',
-    viewportScale: 1.0,
-    pins: [
-      {
-        id: 'node-claude',
-        role: '3D Worlds & Shaders',
-        agent: 'claude-code',
-        os: 'linux',
-        badge: 'L4 · $0.32/h',
-        status: 'Baking lighting',
-        callout: 'GPU 0.06ms · Vulkan active',
-        x: 19,
-        y: 26,
-      },
-      {
-        id: 'node-codex',
-        role: 'Combat & Boss AI',
-        agent: 'codex',
-        os: 'linux',
-        badge: '8c · $0.14/h',
-        status: '400 sims PASS',
-        callout: 'Spot 43s heal · 77% saved',
-        x: 50,
-        y: 84,
-      },
-      {
-        id: 'node-ag',
-        role: 'Playtest & Ship',
-        agent: 'antigravity',
-        os: 'linux',
-        badge: '4c · $0.07/h',
-        status: '60fps capture',
-        callout: 'Zero-leak token · 11s fetch',
-        x: 81,
-        y: 26,
-      },
-    ],
-    ticker: [
-      { id: 'f1', time: '09:41', tag: 'GPU', msg: '1080p offscreen render · 0.06ms avg frame time' },
-      { id: 'f2', time: '09:42', tag: 'GIT', msg: 'git fetch origin -> 11s · ephemeral zero-leak token' },
-      { id: 'f3', time: '09:43', tag: 'QA', msg: 'Boss phase-2 balance approved · rev c4f2a91' },
-    ],
-  },
-  spot: {
-    id: 'spot',
-    label: 'Self-Healing Spot',
-    foremanTitle: 'Fleet Supervisor · Zero-Downtime',
-    viewportScale: 1.03,
-    pins: [
-      {
-        id: 'node-claude',
-        role: 'GPU Node · Healed',
-        agent: 'claude-code',
-        os: 'linux',
-        badge: '43s Recovery',
-        status: 'EBS re-attached',
-        callout: 'Spot 43s heal · state intact',
-        x: 19,
-        y: 26,
-      },
-      {
-        id: 'node-codex',
-        role: 'Gameplay · Safe',
-        agent: 'codex',
-        os: 'linux',
-        badge: '77% Cheaper',
-        status: 'Snapshot #12',
-        callout: 'Committed push · branch safe',
-        x: 50,
-        y: 84,
-      },
-      {
-        id: 'node-ag',
-        role: 'Win Desktop · Live',
-        agent: 'antigravity',
-        os: 'windows',
-        badge: '60fps Stream',
-        status: 'Playable preview',
-        callout: 'GPU 0.06ms · 60fps stream',
-        x: 81,
-        y: 26,
-      },
-    ],
-    ticker: [
-      { id: 's1', time: '09:44', tag: 'SPOT', msg: 'Self-healed Spot EC2 in 43s · resumed mid-sprint' },
-      { id: 's2', time: '09:45', tag: 'SNAP', msg: 'Workspace volume & branch pushed cleanly before stop' },
-      { id: 's3', time: '09:46', tag: 'CAP', msg: 'Hard spend cap active · $18.40 / $50.00 round budget' },
-    ],
-  },
-  showcase: {
-    id: 'showcase',
-    label: 'Public Showcase',
-    foremanTitle: '<you>.exorig.dev · Live Storefront',
-    viewportScale: 1.015,
-    pins: [
-      {
-        id: 'node-claude',
-        role: 'Trailers & Renders',
-        agent: 'claude-code',
-        os: 'linux',
-        badge: 'DRAFT',
-        status: '4K MP4 + GLB',
-        callout: 'draft_only · owner approves',
-        x: 19,
-        y: 26,
-      },
-      {
-        id: 'node-codex',
-        role: 'Multi-OS Builds',
-        agent: 'codex',
-        os: 'linux',
-        badge: 'v1.4.0',
-        status: 'Mac · Win · Linux',
-        callout: 'Presigned S3 · 1-click DL',
-        x: 50,
-        y: 84,
-      },
-      {
-        id: 'node-ag',
-        role: 'Devlog Publisher',
-        agent: 'antigravity',
-        os: 'linux',
-        badge: 'LIVE',
-        status: 'Published',
-        callout: 'Zero-leak token · CMS live',
-        x: 81,
-        y: 26,
-      },
-    ],
-    ticker: [
-      { id: 'p1', time: '09:47', tag: 'CMS', msg: 'Agent staged media & build in draft_only mode' },
-      { id: 'p2', time: '09:48', tag: 'SHIP', msg: 'Approved in 1 click -> live on your .exorig.dev page' },
-      { id: 'p3', time: '09:49', tag: 'CDN', msg: 'macOS, Windows & Linux client builds ready' },
-    ],
-  },
-};
+function buildHeroScenarios(
+  tx: (en: string, zh: string) => string,
+): Record<HeroScenario, HeroScenarioSpec> {
+  return {
+    fleet: {
+      id: 'fleet',
+      label: tx('Game Studio', '游戏工作室'),
+      foremanTitle: tx('Cloud Foreman · Round #4', '云端工头 · 第 4 轮'),
+      viewportScale: 1.0,
+      pins: [
+        {
+          id: 'node-claude',
+          role: tx('3D Worlds & Shaders', '3D 场景与着色器'),
+          agent: 'claude-code',
+          os: 'linux',
+          badge: 'L4 · $0.32/h',
+          status: tx('Baking lighting', '烘焙光照中'),
+          callout: tx('GPU 0.06ms · Vulkan active', 'GPU 0.06ms · Vulkan 已启用'),
+          x: 19,
+          y: 26,
+        },
+        {
+          id: 'node-codex',
+          role: tx('Combat & Boss AI', '战斗与 Boss AI'),
+          agent: 'codex',
+          os: 'linux',
+          badge: '8c · $0.14/h',
+          status: tx('400 sims PASS', '400 次模拟通过'),
+          callout: tx('Spot 43s heal · 77% saved', 'Spot 43 秒自愈 · 省 77%'),
+          x: 50,
+          y: 84,
+        },
+        {
+          id: 'node-ag',
+          role: tx('Playtest & Ship', '实机测试与发布'),
+          agent: 'antigravity',
+          os: 'linux',
+          badge: '4c · $0.07/h',
+          status: tx('60fps capture', '60fps 实机录制'),
+          callout: tx('Zero-leak token · 11s fetch', '零泄露令牌 · 11 秒拉取'),
+          x: 81,
+          y: 26,
+        },
+      ],
+      ticker: [
+        {
+          id: 'f1',
+          time: '09:41',
+          tag: 'GPU',
+          msg: tx(
+            '1080p offscreen render · 0.06ms avg frame time',
+            '1080p 离屏渲染 · 平均帧时 0.06ms',
+          ),
+        },
+        {
+          id: 'f2',
+          time: '09:42',
+          tag: 'GIT',
+          msg: tx(
+            'git fetch origin -> 11s · ephemeral zero-leak token',
+            'git fetch origin -> 11 秒 · 短时零泄露令牌',
+          ),
+        },
+        {
+          id: 'f3',
+          time: '09:43',
+          tag: 'QA',
+          msg: tx(
+            'Boss phase-2 balance approved · rev c4f2a91',
+            'Boss 二阶段数值平衡已过审 · rev c4f2a91',
+          ),
+        },
+      ],
+    },
+    spot: {
+      id: 'spot',
+      label: tx('Self-Healing Spot', '自愈 Spot 集群'),
+      foremanTitle: tx('Fleet Supervisor · Zero-Downtime', '集群调度器 · 零停机'),
+      viewportScale: 1.03,
+      pins: [
+        {
+          id: 'node-claude',
+          role: tx('GPU Node · Healed', 'GPU 节点 · 已自愈'),
+          agent: 'claude-code',
+          os: 'linux',
+          badge: tx('43s Recovery', '43 秒恢复'),
+          status: tx('EBS re-attached', 'EBS 卷已重挂'),
+          callout: tx('Spot 43s heal · state intact', 'Spot 43 秒自愈 · 状态完整'),
+          x: 19,
+          y: 26,
+        },
+        {
+          id: 'node-codex',
+          role: tx('Gameplay · Safe', '玩法分支 · 安全'),
+          agent: 'codex',
+          os: 'linux',
+          badge: tx('77% Cheaper', '直降 77% 成本'),
+          status: tx('Snapshot #12', '快照 #12'),
+          callout: tx('Committed push · branch safe', '已提交推送 · 分支无损'),
+          x: 50,
+          y: 84,
+        },
+        {
+          id: 'node-ag',
+          role: tx('Win Desktop · Live', 'Win 桌面 · 在线'),
+          agent: 'antigravity',
+          os: 'windows',
+          badge: tx('60fps Stream', '60fps 串流'),
+          status: tx('Playable preview', '可玩预览就绪'),
+          callout: tx('GPU 0.06ms · 60fps stream', 'GPU 0.06ms · 60fps 串流'),
+          x: 81,
+          y: 26,
+        },
+      ],
+      ticker: [
+        {
+          id: 's1',
+          time: '09:44',
+          tag: 'SPOT',
+          msg: tx(
+            'Self-healed Spot EC2 in 43s · resumed mid-sprint',
+            'Spot EC2 在 43 秒内完成自愈 · 无缝续跑当前迭代',
+          ),
+        },
+        {
+          id: 's2',
+          time: '09:45',
+          tag: 'SNAP',
+          msg: tx(
+            'Workspace volume & branch pushed cleanly before stop',
+            '停机前已完成工作区卷快照与分支安全推送',
+          ),
+        },
+        {
+          id: 's3',
+          time: '09:46',
+          tag: 'CAP',
+          msg: tx(
+            'Hard spend cap active · $18.40 / $50.00 round budget',
+            '预算硬顶生效中 · 本轮已用 $18.40 / $50.00',
+          ),
+        },
+      ],
+    },
+    showcase: {
+      id: 'showcase',
+      label: tx('Public Showcase', '公开作品主页'),
+      foremanTitle: tx('<you>.exorig.dev · Live Storefront', '<you>.exorig.dev · 在线作品展台'),
+      viewportScale: 1.015,
+      pins: [
+        {
+          id: 'node-claude',
+          role: tx('Trailers & Renders', '预告片与渲染图'),
+          agent: 'claude-code',
+          os: 'linux',
+          badge: tx('DRAFT', '草稿'),
+          status: '4K MP4 + GLB',
+          callout: tx('draft_only · owner approves', '仅草稿态 · 需你审核'),
+          x: 19,
+          y: 26,
+        },
+        {
+          id: 'node-codex',
+          role: tx('Multi-OS Builds', '多平台客户端构建'),
+          agent: 'codex',
+          os: 'linux',
+          badge: 'v1.4.0',
+          status: 'Mac · Win · Linux',
+          callout: tx('Presigned S3 · 1-click DL', 'S3 预签名 · 一键直下'),
+          x: 50,
+          y: 84,
+        },
+        {
+          id: 'node-ag',
+          role: tx('Devlog Publisher', '开发日志发布'),
+          agent: 'antigravity',
+          os: 'linux',
+          badge: tx('LIVE', '已上线'),
+          status: tx('Published', '已发布'),
+          callout: tx('Zero-leak token · CMS live', '零泄露令牌 · CMS 已上线'),
+          x: 81,
+          y: 26,
+        },
+      ],
+      ticker: [
+        {
+          id: 'p1',
+          time: '09:47',
+          tag: 'CMS',
+          msg: tx(
+            'Agent staged media & build in draft_only mode',
+            'Agent 已在草稿模式暂存媒体与客户端构建',
+          ),
+        },
+        {
+          id: 'p2',
+          time: '09:48',
+          tag: 'SHIP',
+          msg: tx(
+            'Approved in 1 click -> live on your .exorig.dev page',
+            '一键审核通过 -> 已上线至你的 .exorig.dev 主页',
+          ),
+        },
+        {
+          id: 'p3',
+          time: '09:49',
+          tag: 'CDN',
+          msg: tx(
+            'macOS, Windows & Linux client builds ready',
+            'macOS、Windows 与 Linux 客户端构建已就绪',
+          ),
+        },
+      ],
+    },
+  };
+}
 
 const SCENARIO_ORDER: HeroScenario[] = ['fleet', 'spot', 'showcase'];
 
-const STUDIO_DEPARTMENTS = [
-  {
-    id: 'gameplay',
-    title: 'Gameplay & AI',
-    tag: 'Combat · AI · Netcode',
-    agent: 'codex' as const,
-    visual: 'bars' as const,
-  },
-  {
-    id: 'art',
-    title: '3D Worlds & Rigs',
-    tag: 'Meshes · PBR · Levels',
-    agent: 'claude-code' as const,
-    visual: 'cube' as const,
-  },
-  {
-    id: 'vfx',
-    title: 'Shaders & GPU',
-    tag: 'NVIDIA L4 · 0.06ms',
-    agent: 'claude-code' as const,
-    visual: 'spark' as const,
-  },
-  {
-    id: 'audio',
-    title: 'Sound & Music',
-    tag: 'SFX · BGM · Mix',
-    agent: 'antigravity' as const,
-    visual: 'eq' as const,
-  },
-  {
-    id: 'qa',
-    title: 'Playtest QA Bot',
-    tag: '400+ Auto-Runs',
-    agent: 'antigravity' as const,
-    visual: 'pulse' as const,
-  },
-  {
-    id: 'release',
-    title: 'Game Storefront',
-    tag: '<you>.exorig.dev',
-    agent: 'codex' as const,
-    visual: 'live' as const,
-  },
-];
+type DepartmentVisualKind = 'bars' | 'cube' | 'spark' | 'eq' | 'pulse' | 'live';
+type ComputeTierKind = 'cpu' | 'cpu-pro' | 'gpu' | 'win-gpu';
 
-const PROOF_METRICS = [
-  { value: '1 → 6+', label: 'Studio Multiplier' },
-  { value: '43s', label: 'Spot Auto-Recovery' },
-  { value: '77%', label: 'Lower Cloud Spend' },
-  { value: '0', label: 'Secrets on Disk' },
-];
+function buildStudioDepartments(tx: (en: string, zh: string) => string) {
+  return [
+    {
+      id: 'gameplay',
+      title: tx('Gameplay & AI', '玩法与 AI 系统'),
+      tag: tx('Combat · AI · Netcode', '战斗 · AI · 网络同步'),
+      agent: 'codex' as const,
+      visual: 'bars' as DepartmentVisualKind,
+    },
+    {
+      id: 'art',
+      title: tx('3D Worlds & Rigs', '3D 场景与绑定'),
+      tag: tx('Meshes · PBR · Levels', '网格 · PBR · 关卡'),
+      agent: 'claude-code' as const,
+      visual: 'cube' as DepartmentVisualKind,
+    },
+    {
+      id: 'vfx',
+      title: tx('Shaders & GPU', '着色器与 GPU'),
+      tag: 'NVIDIA L4 · 0.06ms',
+      agent: 'claude-code' as const,
+      visual: 'spark' as DepartmentVisualKind,
+    },
+    {
+      id: 'audio',
+      title: tx('Sound & Music', '音效与配乐'),
+      tag: tx('SFX · BGM · Mix', '音效 · BGM · 混音'),
+      agent: 'antigravity' as const,
+      visual: 'eq' as DepartmentVisualKind,
+    },
+    {
+      id: 'qa',
+      title: tx('Playtest QA Bot', '自动试玩 QA'),
+      tag: tx('400+ Auto-Runs', '400+ 轮自动压测'),
+      agent: 'antigravity' as const,
+      visual: 'pulse' as DepartmentVisualKind,
+    },
+    {
+      id: 'release',
+      title: tx('Game Storefront', '游戏作品主页'),
+      tag: '<you>.exorig.dev',
+      agent: 'codex' as const,
+      visual: 'live' as DepartmentVisualKind,
+    },
+  ];
+}
 
-const COMPUTE_TIERS = [
-  {
-    preset: '4c8g',
-    role: 'Foreman & QA',
-    spec: '4 vCPU · 8 GB RAM',
-    spot: '$0.07/h',
-    onDemand: '$0.18/h',
-    kind: 'cpu' as const,
-    bars: 0.32,
-  },
-  {
-    preset: '8c16g',
-    role: 'Build & Playtest',
-    spec: '8 vCPU · 16 GB RAM',
-    spot: '$0.14/h',
-    onDemand: '$0.36/h',
-    kind: 'cpu-pro' as const,
-    bars: 0.58,
-  },
-  {
-    preset: 'gpu-4c16g',
-    role: '3D Worlds & Shaders',
-    spec: 'NVIDIA L4 · 24 GB VRAM',
-    spot: '$0.32/h',
-    onDemand: '$0.81/h',
-    kind: 'gpu' as const,
-    bars: 0.84,
-    featured: true,
-  },
-  {
-    preset: 'win-gpu-8c32g',
-    role: 'Windows GPU Studio',
-    spec: 'Win Desktop · L4 24 GB',
-    spot: '—',
-    onDemand: '$1.35/h',
-    kind: 'win-gpu' as const,
-    bars: 1.0,
-  },
-];
+function buildProofMetrics(tx: (en: string, zh: string) => string) {
+  return [
+    { id: 'multiplier', value: '1 → 6+', label: tx('Studio Multiplier', '单人产能倍增') },
+    { id: 'recovery', value: '43s', label: tx('Spot Auto-Recovery', 'Spot 自动恢复') },
+    { id: 'spend', value: '77%', label: tx('Lower Cloud Spend', '云端成本直降') },
+    { id: 'secrets', value: '0', label: tx('Secrets on Disk', '磁盘零密钥落盘') },
+  ];
+}
+
+function buildComputeTiers(tx: (en: string, zh: string) => string) {
+  return [
+    {
+      preset: '4c8g',
+      role: tx('Foreman & QA', '工头与 QA 质检'),
+      spec: '4 vCPU · 8 GB RAM',
+      spot: '$0.07/h',
+      onDemand: '$0.18/h',
+      kind: 'cpu' as ComputeTierKind,
+      bars: 0.32,
+      featured: false,
+    },
+    {
+      preset: '8c16g',
+      role: tx('Build & Playtest', '构建与实机测试'),
+      spec: '8 vCPU · 16 GB RAM',
+      spot: '$0.14/h',
+      onDemand: '$0.36/h',
+      kind: 'cpu-pro' as ComputeTierKind,
+      bars: 0.58,
+      featured: false,
+    },
+    {
+      preset: 'gpu-4c16g',
+      role: tx('3D Worlds & Shaders', '3D 场景与着色器'),
+      spec: 'NVIDIA L4 · 24 GB VRAM',
+      spot: '$0.32/h',
+      onDemand: '$0.81/h',
+      kind: 'gpu' as ComputeTierKind,
+      bars: 0.84,
+      featured: true,
+    },
+    {
+      preset: 'win-gpu-8c32g',
+      role: tx('Windows GPU Studio', 'Windows GPU 工作站'),
+      spec: tx('Win Desktop · L4 24 GB', 'Win 桌面 · L4 24 GB'),
+      spot: '—',
+      onDemand: '$1.35/h',
+      kind: 'win-gpu' as ComputeTierKind,
+      bars: 1.0,
+      featured: false,
+    },
+  ];
+}
 
 function resolveConsoleHref(): string {
   if (typeof window === 'undefined') return 'https://app.exorig.dev';
@@ -306,9 +396,11 @@ function resolveDocsHref(): string {
   return 'https://app.exorig.dev/docs';
 }
 
-const DepartmentMiniVisual: React.FC<{ kind: (typeof STUDIO_DEPARTMENTS)[number]['visual'] }> = ({
+const DepartmentMiniVisual: React.FC<{ kind: DepartmentVisualKind }> = ({
   kind,
 }) => {
+  const { tx } = useI18n();
+
   if (kind === 'eq') {
     return (
       <div className="flex items-end gap-1 h-6 px-1" aria-hidden="true">
@@ -365,19 +457,19 @@ const DepartmentMiniVisual: React.FC<{ kind: (typeof STUDIO_DEPARTMENTS)[number]
     return (
       <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/[0.1]">
         <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 exorig-pulse-ring" />
-        <span className="font-mono text-xs text-slate-200">PASS</span>
+        <span className="font-mono text-xs text-slate-200">{tx('PASS', '通过')}</span>
       </div>
     );
   }
   return (
     <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-400/10 border border-cyan-400/30">
       <Play className="w-3 h-3 text-cyan-300 fill-cyan-300" />
-      <span className="font-mono text-xs text-cyan-200">LIVE</span>
+      <span className="font-mono text-xs text-cyan-200">{tx('LIVE', '在线')}</span>
     </div>
   );
 };
 
-const HardwareDieGraphic: React.FC<{ kind: (typeof COMPUTE_TIERS)[number]['kind'] }> = ({ kind }) => {
+const HardwareDieGraphic: React.FC<{ kind: ComputeTierKind }> = ({ kind }) => {
   const isGpu = kind === 'gpu' || kind === 'win-gpu';
   return (
     <div
@@ -430,6 +522,7 @@ const HardwareDieGraphic: React.FC<{ kind: (typeof COMPUTE_TIERS)[number]['kind'
 };
 
 export const LandingPage: React.FC = () => {
+  const { tx } = useI18n();
   const [scenario, setScenario] = useState<HeroScenario>('fleet');
   const [focusedNodeId, setFocusedNodeId] = useState<string>('node-claude');
   const [autoCyclePaused, setAutoCyclePaused] = useState(false);
@@ -442,9 +535,12 @@ export const LandingPage: React.FC = () => {
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.title = 'ExoRig — One-Man Army AI Game Studio';
+      document.title = tx(
+        'ExoRig — One-Man Army AI Game Studio',
+        'ExoRig — 一人成军 AI 游戏工作室',
+      );
     }
-  }, []);
+  }, [tx]);
 
   useEffect(() => {
     if (autoCyclePaused || typeof window === 'undefined') return;
@@ -466,7 +562,12 @@ export const LandingPage: React.FC = () => {
     return () => window.clearInterval(id);
   }, []);
 
-  const activeScenario = HERO_SCENARIOS[scenario];
+  const heroScenarios = buildHeroScenarios(tx);
+  const studioDepartments = buildStudioDepartments(tx);
+  const proofMetrics = buildProofMetrics(tx);
+  const computeTiers = buildComputeTiers(tx);
+
+  const activeScenario = heroScenarios[scenario];
   const focusedPin =
     activeScenario.pins.find((p) => p.id === focusedNodeId) ?? activeScenario.pins[0];
   const activeLog = activeScenario.ticker[logCursor % activeScenario.ticker.length];
@@ -525,31 +626,32 @@ export const LandingPage: React.FC = () => {
           </a>
 
           <nav
-            aria-label="Primary landing navigation"
+            aria-label={tx('Primary landing navigation', '主页导航')}
             className="hidden md:flex items-center gap-8 text-[14px] font-medium text-[#9AA6B8]"
           >
             <a href="#army" className="hover:text-[#F4F6FA] transition">
-              One-Man Army
+              {tx('One-Man Army', '一人军团')}
             </a>
             <a href="#features" className="hover:text-[#F4F6FA] transition">
-              Pipeline
+              {tx('Pipeline', '全栈管线')}
             </a>
             <a href="#pricing" className="hover:text-[#F4F6FA] transition">
-              Cloud Rigs
+              {tx('Cloud Rigs', '云端算力')}
             </a>
             <a href={docsHref} className="hover:text-[#F4F6FA] transition">
-              Docs
+              {tx('Docs', '文档')}
             </a>
           </nav>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <LanguageToggle compact />
             <GitHubRepoLink compactLabelOnMobile />
             <a
               href={consoleHref}
               data-testid="landing-nav-console-cta"
               className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 sm:px-4 rounded-lg bg-[#22D3EE] hover:bg-[#38E2FB] text-[#070B12] font-semibold text-[13px] sm:text-[14px] whitespace-nowrap transition"
             >
-              Open Console
+              {tx('Open Console', '进入控制台')}
               <ArrowRight className="w-4 h-4" />
             </a>
           </div>
@@ -574,7 +676,7 @@ export const LandingPage: React.FC = () => {
                   transition={{ duration: DURATION_PANEL, delay: 0, ease: EXORIG_EASE }}
                   className="font-mono text-[13px] uppercase tracking-[0.16em] text-[#22D3EE]"
                 >
-                  AI Agent Game Studio
+                  {tx('AI Agent Game Studio', 'AI Agent 游戏工作室')}
                 </motion.p>
 
                 <motion.h1
@@ -583,9 +685,11 @@ export const LandingPage: React.FC = () => {
                   transition={{ duration: DURATION_PANEL, delay: STAGGER_ITEM, ease: EXORIG_EASE }}
                   className="font-display text-[36px] sm:text-[52px] lg:text-[60px] xl:text-[64px] font-bold tracking-[-0.04em] leading-[1.03] text-[#F4F6FA]"
                 >
-                  One Founder.
+                  {tx('One Founder.', '一个人。')}
                   <br />
-                  <span className="text-[#8DA0B8]">An Army of AI Game Devs.</span>
+                  <span className="text-[#8DA0B8]">
+                    {tx('An Army of AI Game Devs.', '一支 AI 游戏开发军团。')}
+                  </span>
                 </motion.h1>
 
                 <motion.p
@@ -594,7 +698,10 @@ export const LandingPage: React.FC = () => {
                   transition={{ duration: DURATION_PANEL, delay: STAGGER_ITEM * 2, ease: EXORIG_EASE }}
                   className="text-[16px] sm:text-[18px] leading-[1.55] text-[#B8C1D1] max-w-2xl text-pretty"
                 >
-                  Command a 24/7 cloud studio shipping 3D worlds, art, and playable builds.
+                  {tx(
+                    'Command a 24/7 cloud studio shipping 3D worlds, art, and playable builds.',
+                    '指挥一支 7×24 小时云端工作室，持续交付 3D 场景、美术资产与可玩版本。',
+                  )}
                 </motion.p>
               </div>
 
@@ -610,7 +717,7 @@ export const LandingPage: React.FC = () => {
                   data-testid="landing-hero-console-cta"
                   className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-lg bg-[#22D3EE] hover:bg-[#38E2FB] text-[#070B12] font-semibold text-[15px] transition"
                 >
-                  Open Console
+                  {tx('Open Console', '进入控制台')}
                   <ArrowRight className="w-4 h-4" />
                 </a>
 
@@ -639,7 +746,7 @@ export const LandingPage: React.FC = () => {
                           className="inline-flex items-center gap-1 text-[#22D3EE]"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          Copied
+                          {tx('Copied', '已复制')}
                         </motion.span>
                       ) : (
                         <motion.span
@@ -651,7 +758,7 @@ export const LandingPage: React.FC = () => {
                           className="inline-flex items-center gap-1"
                         >
                           <Copy className="w-3.5 h-3.5 text-[#9AA6B8]" />
-                          Copy
+                          {tx('Copy', '复制')}
                         </motion.span>
                       )}
                     </AnimatePresence>
@@ -694,7 +801,7 @@ export const LandingPage: React.FC = () => {
                     <LayoutGroup id="hero-scenario-tabs">
                       <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 bg-[#090B10] p-1 rounded-lg border border-white/[0.08] max-w-full">
                         {SCENARIO_ORDER.map((key) => {
-                          const item = HERO_SCENARIOS[key];
+                          const item = heroScenarios[key];
                           const active = scenario === key;
                           return (
                             <button
@@ -736,7 +843,10 @@ export const LandingPage: React.FC = () => {
                   <div className="relative aspect-[16/10] sm:aspect-[16/9] w-full overflow-hidden bg-[#06080D]">
                     <motion.img
                       src="/landing/hero-studio-world.webp"
-                      alt="ExoRig 3D Game World Viewport built live by autonomous cloud agents"
+                      alt={tx(
+                        'ExoRig 3D Game World Viewport built live by autonomous cloud agents',
+                        '由云端自主 Agent 实时构建的 ExoRig 3D 游戏世界视口',
+                      )}
                       loading="eager"
                       animate={{ scale: activeScenario.viewportScale }}
                       transition={{ duration: 0.65, ease: EXORIG_EASE }}
@@ -888,7 +998,7 @@ export const LandingPage: React.FC = () => {
                       </motion.div>
                     </AnimatePresence>
                     <span className="hidden sm:inline text-[12px] text-[#8490A4] shrink-0">
-                      $18.40 / $50 cap
+                      {tx('$18.40 / $50 cap', '$18.40 / $50 上限')}
                     </span>
                   </div>
                 </SpotlightCard>
@@ -906,10 +1016,10 @@ export const LandingPage: React.FC = () => {
           <div className="max-w-6xl mx-auto px-5 sm:px-6 py-24 sm:py-28 space-y-16">
             <ScrollReveal className="max-w-2xl space-y-3">
               <p className="font-mono text-[13px] uppercase tracking-[0.16em] text-[#22D3EE]">
-                One-Man Army Architecture
+                {tx('One-Man Army Architecture', '一人成军架构')}
               </p>
               <h2 className="font-display text-[32px] sm:text-[44px] font-semibold tracking-[-0.03em] leading-[1.08] text-[#F4F6FA] text-balance">
-                You direct. Your AI studio ships.
+                {tx('You direct. Your AI studio ships.', '你做导演，AI 工作室替你交付。')}
               </h2>
             </ScrollReveal>
 
@@ -928,9 +1038,11 @@ export const LandingPage: React.FC = () => {
                   <div className="relative z-10 h-28 w-28 rounded-full bg-[#121722] border border-cyan-400/45 flex flex-col items-center justify-center text-center">
                     <Crown className="w-5 h-5 text-[#22D3EE] mb-1.5" />
                     <span className="font-display text-[18px] font-bold text-[#F4F6FA] leading-none">
-                      YOU
+                      {tx('YOU', '你')}
                     </span>
-                    <span className="font-mono text-[12px] text-[#9AA6B8] mt-1">Director</span>
+                    <span className="font-mono text-[12px] text-[#9AA6B8] mt-1">
+                      {tx('Director', '总导演')}
+                    </span>
                   </div>
                 </div>
               </ScrollReveal>
@@ -971,7 +1083,7 @@ export const LandingPage: React.FC = () => {
 
               {/* 6 Crisp Department Pods (Readable 16px Display Titles + 13px Tags) */}
               <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {STUDIO_DEPARTMENTS.map((dept, idx) => (
+                {studioDepartments.map((dept, idx) => (
                   <ScrollReveal key={dept.id} delay={idx * STAGGER_ITEM}>
                     <SpotlightCard className="rounded-xl border border-white/[0.08] bg-[#0F1219] px-5 py-4 flex items-center justify-between gap-3 hover:border-white/[0.16] transition">
                       <div className="flex items-center gap-3.5 min-w-0">
@@ -997,8 +1109,8 @@ export const LandingPage: React.FC = () => {
               data-testid="landing-proof-metrics"
               className="grid grid-cols-2 md:grid-cols-4 gap-8 pt-12 border-t border-white/[0.08]"
             >
-              {PROOF_METRICS.map((metric, idx) => (
-                <ScrollReveal key={metric.label} delay={idx * STAGGER_ITEM}>
+              {proofMetrics.map((metric, idx) => (
+                <ScrollReveal key={metric.id} delay={idx * STAGGER_ITEM}>
                   <div className="space-y-1.5">
                     <div className="font-display text-[36px] sm:text-[44px] font-bold tracking-[-0.03em] leading-none text-[#F4F6FA] tabular-nums">
                       {metric.value}
@@ -1015,10 +1127,10 @@ export const LandingPage: React.FC = () => {
         <section id="features" className="max-w-6xl mx-auto px-5 sm:px-6 py-24 sm:py-28 space-y-12">
           <ScrollReveal className="max-w-2xl space-y-3">
             <p className="font-mono text-[13px] uppercase tracking-[0.16em] text-[#22D3EE]">
-              Studio Pipeline
+              {tx('Studio Pipeline', '工作室管线')}
             </p>
             <h2 className="font-display text-[32px] sm:text-[44px] font-semibold tracking-[-0.03em] leading-[1.08] text-[#F4F6FA] text-balance">
-              Every discipline. One cloud rig.
+              {tx('Every discipline. One cloud rig.', '全栈工种，一套云端工作室。')}
             </h2>
           </ScrollReveal>
 
@@ -1031,7 +1143,10 @@ export const LandingPage: React.FC = () => {
               <SpotlightCard className="group relative h-[380px] sm:h-[420px] rounded-xl overflow-hidden border border-white/[0.1] bg-[#0B0E15]">
                 <img
                   src="/landing/asset-turntable.webp"
-                  alt="3D Boss Knight character asset on dark studio turntable"
+                  alt={tx(
+                    '3D Boss Knight character asset on dark studio turntable',
+                    '暗色工作室转盘上的 3D Boss 骑士角色资产',
+                  )}
                   loading="lazy"
                   className={`absolute inset-0 w-full h-full object-cover transition duration-500 ${
                     assetViewMode === 'wireframe'
@@ -1059,7 +1174,7 @@ export const LandingPage: React.FC = () => {
                 <div className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D1018]/90 backdrop-blur-md border border-white/[0.1] font-mono text-[12px] text-[#CBD5E1]">
                     <ShieldCheck className="w-3.5 h-3.5 text-[#22D3EE]" />
-                    Zero-Leak Git &amp; Tool Proxy
+                    {tx('Zero-Leak Git & Tool Proxy', '零泄露 Git 与工具代理')}
                   </span>
 
                   <div className="flex items-center gap-1 bg-[#0D1018]/90 backdrop-blur-md p-1 rounded-lg border border-white/[0.12]">
@@ -1075,7 +1190,7 @@ export const LandingPage: React.FC = () => {
                             : 'text-[#9AA6B8] hover:text-[#F4F6FA]'
                         }`}
                       >
-                        {mode === 'pbr' ? 'PBR Render' : 'Wireframe'}
+                        {mode === 'pbr' ? tx('PBR Render', 'PBR 渲染') : tx('Wireframe', '线框拓扑')}
                       </button>
                     ))}
                   </div>
@@ -1083,10 +1198,13 @@ export const LandingPage: React.FC = () => {
 
                 <div className="absolute bottom-6 left-6 right-6 z-20 space-y-1.5">
                   <h3 className="font-display text-[22px] sm:text-[24px] font-semibold text-[#F4F6FA] tracking-[-0.02em]">
-                    AI Asset &amp; World Pipeline
+                    {tx('AI Asset & World Pipeline', 'AI 资产与场景管线')}
                   </h3>
                   <p className="text-[14px] sm:text-[15px] leading-[1.55] text-[#CBD5E1] text-pretty">
-                    3D meshes, rigs, textures, and audio — zero API keys on worker disks.
+                    {tx(
+                      '3D meshes, rigs, textures, and audio — zero API keys on worker disks.',
+                      '3D 网格、绑定、贴图与音效全覆盖 — 计算节点磁盘零 API 密钥落盘。',
+                    )}
                   </p>
                 </div>
               </SpotlightCard>
@@ -1097,7 +1215,10 @@ export const LandingPage: React.FC = () => {
               <SpotlightCard className="group relative h-[380px] sm:h-[420px] rounded-xl overflow-hidden border border-white/[0.1] bg-[#0B0E15]">
                 <img
                   src="/landing/gpu-shader-vfx.webp"
-                  alt="Real-time GPU volumetric shader and particle combat scene"
+                  alt={tx(
+                    'Real-time GPU volumetric shader and particle combat scene',
+                    '实时 GPU 体积着色器与粒子战斗场景',
+                  )}
                   loading="lazy"
                   className="absolute inset-0 w-full h-full object-cover transition duration-500 group-hover:scale-[1.04]"
                 />
@@ -1120,10 +1241,13 @@ export const LandingPage: React.FC = () => {
 
                 <div className="absolute bottom-6 left-6 right-6 z-20 space-y-1.5">
                   <h3 className="font-display text-[22px] sm:text-[24px] font-semibold text-[#F4F6FA] tracking-[-0.02em]">
-                    Real Cloud GPU Viewports
+                    {tx('Real Cloud GPU Viewports', '真实云端 GPU 视口')}
                   </h3>
                   <p className="text-[14px] sm:text-[15px] leading-[1.55] text-[#CBD5E1] text-pretty">
-                    Hardware Vulkan and CUDA rendering so agents verify every frame.
+                    {tx(
+                      'Hardware Vulkan and CUDA rendering so agents verify every frame.',
+                      '硬件级 Vulkan 与 CUDA 渲染，让 Agent 逐帧实机校验画面效果。',
+                    )}
                   </p>
                 </div>
               </SpotlightCard>
@@ -1160,14 +1284,16 @@ export const LandingPage: React.FC = () => {
                       <div className="font-display text-[28px] font-bold text-[#F4F6FA] leading-none tabular-nums">
                         43s
                       </div>
-                      <div className="font-mono text-[12px] text-[#9AA6B8] mt-1">Heal</div>
+                      <div className="font-mono text-[12px] text-[#9AA6B8] mt-1">
+                        {tx('Heal', '自愈')}
+                      </div>
                     </div>
                   </div>
 
                   <div className="flex-1 space-y-4 font-mono text-[12px]">
                     <div className="space-y-1.5">
                       <div className="flex justify-between text-[#9AA6B8]">
-                        <span>Sandboxes</span>
+                        <span>{tx('Sandboxes', '常规云沙箱')}</span>
                         <span>$0.62/h</span>
                       </div>
                       <ScaleBar
@@ -1192,13 +1318,16 @@ export const LandingPage: React.FC = () => {
 
                 <div className="space-y-1.5">
                   <div className="font-mono text-[12px] uppercase tracking-[0.12em] text-[#22D3EE]">
-                    Cloud Foreman · 24/7 Unattended
+                    {tx('Cloud Foreman · 24/7 Unattended', '云端工头 · 7×24 无人值守')}
                   </div>
                   <h3 className="font-display text-[22px] sm:text-[24px] font-semibold text-[#F4F6FA] tracking-[-0.02em]">
-                    Self-Healing AWS Spot Fleet
+                    {tx('Self-Healing AWS Spot Fleet', '自愈式 AWS Spot 集群')}
                   </h3>
                   <p className="text-[14px] sm:text-[15px] leading-[1.55] text-[#B8C1D1] text-pretty">
-                    Auto-recovers from Spot reclamations and crashes with hard spend caps.
+                    {tx(
+                      'Auto-recovers from Spot reclamations and crashes with hard spend caps.',
+                      '自动应对 Spot 回收与进程崩溃并快速恢复，全程硬顶预算护航。',
+                    )}
                   </p>
                 </div>
               </SpotlightCard>
@@ -1209,7 +1338,10 @@ export const LandingPage: React.FC = () => {
               <SpotlightCard className="group relative h-[360px] sm:h-[380px] rounded-xl overflow-hidden border border-white/[0.1] bg-[#0B0E15]">
                 <img
                   src="/landing/showcase-storefront.webp"
-                  alt="Floating indie game album gallery on personal exorig.dev storefront"
+                  alt={tx(
+                    'Floating indie game album gallery on personal exorig.dev storefront',
+                    '个人 exorig.dev 作品展台上的独立游戏合集展示',
+                  )}
                   loading="lazy"
                   className="absolute inset-0 w-full h-full object-cover transition duration-500 group-hover:scale-[1.03]"
                 />
@@ -1227,10 +1359,13 @@ export const LandingPage: React.FC = () => {
 
                 <div className="absolute bottom-6 left-6 right-6 z-20 space-y-1.5">
                   <h3 className="font-display text-[22px] sm:text-[24px] font-semibold text-[#F4F6FA] tracking-[-0.02em]">
-                    Instant Game Storefront
+                    {tx('Instant Game Storefront', '开箱即用的游戏主页')}
                   </h3>
                   <p className="text-[14px] sm:text-[15px] leading-[1.55] text-[#CBD5E1] text-pretty">
-                    Agents stage trailers, devlogs, and client builds — you approve in one click.
+                    {tx(
+                      'Agents stage trailers, devlogs, and client builds — you approve in one click.',
+                      'Agent 自动暂存预告片、开发日志与客户端构建 — 你只需一键审核上线。',
+                    )}
                   </p>
                 </div>
               </SpotlightCard>
@@ -1247,10 +1382,10 @@ export const LandingPage: React.FC = () => {
             <div className="flex flex-wrap items-end justify-between gap-6">
               <div className="space-y-3">
                 <p className="font-mono text-[13px] uppercase tracking-[0.16em] text-[#22D3EE]">
-                  Cloud Studio Rigs
+                  {tx('Cloud Studio Rigs', '云端工作室算力')}
                 </p>
                 <h2 className="font-display text-[32px] sm:text-[44px] font-semibold tracking-[-0.03em] leading-[1.08] text-[#F4F6FA] text-balance">
-                  Pay per second. Cap every round.
+                  {tx('Pay per second. Cap every round.', '按秒计费，每轮硬顶预算。')}
                 </h2>
               </div>
 
@@ -1273,7 +1408,7 @@ export const LandingPage: React.FC = () => {
                         className="absolute inset-0 rounded-md bg-[#22D3EE]"
                       />
                     )}
-                    <span className="relative z-10">Spot (~60% off)</span>
+                    <span className="relative z-10">{tx('Spot (~60% off)', 'Spot 抢占式（省约 60%）')}</span>
                   </button>
 
                   <button
@@ -1293,7 +1428,7 @@ export const LandingPage: React.FC = () => {
                         className="absolute inset-0 rounded-md bg-[#22D3EE]"
                       />
                     )}
-                    <span className="relative z-10">On-Demand</span>
+                    <span className="relative z-10">{tx('On-Demand', '按需实例')}</span>
                   </button>
                 </div>
               </LayoutGroup>
@@ -1303,7 +1438,7 @@ export const LandingPage: React.FC = () => {
               data-testid="landing-pricing-table"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5"
             >
-              {COMPUTE_TIERS.map((tier, idx) => {
+              {computeTiers.map((tier, idx) => {
                 const activeRate =
                   pricingMode === 'spot' && tier.spot !== '—' ? tier.spot : tier.onDemand;
                 const isSpotActive = pricingMode === 'spot' && tier.spot !== '—';
@@ -1341,7 +1476,7 @@ export const LandingPage: React.FC = () => {
                             {activeRate}
                           </span>
                           <span className="font-mono text-[12px] text-[#8490A4]">
-                            {isSpotActive ? 'Spot' : 'On-Demand'}
+                            {isSpotActive ? tx('Spot', 'Spot') : tx('On-Demand', '按需')}
                           </span>
                         </div>
                         <ScaleBar
@@ -1363,10 +1498,10 @@ export const LandingPage: React.FC = () => {
           <div className="max-w-6xl mx-auto px-5 sm:px-6 py-24 sm:py-28 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
             <div className="space-y-3 max-w-2xl">
               <p className="font-mono text-[13px] uppercase tracking-[0.16em] text-[#22D3EE]">
-                Start Building
+                {tx('Start Building', '立即启程')}
               </p>
               <h2 className="font-display text-[36px] sm:text-[52px] font-bold tracking-[-0.035em] leading-[1.04] text-[#F4F6FA] text-balance">
-                Build a studio-scale game — solo.
+                {tx('Build a studio-scale game — solo.', '一个人，做出工作室级游戏。')}
               </h2>
             </div>
 
@@ -1375,7 +1510,7 @@ export const LandingPage: React.FC = () => {
                 href={consoleHref}
                 className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-lg bg-[#22D3EE] hover:bg-[#38E2FB] text-[#070B12] font-semibold text-[15px] transition"
               >
-                Launch Your Studio
+                {tx('Launch Your Studio', '启动你的工作室')}
                 <ArrowRight className="w-4 h-4" />
               </a>
               <a
@@ -1384,7 +1519,7 @@ export const LandingPage: React.FC = () => {
                 rel="noreferrer"
                 className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-lg border border-white/[0.14] bg-white/[0.03] hover:bg-white/[0.08] text-[#F4F6FA] font-medium text-[15px] transition"
               >
-                View on GitHub
+                {tx('View on GitHub', '查看 GitHub')}
               </a>
             </div>
           </div>
@@ -1397,7 +1532,7 @@ export const LandingPage: React.FC = () => {
           <ExoRigWordmark size="sm" />
           <div className="flex flex-wrap items-center gap-6 font-mono text-[13px]">
             <a href={docsHref} className="hover:text-[#F4F6FA] transition">
-              Docs
+              {tx('Docs', '文档')}
             </a>
             <a
               href="https://github.com/exorig/exorig"

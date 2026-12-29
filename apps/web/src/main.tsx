@@ -5,6 +5,7 @@ import './index.css';
 import App from './App';
 import { LandingPage } from './components/LandingPage';
 import { PublicShowcaseApp } from './components/PublicShowcaseApp';
+import { I18nProvider } from './i18n/I18nContext';
 import { resolveLandingRoute, resolvePublicShowcaseRoute } from './utils/hostRouting';
 
 const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -17,18 +18,20 @@ const isLanding =
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <MotionConfig reducedMotion="user">
-      {showcaseRoute ? (
-        <PublicShowcaseApp
-          handle={showcaseRoute.handle}
-          initialSlug={showcaseRoute.slug}
-          basePath={showcaseRoute.basePath}
-        />
-      ) : isLanding ? (
-        <LandingPage />
-      ) : (
-        <App />
-      )}
-    </MotionConfig>
+    <I18nProvider>
+      <MotionConfig reducedMotion="user">
+        {showcaseRoute ? (
+          <PublicShowcaseApp
+            handle={showcaseRoute.handle}
+            initialSlug={showcaseRoute.slug}
+            basePath={showcaseRoute.basePath}
+          />
+        ) : isLanding ? (
+          <LandingPage />
+        ) : (
+          <App />
+        )}
+      </MotionConfig>
+    </I18nProvider>
   </StrictMode>,
 );

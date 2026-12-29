@@ -10,35 +10,52 @@ import {
   Ticket,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
+import { useI18n } from '../i18n/I18nContext';
 import { ExoRigMark, ExoRigWordmark } from './ExoRigLogo';
 import { GitHubRepoLink } from './GitHubRepoLink';
+import { LanguageToggle } from './LanguageToggle';
 
 interface LoginScreenProps {
   onOpenDocs?: () => void;
 }
 
-const BRAND_HIGHLIGHTS = [
-  {
-    icon: Cpu,
-    accent: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/25',
-    title: 'Self-healing Spot & NVIDIA L4',
-    detail: '43s automatic recovery on Spot reclamation with hardware Vulkan & CUDA.',
-  },
-  {
-    icon: ShieldCheck,
-    accent: 'text-cyan-400 bg-cyan-400/10 border-cyan-400/25',
-    title: 'Zero-leak Git & Tool Proxy',
-    detail: 'Short-lived Git fetch credentials and vaulted API proxies — keys never touch disk.',
-  },
-  {
-    icon: Globe,
-    accent: 'text-violet-400 bg-violet-400/10 border-violet-400/25',
-    title: 'Built-in <handle>.exorig.dev CMS',
-    detail: 'Automatic project showcase albums, release downloads, devlogs & draft staging.',
-  },
-];
+function buildBrandHighlights(tx: (en: string, zh: string) => string) {
+  return [
+    {
+      id: 'spot-l4',
+      icon: Cpu,
+      accent: 'text-emerald-400 bg-emerald-400/10 border-emerald-400/25',
+      title: tx('Self-healing Spot & NVIDIA L4', '自愈式 Spot 与 NVIDIA L4'),
+      detail: tx(
+        '43s automatic recovery on Spot reclamation with hardware Vulkan & CUDA.',
+        'Spot 回收后 43 秒自动恢复，原生提供硬件级 Vulkan 与 CUDA 算力。',
+      ),
+    },
+    {
+      id: 'zero-leak',
+      icon: ShieldCheck,
+      accent: 'text-cyan-400 bg-cyan-400/10 border-cyan-400/25',
+      title: tx('Zero-leak Git & Tool Proxy', '零泄露 Git 与工具代理'),
+      detail: tx(
+        'Short-lived Git fetch credentials and vaulted API proxies — keys never touch disk.',
+        '短时效 Git 拉取凭据与托管 API 代理 — 密钥永不落盘。',
+      ),
+    },
+    {
+      id: 'cms',
+      icon: Globe,
+      accent: 'text-violet-400 bg-violet-400/10 border-violet-400/25',
+      title: tx('Built-in <handle>.exorig.dev CMS', '内置 <handle>.exorig.dev 作品展台'),
+      detail: tx(
+        'Automatic project showcase albums, release downloads, devlogs & draft staging.',
+        '自动托管项目合集、版本下载、开发日志与草稿预审发布。',
+      ),
+    },
+  ];
+}
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
+  const { tx } = useI18n();
   const {
     loginWithOidc,
     loginWithGoogleSso,
@@ -51,6 +68,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
   } = useAuth();
 
   const isWorkOS = config.authProvider === 'workos';
+  const brandHighlights = buildBrandHighlights(tx);
 
   return (
     <div
@@ -77,23 +95,28 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
           <div className="space-y-3">
             <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full border border-cyan-400/25 bg-cyan-400/[0.06] text-[11px] font-mono text-cyan-200">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              ExoRig Control Console
+              {tx('ExoRig Control Console', 'ExoRig 控制中心')}
             </div>
             <h1 className="text-3xl xl:text-4xl font-semibold tracking-[-0.03em] text-white leading-[1.12]">
-              Your autonomous engineering fleet, always on.
+              {tx(
+                'Your autonomous engineering fleet, always on.',
+                '你的云端自主研发舰队，全天候在线。',
+              )}
             </h1>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Sign in to orchestrate multi-agent Claude, Codex, and Antigravity workstations with
-              hard spend limits and zero-leak credential isolation.
+              {tx(
+                'Sign in to orchestrate multi-agent Claude, Codex, and Antigravity workstations with hard spend limits and zero-leak credential isolation.',
+                '登录即可调度多 Agent Claude、Codex 与 Antigravity 云端工作站，配备硬顶预算管控与零泄露凭据隔离。',
+              )}
             </p>
           </div>
 
           <div className="space-y-3">
-            {BRAND_HIGHLIGHTS.map((item) => {
+            {brandHighlights.map((item) => {
               const Icon = item.icon;
               return (
                 <div
-                  key={item.title}
+                  key={item.id}
                   className="exorig-panel rounded-lg p-3.5 flex items-start gap-3"
                 >
                   <div
@@ -114,15 +137,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
         </div>
 
         <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
-          <span>Invite-only multi-tenant workspaces</span>
+          <span>{tx('Invite-only multi-tenant workspaces', '邀请制多租户工作空间')}</span>
           <a href="https://exorig.dev" className="hover:text-cyan-300 transition">
-            Back to exorig.dev
+            {tx('Back to exorig.dev', '返回 exorig.dev')}
           </a>
         </div>
       </section>
 
       {/* Right Auth Column */}
-      <section className="lg:col-span-6 xl:col-span-5 exorig-hero-glow flex items-center justify-center p-6 sm:p-10">
+      <section className="lg:col-span-6 xl:col-span-5 exorig-hero-glow flex flex-col items-center justify-center p-6 sm:p-10">
+        <div className="w-full max-w-md flex items-center justify-end mb-3">
+          <LanguageToggle />
+        </div>
         <div className="w-full max-w-md exorig-panel rounded-lg overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.65)]">
           <div className="px-7 pt-8 pb-6 text-center space-y-3 border-b border-white/[0.07] bg-white/[0.015]">
             <div className="mx-auto w-fit">
@@ -130,10 +156,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
             </div>
             <div className="space-y-1">
               <h2 className="text-xl font-semibold tracking-[-0.025em] text-white">
-                Sign in to ExoRig
+                {tx('Sign in to ExoRig', '登录 ExoRig')}
               </h2>
               <p className="text-xs text-slate-400">
-                Elastic cloud workspaces for autonomous coding &amp; GPU agents
+                {tx(
+                  'Elastic cloud workspaces for autonomous coding & GPU agents',
+                  '面向自主编程与 GPU Agent 的弹性云端工作空间',
+                )}
               </p>
             </div>
           </div>
@@ -179,7 +208,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                         d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1c.95-2.84 3.6-4.95 6.72-4.95z"
                       />
                     </svg>
-                    Continue with Google
+                    {tx('Continue with Google', '使用 Google 登录')}
                   </button>
 
                   <button
@@ -189,7 +218,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                     className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.09] hover:border-white/[0.15] disabled:opacity-40 text-slate-200 font-medium text-xs transition cursor-pointer"
                   >
                     <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
-                    Sign in with WorkOS AuthKit
+                    {tx('Sign in with WorkOS AuthKit', '使用 WorkOS AuthKit 登录')}
                   </button>
                 </>
               ) : (
@@ -200,7 +229,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                   className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-sm transition cursor-pointer"
                 >
                   <KeyRound className="w-4 h-4" />
-                  Sign in with SSO
+                  {tx('Sign in with SSO', '使用 SSO 单点登录')}
                 </button>
               )}
 
@@ -210,7 +239,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                   <div className="relative py-1.5 flex items-center">
                     <div className="flex-grow border-t border-white/[0.07]" />
                     <span className="shrink mx-3 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                      Localhost Preview
+                      {tx('Localhost Preview', '本地预览模式')}
                     </span>
                     <div className="flex-grow border-t border-white/[0.07]" />
                   </div>
@@ -222,7 +251,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.07] text-slate-100 font-medium text-xs transition cursor-pointer"
                     >
                       <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
-                      Local Demo Mode
+                      {tx('Local Demo Mode', '本地演示模式')}
                     </button>
 
                     <button
@@ -231,7 +260,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                       className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border border-white/[0.08] bg-[#080A0F] hover:bg-white/[0.05] text-slate-300 font-medium text-xs transition cursor-pointer"
                     >
                       <Ticket className="w-3.5 h-3.5 text-cyan-400" />
-                      Preview Onboarding
+                      {tx('Preview Onboarding', '预览引导流程')}
                     </button>
                   </div>
                 </>
@@ -253,12 +282,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onOpenDocs }) => {
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-xs font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
                 >
                   <BookOpen className="w-3.5 h-3.5" />
-                  Install CLI &amp; Docs
+                  {tx('Install CLI & Docs', '安装 CLI 与文档')}
                 </button>
                 <GitHubRepoLink />
               </div>
               <p className="text-center text-[11px] text-slate-500 leading-relaxed">
-                Invite-only workspaces · Isolated cloud compute · Encrypted BYOK credentials
+                {tx(
+                  'Invite-only workspaces · Isolated cloud compute · Encrypted BYOK credentials',
+                  '邀请制工作空间 · 隔离云端算力 · 加密 BYOK 凭据托管',
+                )}
               </p>
             </div>
           </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Code2, FileJson, Loader2, XCircle } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 
 export type ReportStatus = 'pass' | 'fail' | 'warn';
 
@@ -56,10 +57,14 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
   filename,
   initialData,
 }) => {
+  const { tx } = useI18n();
   const [data, setData] = useState<unknown>(initialData);
   const [loading, setLoading] = useState(initialData === undefined && Boolean(url));
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ en: string; zh: string } | null>(null);
   const [showRaw, setShowRaw] = useState(false);
+
+  const statusLabel = (s: ReportStatus) =>
+    s === 'pass' ? tx('pass', '通过') : s === 'warn' ? tx('warn', '警告') : tx('fail', '失败');
 
   useEffect(() => {
     if (initialData !== undefined) {
@@ -70,7 +75,10 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
     }
     if (!url) {
       setLoading(false);
-      setError('No preview URL available for this report.');
+      setError({
+        en: 'No preview URL available for this report.',
+        zh: '此报告暂无可用的预览链接。',
+      });
       return;
     }
 
@@ -92,7 +100,11 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'Failed to load JSON report');
+        setError(
+          err instanceof Error
+            ? { en: err.message, zh: err.message }
+            : { en: 'Failed to load JSON report', zh: '加载 JSON 报告失败' },
+        );
         setLoading(false);
       });
 
@@ -108,7 +120,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
         className="w-full py-12 flex flex-col items-center justify-center gap-2 text-xs font-mono text-slate-400"
       >
         <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
-        <span>Loading structured report...</span>
+        <span>{tx('Loading structured report...', '正在加载结构化报告…')}</span>
       </div>
     );
   }
@@ -120,7 +132,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
         className="w-full rounded-md border border-rose-500/30 bg-rose-500/[0.08] p-4 text-xs text-rose-200 flex items-center gap-2"
       >
         <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-        <span>{error}</span>
+        <span>{tx(error.en, error.zh)}</span>
       </div>
     );
   }
@@ -130,7 +142,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
       <div data-testid="report-artifact-raw" className="w-full space-y-2">
         <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
           <FileJson className="w-3.5 h-3.5 text-cyan-400" />
-          <span>{filename || 'JSON Artifact'}</span>
+          <span>{filename || tx('JSON Artifact', 'JSON 产物')}</span>
         </div>
         <pre className="exorig-well rounded-md p-3.5 text-[11px] font-mono text-slate-200 overflow-auto max-h-[60vh] whitespace-pre-wrap break-words">
           {JSON.stringify(data, null, 2)}
@@ -152,16 +164,16 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono uppercase tracking-wider ${statusPillClasses(data.status)}`}
             >
               <StatusIcon status={data.status} />
-              {data.status}
+              {statusLabel(data.status)}
             </span>
             <h4 className="text-sm font-semibold text-white tracking-tight">
-              {data.title || filename || 'Quality Report'}
+              {data.title || filename || tx('Quality Report', '质量报告')}
             </h4>
           </div>
           {data.summary && <p className="text-xs text-slate-300 leading-relaxed">{data.summary}</p>}
           {data.generated_at && (
             <div className="text-[10px] font-mono tabular-nums text-slate-500">
-              Generated {data.generated_at}
+              {tx(`Generated ${data.generated_at}`, `生成于 ${data.generated_at}`)}
             </div>
           )}
         </div>
@@ -172,7 +184,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] font-mono text-slate-300 cursor-pointer"
         >
           <Code2 className="w-3 h-3" />
-          {showRaw ? 'KPI Cards' : 'Raw JSON'}
+          {showRaw ? tx('KPI Cards', '指标卡片') : tx('Raw JSON', '原始 JSON')}
         </button>
       </div>
 
@@ -200,7 +212,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
                   <span
                     className={`px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase ${statusPillClasses(mStatus)}`}
                   >
-                    {mStatus}
+                    {statusLabel(mStatus)}
                   </span>
                 </div>
 
@@ -220,7 +232,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
 
                 {metric.budget && (
                   <div className="text-[10px] font-mono tabular-nums text-slate-500 pt-1 border-t border-white/[0.05]">
-                    Budget: {metric.budget}
+                    {tx(`Budget: ${metric.budget}`, `预算：${metric.budget}`)}
                   </div>
                 )}
               </div>
@@ -229,7 +241,7 @@ export const ReportArtifactCard: React.FC<ReportArtifactCardProps> = ({
         </div>
       ) : (
         <div className="exorig-well rounded-md p-4 text-xs text-slate-400 text-center">
-          No numeric KPI entries recorded in this report.
+          {tx('No numeric KPI entries recorded in this report.', '此报告未记录数值型 KPI 条目。')}
         </div>
       )}
     </div>

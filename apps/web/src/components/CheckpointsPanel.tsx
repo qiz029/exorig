@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { FileLock, LargeFilePolicy, ProjectRepoMount, SemanticCheckpoint } from '../types/exorig';
+import { useI18n } from '../i18n/I18nContext';
 
 interface CheckpointsPanelProps {
   checkpoints: SemanticCheckpoint[];
@@ -36,6 +37,7 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
   projectRepos,
   onExportCheckpoint,
 }) => {
+  const { tx, isZh } = useI18n();
   const [exportModalCp, setExportModalCp] = useState<SemanticCheckpoint | null>(null);
   const [usePerRepoPolicies, setUsePerRepoPolicies] = useState(true);
   const [overridePolicy, setOverridePolicy] = useState<LargeFilePolicy>('manifest-pointer');
@@ -73,13 +75,18 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-white tracking-tight">Checkpoints &amp; Deliverables</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('Checkpoints & Deliverables', '检查点与交付物')}
+              </h2>
               <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
-                {checkpoints.length} saved
+                {tx(`${checkpoints.length} saved`, `已保存 ${checkpoints.length} 个`)}
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Verified workspace snapshots with visual previews, active file locks &amp; split GitHub PR export
+              {tx(
+                'Verified workspace snapshots with visual previews, active file locks & split GitHub PR export',
+                '经验证的工作区快照，支持可视化预览、活跃文件锁与多仓库拆分 GitHub PR 导出',
+              )}
             </p>
           </div>
         </div>
@@ -92,10 +99,10 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 tabular-nums">
                 <Lock className="w-3.5 h-3.5 text-amber-400" />
-                Active Exclusive File Locks ({locks.length})
+                {tx(`Active Exclusive File Locks (${locks.length})`, `活跃独占文件锁（${locks.length}）`)}
               </div>
               <span className="text-[11px] font-mono text-slate-500">
-                Auto-released if a machine stops or disconnects
+                {tx('Auto-released if a machine stops or disconnects', '机器停止或断开连接时自动释放')}
               </span>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
@@ -124,10 +131,12 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
         {checkpoints.length === 0 ? (
           <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-10 text-center space-y-2">
             <Layers className="w-6 h-6 text-slate-500 mx-auto" />
-            <div className="text-xs font-medium text-slate-300">No checkpoints yet</div>
+            <div className="text-xs font-medium text-slate-300">{tx('No checkpoints yet', '暂无检查点')}</div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              When agents finish a milestone, verified checkpoints appear here with visual captures and one-click
-              multi-repo GitHub PR export.
+              {tx(
+                'When agents finish a milestone, verified checkpoints appear here with visual captures and one-click multi-repo GitHub PR export.',
+                '当 Agent 完成阶段性里程碑时，经验证的检查点会展示在这里，附带视觉截图并支持一键导出多仓库 GitHub PR。',
+              )}
             </p>
           </div>
         ) : (
@@ -143,16 +152,19 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                       <span className="text-sm font-semibold tracking-tight text-white">{cp.intent}</span>
                       <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-300 border border-emerald-500/25">
                         <CheckCircle2 className="w-3 h-3" />
-                        checks:{cp.test_status}
+                        {tx(`checks:${cp.test_status}`, `检查：${cp.test_status}`)}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
                       <span className="text-cyan-400">{cp.checkpoint_id}</span>
                       <span className="text-slate-600">·</span>
-                      <span>rev {cp.revision}</span>
+                      <span>{tx(`rev ${cp.revision}`, `版本 ${cp.revision}`)}</span>
                       <span className="text-slate-600">·</span>
                       <span>
-                        {cp.changed_files} files ({formatBytes(cp.binary_bytes)})
+                        {tx(
+                          `${cp.changed_files} files (${formatBytes(cp.binary_bytes)})`,
+                          `${cp.changed_files} 个文件（${formatBytes(cp.binary_bytes)}）`,
+                        )}
                       </span>
                       <span className="text-slate-600">·</span>
                       <span>{cp.created_at}</span>
@@ -172,8 +184,10 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs font-mono hover:bg-emerald-500/20 transition"
                           >
                             <GitPullRequest className="w-3.5 h-3.5" />
-                            Open PR on GitHub ({entry.alias}
-                            {entry.pr_number ? ` #${entry.pr_number}` : ''})
+                            {tx(
+                              `Open PR on GitHub (${entry.alias}${entry.pr_number ? ` #${entry.pr_number}` : ''})`,
+                              `在 GitHub 查看 PR（${entry.alias}${entry.pr_number ? ` #${entry.pr_number}` : ''}）`,
+                            )}
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         ))
@@ -184,7 +198,7 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs transition cursor-pointer"
                       >
                         <GitPullRequest className="w-3.5 h-3.5" />
-                        Export to GitHub PRs
+                        {tx('Export to GitHub PRs', '导出为 GitHub PR')}
                       </button>
                     )}
                   </div>
@@ -224,7 +238,11 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                           <div className="relative flex items-center justify-between text-[10px] font-mono">
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-slate-200 border border-slate-700/80">
                               {prv.kind === 'recording' ? <Film className="w-3 h-3" /> : <ImageIcon className="w-3 h-3" />}
-                              {prv.kind}
+                              {prv.kind === 'recording'
+                                ? tx('recording', '录屏')
+                                : prv.kind === 'screenshot'
+                                  ? tx('screenshot', '截图')
+                                  : prv.kind}
                             </span>
                             <span className="text-slate-400">{prv.resolution}</span>
                           </div>
@@ -257,7 +275,9 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div className="flex items-center gap-2">
                 <GitPullRequest className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold tracking-tight text-white">Export Checkpoint to GitHub PRs</h3>
+                <h3 className="text-sm font-semibold tracking-tight text-white">
+                  {tx('Export Checkpoint to GitHub PRs', '将检查点导出为 GitHub PR')}
+                </h3>
               </div>
               <button
                 type="button"
@@ -270,19 +290,32 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
 
             <form onSubmit={handleConfirmExport} className="p-5 space-y-4 text-xs">
               <p className="text-slate-300 leading-relaxed">
-                Modified subtrees are split cleanly into companion pull requests on dedicated{' '}
-                <code className="font-mono text-emerald-300">exorig/cp-{exportModalCp.checkpoint_id}</code> branches.
-                Your <code className="font-mono">main</code> branch is never force-pushed.
+                {isZh ? (
+                  <>
+                    修改过的子目录将被清晰拆分为对应的 Pull Request，推送到专用的{' '}
+                    <code className="font-mono text-emerald-300">exorig/cp-{exportModalCp.checkpoint_id}</code>{' '}
+                    分支，绝不会强推你的 <code className="font-mono">main</code> 分支。
+                  </>
+                ) : (
+                  <>
+                    Modified subtrees are split cleanly into companion pull requests on dedicated{' '}
+                    <code className="font-mono text-emerald-300">exorig/cp-{exportModalCp.checkpoint_id}</code> branches.
+                    Your <code className="font-mono">main</code> branch is never force-pushed.
+                  </>
+                )}
               </p>
 
               {/* Per-Repo Split Preview */}
               <div className="space-y-2">
                 <div className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                  Target Repositories ({projectRepos.length})
+                  {tx(`Target Repositories (${projectRepos.length})`, `目标仓库（${projectRepos.length}）`)}
                 </div>
                 {projectRepos.length === 0 ? (
                   <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.08] p-3 text-amber-200">
-                    Attach at least one Git repository in the Repos tab to export pull requests.
+                    {tx(
+                      'Attach at least one Git repository in the Repos tab to export pull requests.',
+                      '请先在“代码仓库”标签页中挂载至少一个 Git 仓库，再导出 Pull Request。',
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -301,7 +334,10 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                           </span>
                         </div>
                         <div className="text-[11px] text-emerald-300">
-                          branch: exorig/cp-{exportModalCp.checkpoint_id} -&gt; {repo.default_branch}
+                          {tx(
+                            `branch: exorig/cp-${exportModalCp.checkpoint_id} -> ${repo.default_branch}`,
+                            `分支：exorig/cp-${exportModalCp.checkpoint_id} -> ${repo.default_branch}`,
+                          )}
                         </div>
                       </div>
                     ))}
@@ -315,7 +351,10 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                   checked={usePerRepoPolicies}
                   onChange={(e) => setUsePerRepoPolicies(e.target.checked)}
                 />
-                Use each repository&apos;s configured large-file policy
+                {tx(
+                  "Use each repository's configured large-file policy",
+                  '使用各仓库已配置的大文件策略',
+                )}
               </label>
 
               {!usePerRepoPolicies && (
@@ -343,14 +382,17 @@ export const CheckpointsPanel: React.FC<CheckpointsPanelProps> = ({
                   onClick={() => setExportModalCp(null)}
                   className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
                 >
-                  Cancel
+                  {tx('Cancel', '取消')}
                 </button>
                 <button
                   type="submit"
                   disabled={projectRepos.length === 0}
                   className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
                 >
-                  Export {projectRepos.length} Repo{projectRepos.length === 1 ? '' : 's'} to PR
+                  {tx(
+                    `Export ${projectRepos.length} Repo${projectRepos.length === 1 ? '' : 's'} to PR`,
+                    `导出 ${projectRepos.length} 个仓库为 PR`,
+                  )}
                 </button>
               </div>
             </form>

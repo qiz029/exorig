@@ -84,6 +84,7 @@ import {
 import { ArtifactMediaLightbox } from './artifacts/ArtifactMediaLightbox';
 import { ImageCompareModal } from './artifacts/ImageCompareModal';
 import { artifactExtensionBadge, classifyArtifact } from './artifacts/mediaType';
+import { useI18n } from '../i18n/I18nContext';
 
 interface WorkersGridPanelProps {
   workers: WorkerRecord[];
@@ -146,22 +147,25 @@ const MODEL_PRESETS_BY_AGENT: Record<AgentType, Array<{ value: string; label: st
   ],
 };
 
-function effortOptionsForAgent(agent: AgentType): Array<{ value: string; label: string }> {
+function effortOptionsForAgent(
+  agent: AgentType,
+  tx: (en: string, zh: string) => string,
+): Array<{ value: string; label: string }> {
   if (agent === 'codex') {
     return [
-      { value: '', label: 'Default' },
-      { value: 'low', label: 'Low' },
-      { value: 'medium', label: 'Medium' },
-      { value: 'high', label: 'High' },
-      { value: 'xhigh', label: 'Max' },
+      { value: '', label: tx('Default', '默认') },
+      { value: 'low', label: tx('Low', '低') },
+      { value: 'medium', label: tx('Medium', '中') },
+      { value: 'high', label: tx('High', '高') },
+      { value: 'xhigh', label: tx('Max', '最高') },
     ];
   }
   return [
-    { value: '', label: 'Default' },
-    { value: 'low', label: 'Low' },
-    { value: 'medium', label: 'Medium' },
-    { value: 'high', label: 'High' },
-    { value: 'max', label: 'Max' },
+    { value: '', label: tx('Default', '默认') },
+    { value: 'low', label: tx('Low', '低') },
+    { value: 'medium', label: tx('Medium', '中') },
+    { value: 'high', label: tx('High', '高') },
+    { value: 'max', label: tx('Max', '最高') },
   ];
 }
 
@@ -179,10 +183,10 @@ const DATA_DISK_PRESETS: Array<{ gb: number; label: string }> = [
   { gb: 4000, label: '4 TB' },
 ];
 
-const DATA_DISK_TYPES: Array<{ value: DataDiskType; label: string; ratePerGb: number }> = [
-  { value: 'st1', label: 'Throughput HDD (st1 · $0.045/GB)', ratePerGb: 0.045 },
-  { value: 'sc1', label: 'Cold HDD (sc1 · $0.015/GB)', ratePerGb: 0.015 },
-  { value: 'gp3', label: 'Fast SSD (gp3 · $0.08/GB)', ratePerGb: 0.08 },
+const DATA_DISK_TYPES: Array<{ value: DataDiskType; label: string; labelZh: string; ratePerGb: number }> = [
+  { value: 'st1', label: 'Throughput HDD (st1 · $0.045/GB)', labelZh: '高吞吐 HDD（st1 · $0.045/GB）', ratePerGb: 0.045 },
+  { value: 'sc1', label: 'Cold HDD (sc1 · $0.015/GB)', labelZh: '冷数据 HDD（sc1 · $0.015/GB）', ratePerGb: 0.015 },
+  { value: 'gp3', label: 'Fast SSD (gp3 · $0.08/GB)', labelZh: '高速 SSD（gp3 · $0.08/GB）', ratePerGb: 0.08 },
 ];
 
 function formatDiskBadgeSize(gb: number): string {
@@ -217,7 +221,10 @@ function formatRuntimeDuration(totalSeconds?: number, uptimeMinutes?: number): s
   return `${s}s`;
 }
 
-function formatRemainingTtlMinutes(deadlineAt?: string): { minutes: number; label: string } | null {
+function formatRemainingTtlMinutes(
+  deadlineAt: string | undefined,
+  tx: (en: string, zh: string) => string,
+): { minutes: number; label: string } | null {
   if (!deadlineAt) return null;
   const ms = Date.parse(deadlineAt);
   if (!Number.isFinite(ms)) return null;
@@ -225,9 +232,15 @@ function formatRemainingTtlMinutes(deadlineAt?: string): { minutes: number; labe
   if (remMin >= 60) {
     const h = Math.floor(remMin / 60);
     const m = remMin % 60;
-    return { minutes: remMin, label: m > 0 ? `${h}h ${m}m left` : `${h}h left` };
+    return {
+      minutes: remMin,
+      label:
+        m > 0
+          ? tx(`${h}h ${m}m left`, `剩余 ${h} 小时 ${m} 分`)
+          : tx(`${h}h left`, `剩余 ${h} 小时`),
+    };
   }
-  return { minutes: remMin, label: `${remMin}m left` };
+  return { minutes: remMin, label: tx(`${remMin}m left`, `剩余 ${remMin} 分钟`) };
 }
 
 function truncatePreview(text: string, maxLen = 88): string {
@@ -247,8 +260,11 @@ const PRESET_CARDS: Array<{
   id: MachinePreset;
   legacyAlias?: MachinePreset;
   title: string;
+  titleZh: string;
   specs: string;
+  specsZh: string;
   hint: string;
+  hintZh: string;
   priceOd: string;
   priceSpot?: string;
   spotSupported: boolean;
@@ -263,8 +279,11 @@ const PRESET_CARDS: Array<{
     id: '4c8g',
     legacyAlias: 'code-cpu',
     title: '4c8g',
+    titleZh: '4c8g',
     specs: 'Linux · 4 vCPU · 8 GB RAM',
+    specsZh: 'Linux · 4 vCPU · 8 GB 内存',
     hint: '$0.18/h OD ($0.07/h Spot) · Light coding, scripts, UI & unit tests',
+    hintZh: '$0.18/h 按需（$0.07/h 抢占式）· 轻量开发、脚本、UI 与单元测试',
     priceOd: '$0.18/h',
     priceSpot: '~$0.07/h',
     spotSupported: true,
@@ -278,8 +297,11 @@ const PRESET_CARDS: Array<{
   {
     id: '8c16g',
     title: '8c16g',
+    titleZh: '8c16g',
     specs: 'Linux · 8 vCPU · 16 GB RAM',
+    specsZh: 'Linux · 8 vCPU · 16 GB 内存',
     hint: '$0.36/h OD ($0.14/h Spot) · Heavy coding, parallel test suites & builds',
+    hintZh: '$0.36/h 按需（$0.14/h 抢占式）· 重度开发、并行测试与编译构建',
     priceOd: '$0.36/h',
     priceSpot: '~$0.14/h',
     spotSupported: true,
@@ -293,8 +315,11 @@ const PRESET_CARDS: Array<{
   {
     id: '16c32g',
     title: '16c32g',
+    titleZh: '16c32g',
     specs: 'Linux · 16 vCPU · 32 GB RAM',
+    specsZh: 'Linux · 16 vCPU · 32 GB 内存',
     hint: '$0.71/h OD ($0.29/h Spot) · Massive builds & simulations',
+    hintZh: '$0.71/h 按需（$0.29/h 抢占式）· 大型构建与仿真任务',
     priceOd: '$0.71/h',
     priceSpot: '~$0.29/h',
     spotSupported: true,
@@ -309,8 +334,11 @@ const PRESET_CARDS: Array<{
     id: 'gpu-4c16g',
     legacyAlias: 'gpu-render',
     title: 'gpu-4c16g',
+    titleZh: 'gpu-4c16g',
     specs: 'Linux · L4 GPU · 4 vCPU · 16 GB',
+    specsZh: 'Linux · L4 GPU · 4 vCPU · 16 GB',
     hint: '$0.81/h OD ($0.32/h Spot) · GPU rendering & visual QA',
+    hintZh: '$0.81/h 按需（$0.32/h 抢占式）· GPU 渲染与视觉 QA',
     priceOd: '$0.81/h',
     priceSpot: '~$0.32/h',
     spotSupported: true,
@@ -324,8 +352,11 @@ const PRESET_CARDS: Array<{
   {
     id: 'gpu-8c32g',
     title: 'gpu-8c32g',
+    titleZh: 'gpu-8c32g',
     specs: 'Linux · L4 GPU · 8 vCPU · 32 GB',
+    specsZh: 'Linux · L4 GPU · 8 vCPU · 32 GB',
     hint: '$1.00/h OD ($0.40/h Spot) · Heavy GPU rendering + builds',
+    hintZh: '$1.00/h 按需（$0.40/h 抢占式）· 重度 GPU 渲染与构建',
     priceOd: '$1.00/h',
     priceSpot: '~$0.40/h',
     spotSupported: true,
@@ -340,8 +371,11 @@ const PRESET_CARDS: Array<{
     id: 'win-gpu-8c32g',
     legacyAlias: 'desktop-gpu',
     title: 'Windows GPU 8c32g',
+    titleZh: 'Windows GPU 8c32g',
     specs: 'Windows · L4 GPU · 8 vCPU · 32 GB · Remote Desktop',
+    specsZh: 'Windows · L4 GPU · 8 vCPU · 32 GB · 远程桌面',
     hint: '$1.35/h OD · Persistent 150 GB disk · Stop pauses GPU billing while keeping installed apps',
+    hintZh: '$1.35/h 按需 · 150 GB 持久化磁盘 · 停止后暂停 GPU 计费并保留已装应用',
     priceOd: '$1.35/h',
     spotSupported: false,
     os: 'windows',
@@ -376,33 +410,43 @@ function estimateCodeCpuRateLabel(
   vcpu: number,
   provider: MachineProviderKind,
   pricing: PricingMode,
+  tx: (en: string, zh: string) => string,
 ): string {
   const cores = Math.max(2, vcpu || 4);
   if (provider === 'modal') {
     const physicalCores = Math.max(0.5, Math.round((cores / 2) * 2) / 2);
     const memGb = cores * 2;
     const rate = physicalCores * 0.1419 + memGb * 0.024;
-    return `Modal burst (${physicalCores} phys cores / ${cores} vCPU · ~$${rate.toFixed(2)}/h)`;
+    return tx(
+      `Modal burst (${physicalCores} phys cores / ${cores} vCPU · ~$${rate.toFixed(2)}/h)`,
+      `Modal 弹性算力（${physicalCores} 物理核 / ${cores} vCPU · 约 $${rate.toFixed(2)}/小时）`,
+    );
   }
   const od = cores >= 16 ? 0.714 : cores >= 8 ? 0.357 : cores >= 4 ? 0.1785 : 0.0893;
   const spot = od * 0.4;
   const instance = cores >= 16 ? 'c7i.4xlarge' : cores >= 8 ? 'c7i.2xlarge' : cores >= 4 ? 'c7i.xlarge' : 'c7i.large';
   if (pricing === 'spot') {
-    return `AWS ${instance} ~$${spot.toFixed(2)}/h Spot ($${od.toFixed(2)}/h OD)`;
+    return tx(
+      `AWS ${instance} ~$${spot.toFixed(2)}/h Spot ($${od.toFixed(2)}/h OD)`,
+      `AWS ${instance} 约 $${spot.toFixed(2)}/小时 抢占式（按需 $${od.toFixed(2)}/小时）`,
+    );
   }
-  return `AWS ${instance} ~$${od.toFixed(2)}/h OD ($${spot.toFixed(2)}/h Spot)`;
+  return tx(
+    `AWS ${instance} ~$${od.toFixed(2)}/h OD ($${spot.toFixed(2)}/h Spot)`,
+    `AWS ${instance} 约 $${od.toFixed(2)}/小时 按需（抢占式 $${spot.toFixed(2)}/小时）`,
+  );
 }
 
-const STATE_STYLES: Record<WorkerState, { label: string; badge: string; dot: string }> = {
-  idle: { label: 'Idle', badge: 'bg-slate-800 text-slate-300 border-slate-700', dot: 'bg-slate-400' },
-  booting: { label: 'Booting', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
-  provisioning: { label: 'Starting', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
-  restoring: { label: 'Restoring', badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35', dot: 'bg-indigo-400 animate-pulse' },
-  running: { label: 'Running', badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400 animate-pulse' },
-  awaiting_approval: { label: 'Awaiting Approval', badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40', dot: 'bg-amber-400' },
-  snapshotting: { label: 'Saving State', badge: 'bg-violet-500/15 text-violet-300 border-violet-500/35', dot: 'bg-violet-400 animate-pulse' },
-  unreachable: { label: 'Unreachable', badge: 'bg-rose-500/15 text-rose-300 border-rose-500/40', dot: 'bg-rose-400' },
-  stopped: { label: 'Stopped', badge: 'bg-slate-900 text-slate-400 border-slate-700', dot: 'bg-slate-500' },
+const STATE_STYLES: Record<WorkerState, { label: string; labelZh: string; badge: string; dot: string }> = {
+  idle: { label: 'Idle', labelZh: '空闲', badge: 'bg-slate-800 text-slate-300 border-slate-700', dot: 'bg-slate-400' },
+  booting: { label: 'Booting', labelZh: '启动中', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
+  provisioning: { label: 'Starting', labelZh: '创建中', badge: 'bg-sky-500/15 text-sky-300 border-sky-500/35', dot: 'bg-sky-400 animate-pulse' },
+  restoring: { label: 'Restoring', labelZh: '恢复中', badge: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35', dot: 'bg-indigo-400 animate-pulse' },
+  running: { label: 'Running', labelZh: '运行中', badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35', dot: 'bg-emerald-400 animate-pulse' },
+  awaiting_approval: { label: 'Awaiting Approval', labelZh: '待审批', badge: 'bg-amber-500/15 text-amber-300 border-amber-500/40', dot: 'bg-amber-400' },
+  snapshotting: { label: 'Saving State', labelZh: '保存快照中', badge: 'bg-violet-500/15 text-violet-300 border-violet-500/35', dot: 'bg-violet-400 animate-pulse' },
+  unreachable: { label: 'Unreachable', labelZh: '不可达', badge: 'bg-rose-500/15 text-rose-300 border-rose-500/40', dot: 'bg-rose-400' },
+  stopped: { label: 'Stopped', labelZh: '已停止', badge: 'bg-slate-900 text-slate-400 border-slate-700', dot: 'bg-slate-500' },
 };
 
 function hardwareChipInfo(worker: WorkerRecord): { isGpu: boolean; label: string } {
@@ -432,7 +476,10 @@ function providerForAgent(agent: AgentType): CredentialProvider {
   }
 }
 
-function providerBadgeInfo(provider?: ActualMachineProvider): { label: string; cls: string } | null {
+function providerBadgeInfo(
+  provider: ActualMachineProvider | undefined,
+  tx: (en: string, zh: string) => string,
+): { label: string; cls: string } | null {
   switch (provider) {
     case 'aws-ec2':
       return {
@@ -446,7 +493,7 @@ function providerBadgeInfo(provider?: ActualMachineProvider): { label: string; c
       };
     case 'mock':
       return {
-        label: 'Simulated',
+        label: tx('Simulated', '模拟环境'),
         cls: 'bg-slate-800 border-slate-700 text-slate-300',
       };
     default:
@@ -483,6 +530,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   onResumeWorker,
   onSpawnWorker,
 }) => {
+  const { tx, isZh } = useI18n();
   const [workerFilter, setWorkerFilter] = useState<WorkerFilterTab>('active');
   const [expandedDetailsByWorker, setExpandedDetailsByWorker] = useState<Record<string, boolean>>({});
   const [openMoreWorkerId, setOpenMoreWorkerId] = useState<string | null>(null);
@@ -617,7 +665,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         setLogsError(null);
       } catch (err: unknown) {
         if (!cancelled) {
-          setLogsError(err instanceof Error ? err.message : 'Failed to fetch worker logs');
+          setLogsError(
+            err instanceof Error ? err.message : tx('Failed to fetch worker logs', '获取机器日志失败'),
+          );
         }
       } finally {
         if (!cancelled && isInitial) {
@@ -659,7 +709,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setArtifactsError(err instanceof Error ? err.message : 'Failed to load artifacts');
+          setArtifactsError(
+            err instanceof Error ? err.message : tx('Failed to load artifacts', '加载产物列表失败'),
+          );
         }
       })
       .finally(() => {
@@ -777,7 +829,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     } catch (err: unknown) {
       setPushErrors((prev) => ({
         ...prev,
-        [workerId]: err instanceof Error ? err.message : 'Failed to push worker branch',
+        [workerId]:
+          err instanceof Error ? err.message : tx('Failed to push worker branch', '推送机器分支失败'),
       }));
     } finally {
       setPushingWorkerId((curr) => (curr === workerId ? null : curr));
@@ -798,7 +851,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     } catch (err: unknown) {
       setSyncErrors((prev) => ({
         ...prev,
-        [workerId]: err instanceof Error ? err.message : 'Failed to sync origin refs',
+        [workerId]:
+          err instanceof Error ? err.message : tx('Failed to sync origin refs', '同步远端分支引用失败'),
       }));
     } finally {
       setSyncingWorkerId((curr) => (curr === workerId ? null : curr));
@@ -813,13 +867,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       setCollabMessages((prev) => ({
         ...prev,
         [workerId]: res.interrupted
-          ? 'Interrupted active turn cleanly (session preserved).'
-          : 'No active turn running.',
+          ? tx(
+              'Interrupted active turn cleanly (session preserved).',
+              '已安全中断当前轮次（会话上下文已保留）。',
+            )
+          : tx('No active turn running.', '当前没有正在执行的轮次。'),
       }));
     } catch (err: unknown) {
       setCollabMessages((prev) => ({
         ...prev,
-        [workerId]: err instanceof Error ? err.message : 'Failed to interrupt worker',
+        [workerId]:
+          err instanceof Error ? err.message : tx('Failed to interrupt worker', '中断机器任务失败'),
       }));
     } finally {
       setInterruptingWorkerId((curr) => (curr === workerId ? null : curr));
@@ -838,13 +896,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       setCollabMessages((prev) => ({
         ...prev,
         [workerId]: res.queued_next
-          ? 'Interrupted active turn and prioritized steer prompt next.'
-          : 'Steered agent onto new instruction cleanly.',
+          ? tx(
+              'Interrupted active turn and prioritized steer prompt next.',
+              '已中断当前轮次，并将纠偏指令排到下一顺位优先执行。',
+            )
+          : tx('Steered agent onto new instruction cleanly.', '已顺利引导 Agent 转向新指令。'),
       }));
     } catch (err: unknown) {
       setCollabMessages((prev) => ({
         ...prev,
-        [workerId]: err instanceof Error ? err.message : 'Failed to steer worker',
+        [workerId]:
+          err instanceof Error ? err.message : tx('Failed to steer worker', '发送纠偏指令失败'),
       }));
     } finally {
       setSteeringWorkerId((curr) => (curr === workerId ? null : curr));
@@ -927,7 +989,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         }
         setPullPathDraft('');
       } catch (err: unknown) {
-        setArtifactsError(err instanceof Error ? err.message : 'Failed to pull folder from machine');
+        setArtifactsError(
+          err instanceof Error
+            ? err.message
+            : tx('Failed to pull folder from machine', '从机器拉取目录失败'),
+        );
       } finally {
         setPullingArtifact(false);
       }
@@ -956,7 +1022,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       });
       setPullPathDraft('');
     } catch (err: unknown) {
-      setArtifactsError(err instanceof Error ? err.message : 'Failed to pull artifact from machine');
+      setArtifactsError(
+        err instanceof Error
+          ? err.message
+          : tx('Failed to pull artifact from machine', '从机器拉取产物失败'),
+      );
     } finally {
       setPullingArtifact(false);
     }
@@ -1050,13 +1120,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-white tracking-tight">Project Agents &amp; Cloud Machines</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('Project Agents & Cloud Machines', '项目 Agent 与云机器')}
+              </h2>
               <span className="text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-300 border border-white/[0.08]">
-                {activeCount} running
+                {tx(`${activeCount} running`, `${activeCount} 台运行中`)}
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Auto-snapshots state on idle · Pauses compute while waiting on you
+              {tx(
+                'Auto-snapshots state on idle · Pauses compute while waiting on you',
+                '空闲时自动保存快照 · 等待审批时暂停算力计费',
+              )}
             </p>
           </div>
         </div>
@@ -1068,7 +1143,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          New Agent
+          {tx('New Agent', '启动云机器')}
         </button>
       </div>
 
@@ -1077,9 +1152,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           <div className="inline-flex flex-wrap items-center gap-0.5 exorig-well p-0.5 rounded-md text-[11px] font-mono tabular-nums">
             {(
               [
-                { id: 'active', label: `Active (${activeCount})` },
-                { id: 'stopped', label: `Stopped (${stoppedCount})` },
-                { id: 'all', label: `All (${workers.length})` },
+                { id: 'active', label: tx(`Active (${activeCount})`, `运行中 (${activeCount})`) },
+                { id: 'stopped', label: tx(`Stopped (${stoppedCount})`, `已停止 (${stoppedCount})`) },
+                { id: 'all', label: tx(`All (${workers.length})`, `全部 (${workers.length})`) },
               ] as Array<{ id: WorkerFilterTab; label: string }>
             ).map((tab) => (
               <button
@@ -1102,9 +1177,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
         {workers.length === 0 ? (
           <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-8 text-center space-y-2.5">
             <Server className="w-6 h-6 text-slate-500 mx-auto" />
-            <div className="text-xs font-medium text-slate-300">No cloud agents running</div>
+            <div className="text-xs font-medium text-slate-300">
+              {tx('No cloud agents running', '暂无运行中的云机器')}
+            </div>
             <p className="text-xs text-slate-500 max-w-xs mx-auto">
-              Launch a 4c8g, 8c16g, GPU, or Windows Desktop machine with your chosen coding agent.
+              {tx(
+                'Launch a 4c8g, 8c16g, GPU, or Windows Desktop machine with your chosen coding agent.',
+                '启动一台 4c8g、8c16g、GPU 或 Windows 远程桌面云机器，并搭配你选择的编程 Agent。',
+              )}
             </p>
             <button
               type="button"
@@ -1113,7 +1193,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Launch First Agent
+              {tx('Launch First Agent', '启动第一台云机器')}
             </button>
           </div>
         ) : visibleWorkers.length === 0 ? (
@@ -1123,8 +1203,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
           >
             <div className="text-xs font-medium text-slate-200">
               {workerFilter === 'active'
-                ? 'All quiet · 0 active cloud machines'
-                : `No ${workerFilter} agents in this view.`}
+                ? tx('All quiet · 0 active cloud machines', '当前安静 · 0 台运行中云机器')
+                : tx(
+                    `No ${workerFilter} agents in this view.`,
+                    workerFilter === 'stopped' ? '当前视图暂无已停止的云机器。' : '当前视图暂无云机器。',
+                  )}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
               {workerFilter === 'active' && stoppedCount > 0 && (
@@ -1133,7 +1216,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   onClick={() => setWorkerFilter('stopped')}
                   className="px-3 py-1.5 rounded-md border border-white/[0.12] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-mono text-slate-200 transition cursor-pointer"
                 >
-                  View {stoppedCount} Stopped
+                  {tx(`View ${stoppedCount} Stopped`, `查看 ${stoppedCount} 台已停止机器`)}
                 </button>
               )}
               <button
@@ -1143,7 +1226,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 text-xs font-medium transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                New Agent
+                {tx('New Agent', '启动云机器')}
               </button>
             </div>
           </div>
@@ -1157,11 +1240,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-violet-300">
                 <span className="inline-flex items-center gap-1.5">
                   <Crown className="w-3 h-3 text-violet-300" />
-                  Cloud Foreman Command Node
+                  {tx('Cloud Foreman Command Node', '云端工头指挥节点')}
                 </span>
                 <span className="text-slate-400">
-                  Orchestrating {activeNonForemen.length} active{' '}
-                  {activeNonForemen.length === 1 ? 'machine' : 'machines'}
+                  {tx(
+                    `Orchestrating ${activeNonForemen.length} active ${activeNonForemen.length === 1 ? 'machine' : 'machines'}`,
+                    `正在统筹 ${activeNonForemen.length} 台运行中机器`,
+                  )}
                 </span>
               </div>
               {activeNonForemen.length > 0 && (
@@ -1209,20 +1294,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               worker.active_prompt?.prompt ||
               worker.current_task ||
               '';
-            const badge = providerBadgeInfo(worker.actual_provider);
+            const badge = providerBadgeInfo(worker.actual_provider, tx);
             const brand = AGENT_BRAND[worker.agent] ?? AGENT_BRAND['claude-code'];
             const hwChip = hardwareChipInfo(worker);
             const liveBeaconLabel =
               worker.state === 'running'
                 ? worker.active_turn
-                  ? 'Working'
-                  : 'Idle'
-                : st.label;
+                  ? tx('Working', '工作中')
+                  : tx('Idle', '空闲')
+                : tx(st.label, st.labelZh);
             const rateChip =
               worker.state === 'unreachable'
-                ? '$0.00/h (billing stopped)'
+                ? tx('$0.00/h (billing stopped)', '$0.00/h（已停止计费）')
                 : worker.gpu_paused
-                  ? '$0.00/h (paused)'
+                  ? tx('$0.00/h (paused)', '$0.00/h（已暂停）')
                   : `$${worker.hourly_rate_usd.toFixed(2)}/h`;
 
             return (
@@ -1268,7 +1353,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200"
                           >
                             <Crown className="w-2.5 h-2.5" />
-                            Foreman
+                            {tx('Foreman', '云端工头')}
                           </span>
                         )}
                         <span className="text-[10px] font-mono text-slate-500">
@@ -1302,7 +1387,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         </span>
                         <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
                           {badge ? `${badge.label} · ` : ''}
-                          {worker.spec.pricing === 'spot' ? 'Spot' : 'On-Demand'} · {rateChip}
+                          {worker.spec.pricing === 'spot' ? tx('Spot', '抢占式') : tx('On-Demand', '按需')} · {rateChip}
                         </span>
                       </div>
                     </div>
@@ -1312,7 +1397,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border shrink-0 ${st.badge}`}
                   >
                     <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
-                    {st.label}
+                    {tx(st.label, st.labelZh)}
                   </span>
                 </div>
 
@@ -1332,7 +1417,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     {runtimeStr}
                   </span>
                   {worker.state === 'running' && worker.deadline_at && (() => {
-                    const ttl = formatRemainingTtlMinutes(worker.deadline_at);
+                    const ttl = formatRemainingTtlMinutes(worker.deadline_at, tx);
                     if (!ttl) return null;
                     const isLow = ttl.minutes <= 15 || Boolean(worker.ttl_warning_sent_at);
                     const maxMins = Math.max(30, worker.spec.ttl_max_minutes || 240);
@@ -1341,7 +1426,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <span className="inline-flex items-center gap-1">
                         <span
                           data-testid={`worker-ttl-badge-${worker.worker_id}`}
-                          title={`Deadline: ${worker.deadline_at}`}
+                          title={tx(`Deadline: ${worker.deadline_at}`, `剩余时长截止：${worker.deadline_at}`)}
                           className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border ${
                             isLow
                               ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
@@ -1368,7 +1453,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                 setExtendingTtlId((cur) => (cur === worker.worker_id ? null : cur)),
                               );
                             }}
-                            title="Extend worker deadline by +2 hours"
+                            title={tx('Extend worker deadline by +2 hours', '将机器剩余时长延长 2 小时')}
                             className="px-1.5 py-0.5 rounded border border-cyan-400/35 bg-cyan-400/[0.08] hover:bg-cyan-400/20 text-cyan-200 disabled:opacity-40 cursor-pointer"
                           >
                             +2h
@@ -1379,12 +1464,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   })()}
                   {worker.estimated_cost_usd !== undefined && (
                     <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-cyan-300">
-                      Est. {formatUsd(worker.estimated_cost_usd)}
+                      {tx(`Est. ${formatUsd(worker.estimated_cost_usd)}`, `预计 ${formatUsd(worker.estimated_cost_usd)}`)}
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
                     <Layers className="w-2.5 h-2.5 text-slate-400" />
-                    snap #{worker.snapshot_seq}
+                    {tx(`snap #${worker.snapshot_seq}`, `快照 #${worker.snapshot_seq}`)}
                   </span>
                   {((worker.spec.data_disk_gb ?? 0) > 0 || (worker.spec.root_disk_gb ?? 0) > 150) && (
                     <span
@@ -1403,7 +1488,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       data-testid={`worker-queue-badge-${worker.worker_id}`}
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-400/[0.08] border border-cyan-400/30 text-cyan-300"
                     >
-                      {worker.prompt_queue!.length} queued
+                      {tx(`${worker.prompt_queue!.length} queued`, `${worker.prompt_queue!.length} 条排队`)}
                     </span>
                   )}
                   {worker.last_push_status === 'pushed' && (
@@ -1411,7 +1496,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       data-testid={`worker-push-status-${worker.worker_id}`}
                       className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-emerald-300"
                     >
-                      Pushed
+                      {tx('Pushed', '已推送')}
                     </span>
                   )}
                   {worker.last_push_status === 'no_changes' && (
@@ -1419,16 +1504,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       data-testid={`worker-push-status-${worker.worker_id}`}
                       className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.1] text-slate-300"
                     >
-                      Up to date
+                      {tx('Up to date', '已是最新')}
                     </span>
                   )}
                   {worker.last_push_status === 'failed' && (
                     <span
                       data-testid={`worker-push-status-${worker.worker_id}`}
-                      title={worker.last_push_error || 'Last push failed'}
+                      title={worker.last_push_error || tx('Last push failed', '上次推送失败')}
                       className="px-1.5 py-0.5 rounded bg-rose-500/12 border border-rose-500/35 text-rose-300"
                     >
-                      Push failed
+                      {tx('Push failed', '推送失败')}
                     </span>
                   )}
                   {pushedPrUrl ? (
@@ -1439,7 +1524,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/[0.08] border border-emerald-500/25 text-emerald-300 hover:border-emerald-400/50 transition"
                     >
                       <GitPullRequest className="w-2.5 h-2.5" />
-                      {pushedBranch || 'Open PR'}
+                      {pushedBranch || tx('Open PR', '查看 PR')}
                       <ExternalLink className="w-2.5 h-2.5" />
                     </a>
                   ) : pushedBranch ? (
@@ -1467,7 +1552,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <span className="truncate min-w-0">
                         {worker.active_prompt && (
                           <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-300 mr-1.5">
-                            Running
+                            {tx('Running', '执行中')}
                             {worker.active_prompt.elapsed_sec !== undefined
                               ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
                               : ''}
@@ -1487,7 +1572,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }
                         className="inline-flex items-center gap-0.5 text-[10px] font-mono text-cyan-400 hover:text-cyan-300 shrink-0 cursor-pointer"
                       >
-                        {detailsOpen ? 'Hide' : 'Details'}
+                        {detailsOpen ? tx('Hide', '收起') : tx('Details', '详情')}
                         {detailsOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                       </button>
                     </div>
@@ -1500,7 +1585,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {worker.active_prompt && (
                           <div className="space-y-0.5">
                             <div className="font-mono text-[10px] uppercase tracking-wider text-cyan-300">
-                              Active Prompt
+                              {tx('Active Prompt', '当前指令')}
                             </div>
                             <p className="whitespace-pre-wrap break-words leading-relaxed">
                               {worker.active_prompt.prompt || worker.active_prompt.preview}
@@ -1511,7 +1596,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           worker.current_task !== worker.active_prompt?.prompt && (
                             <div className="space-y-0.5">
                               <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
-                                Objective / Task
+                                {tx('Objective / Task', '目标 / 任务')}
                               </div>
                               <p className="whitespace-pre-wrap break-words leading-relaxed">
                                 {worker.current_task}
@@ -1521,7 +1606,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         {(worker.prompt_queue?.length ?? 0) > 0 && (
                           <div className="space-y-1 pt-1 border-t border-white/[0.06]">
                             <div className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
-                              Queued ({worker.prompt_queue!.length})
+                              {tx(`Queued (${worker.prompt_queue!.length})`, `排队中（${worker.prompt_queue!.length}）`)}
                             </div>
                             {worker.prompt_queue!.map((q, idx) => (
                               <div key={q.id || idx} className="font-mono text-[10px] text-slate-400">
@@ -1542,10 +1627,15 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   >
                     <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
                     <div>
-                      <span className="font-semibold text-rose-100">Machine unreachable · Billing stopped: </span>
+                      <span className="font-semibold text-rose-100">
+                        {tx('Machine unreachable · Billing stopped: ', '机器不可达 · 已停止计费：')}
+                      </span>
                       <span>
                         {worker.error_message ||
-                          'Health checks failed 3 consecutive times. Resume from latest snapshot or stop cleanly.'}
+                          tx(
+                            'Health checks failed 3 consecutive times. Resume from latest snapshot or stop cleanly.',
+                            '连续 3 次健康检查失败。请从最新快照恢复或安全停止该机器。',
+                          )}
                       </span>
                     </div>
                   </div>
@@ -1561,7 +1651,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.08] px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                     <div>
-                      <span className="font-semibold text-amber-100">Snapshot warning: </span>
+                      <span className="font-semibold text-amber-100">
+                        {tx('Snapshot warning: ', '快照警告：')}
+                      </span>
                       <span>{worker.last_snapshot_error}</span>
                     </div>
                   </div>
@@ -1577,7 +1669,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:bg-white/[0.04] disabled:text-slate-500 text-slate-950 font-medium text-xs transition cursor-pointer"
                     >
                       <Monitor className="w-3 h-3" />
-                      Open Desktop
+                      {tx('Open Desktop', '打开远程桌面')}
                     </button>
                   )}
 
@@ -1594,7 +1686,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       }`}
                     >
                       <ScrollText className="w-3 h-3 text-slate-400" />
-                      Logs
+                      {tx('Logs', '日志')}
                     </button>
                   )}
 
@@ -1611,7 +1703,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       }`}
                     >
                       <ImageIcon className="w-3 h-3 text-slate-400" />
-                      Artifacts
+                      {tx('Artifacts', '产物')}
                     </button>
                   )}
 
@@ -1630,14 +1722,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       }`}
                     >
                       <MessageSquare className="w-3 h-3" />
-                      Message / Steer
+                      {tx('Message / Steer', '发消息 / 纠偏')}
                     </button>
                   )}
 
                   {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
                     <button
                       type="button"
-                      title="Push committed changes to branch (opt into Open PR in More)"
+                      title={tx(
+                        'Push committed changes to branch (opt into Open PR in More)',
+                        '推送已提交的代码到分支（可在“更多”中勾选推送时创建 PR）',
+                      )}
                       disabled={pushingWorkerId === worker.worker_id}
                       onClick={() => void handlePushBranch(worker.worker_id)}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] text-slate-200 text-xs font-medium disabled:opacity-50 transition cursor-pointer"
@@ -1648,10 +1743,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         <GitPullRequest className="w-3 h-3 text-emerald-400" />
                       )}
                       {pushingWorkerId === worker.worker_id
-                        ? 'Pushing...'
+                        ? tx('Pushing...', '推送中…')
                         : pushOpenPrByWorker[worker.worker_id]
-                          ? 'Push + PR'
-                          : 'Push'}
+                          ? tx('Push + PR', '推送并提 PR')
+                          : tx('Push', '推送代码')}
                     </button>
                   )}
 
@@ -1663,7 +1758,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
                     >
                       <Play className="w-3 h-3" />
-                      Resume
+                      {tx('Resume', '恢复运行')}
                     </button>
                   )}
 
@@ -1681,7 +1776,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     }`}
                   >
                     <MoreHorizontal className="w-3 h-3" />
-                    More
+                    {tx('More', '更多')}
                   </button>
 
                   {worker.state === 'stopped' ? (
@@ -1695,14 +1790,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                               onClick={() => void handleConfirmDelete(worker.worker_id)}
                               className="px-2 py-0.5 rounded bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold cursor-pointer"
                             >
-                              {deletingWorkerId === worker.worker_id ? 'Deleting...' : 'Confirm'}
+                              {deletingWorkerId === worker.worker_id
+                                ? tx('Deleting...', '删除中…')
+                                : tx('Confirm', '确认')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteWorkerId(null)}
                               className="px-1.5 py-0.5 text-slate-300 hover:text-white cursor-pointer"
                             >
-                              Cancel
+                              {tx('Cancel', '取消')}
                             </button>
                           </div>
                         ) : (
@@ -1712,7 +1809,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.02] hover:bg-rose-500/[0.1] border border-white/[0.08] hover:border-rose-500/35 text-slate-400 hover:text-rose-300 text-xs font-medium transition cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
-                            Delete
+                            {tx('Delete', '删除')}
                           </button>
                         ))}
                     </div>
@@ -1723,7 +1820,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.02] hover:bg-rose-500/[0.1] border border-white/[0.08] hover:border-rose-500/35 text-slate-400 hover:text-rose-300 text-xs font-medium transition cursor-pointer"
                     >
                       <Square className="w-3 h-3" />
-                      Stop
+                      {tx('Stop', '停止')}
                     </button>
                   )}
                 </div>
@@ -1745,7 +1842,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] text-slate-300 text-[11px] cursor-pointer">
                         <input
                           type="checkbox"
-                          aria-label={`Open PR on push for ${worker.name}`}
+                          aria-label={tx(
+                            `Open PR on push for ${worker.name}`,
+                            `推送 ${worker.name} 时创建 PR`,
+                          )}
                           data-testid={`worker-push-pr-toggle-${worker.worker_id}`}
                           checked={Boolean(pushOpenPrByWorker[worker.worker_id])}
                           onChange={(e) =>
@@ -1756,7 +1856,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           }
                           className="rounded border-white/[0.15] bg-[#0E1218]"
                         />
-                        Open PR on push
+                        {tx('Open PR on push', '推送时创建 PR')}
                       </label>
                     )}
 
@@ -1772,7 +1872,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         ) : (
                           <Pause className="w-3 h-3" />
                         )}
-                        Interrupt
+                        {tx('Interrupt', '中断')}
                       </button>
                     )}
 
@@ -1789,7 +1889,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           ) : (
                             <RefreshCw className="w-3 h-3 text-cyan-400" />
                           )}
-                          Fetch
+                          {tx('Fetch', '同步分支')}
                         </button>
                         <button
                           type="button"
@@ -1797,7 +1897,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           onClick={() => void handleSyncMain(worker.worker_id, 'merge')}
                           className="px-2 py-1 border-l border-white/[0.08] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 disabled:opacity-40 transition cursor-pointer"
                         >
-                          Merge main
+                          {tx('Merge main', '合并 main')}
                         </button>
                       </div>
                     )}
@@ -1810,7 +1910,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
                       >
-                        Queue{(worker.prompt_queue?.length ?? 0) > 0 ? ` (${worker.prompt_queue!.length})` : ''}
+                        {tx('Queue', '任务队列')}
+                        {(worker.prompt_queue?.length ?? 0) > 0 ? ` (${worker.prompt_queue!.length})` : ''}
                       </button>
                     )}
 
@@ -1821,7 +1922,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] text-slate-300 hover:text-white text-xs font-medium disabled:opacity-40 transition cursor-pointer"
                     >
                       <RefreshCw className="w-3 h-3 text-slate-400" />
-                      Switch Agent
+                      {tx('Switch Agent', '切换 Agent')}
                     </button>
 
                     {worker.state !== 'stopped' && onDeleteWorker && (
@@ -1833,7 +1934,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.02] hover:bg-rose-500/[0.12] border border-white/[0.08] hover:border-rose-500/40 text-slate-400 hover:text-rose-300 text-xs font-medium disabled:opacity-40 transition cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
-                        Delete
+                        {tx('Delete', '删除')}
                       </button>
                     )}
                     </motion.div>
@@ -1850,14 +1951,21 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                       <div className="space-y-1 min-w-0">
                         <div className="font-semibold text-amber-100">
-                          {unpushedDeleteByWorker[worker.worker_id].count} unpushed commit
-                          {unpushedDeleteByWorker[worker.worker_id].count === 1 ? '' : 's'} on{' '}
+                          {tx(
+                            `${unpushedDeleteByWorker[worker.worker_id].count} unpushed commit${
+                              unpushedDeleteByWorker[worker.worker_id].count === 1 ? '' : 's'
+                            } on `,
+                            `分支上还有 ${unpushedDeleteByWorker[worker.worker_id].count} 个未推送提交：`,
+                          )}
                           <span className="font-mono">
                             {unpushedDeleteByWorker[worker.worker_id].branch || 'HEAD'}
                           </span>
                         </div>
                         <p className="text-[11px] text-amber-200/85">
-                          Push this branch first to preserve work, or force delete to discard these local commits permanently.
+                          {tx(
+                            'Push this branch first to preserve work, or force delete to discard these local commits permanently.',
+                            '请先推送该分支以保留工作成果，或强制删除以永久丢弃这些本地提交。',
+                          )}
                         </p>
                       </div>
                     </div>
@@ -1883,7 +1991,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }
                         className="px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] text-slate-300 hover:text-white text-[11px] cursor-pointer"
                       >
-                        Cancel
+                        {tx('Cancel', '取消')}
                       </button>
                       <button
                         type="button"
@@ -1892,7 +2000,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         onClick={() => void handleConfirmDelete(worker.worker_id, true)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold text-[11px] disabled:opacity-40 cursor-pointer"
                       >
-                        {deletingWorkerId === worker.worker_id ? 'Deleting...' : 'Force Delete (discard commits)'}
+                        {deletingWorkerId === worker.worker_id
+                          ? tx('Deleting...', '删除中…')
+                          : tx('Force Delete (discard commits)', '强制删除（丢弃提交）')}
                       </button>
                     </div>
                   </div>
@@ -1911,13 +2021,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       >
                         <input
                           type="text"
-                          aria-label={`Quick prompt for ${worker.name}`}
+                          aria-label={tx(
+                            `Quick prompt for ${worker.name}`,
+                            `向 ${worker.name} 发送快捷指令`,
+                          )}
                           value={promptDrafts[worker.worker_id] ?? ''}
                           onChange={(e) =>
                             setPromptDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
                           }
                           disabled={hardStopActive || sendingPromptWorkerId === worker.worker_id}
-                          placeholder="Send follow-up instruction..."
+                          placeholder={tx('Send follow-up instruction...', '发送后续指令…')}
                           className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                         />
                         <button
@@ -1934,7 +2047,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           ) : (
                             <Send className="w-3 h-3" />
                           )}
-                          Send
+                          {tx('Send', '发送')}
                         </button>
                       </form>
                     )}
@@ -1947,13 +2060,19 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       >
                         <input
                           type="text"
-                          aria-label={`Steer prompt for ${worker.name}`}
+                          aria-label={tx(
+                            `Steer prompt for ${worker.name}`,
+                            `向 ${worker.name} 发送纠偏指令`,
+                          )}
                           value={steerDrafts[worker.worker_id] ?? ''}
                           onChange={(e) =>
                             setSteerDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
                           }
                           disabled={hardStopActive || steeringWorkerId === worker.worker_id}
-                          placeholder="Interrupt active turn & steer immediately..."
+                          placeholder={tx(
+                            'Interrupt active turn & steer immediately...',
+                            '中断当前轮次并立即纠偏…',
+                          )}
                           className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-amber-400/30 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400/70"
                         />
                         <button
@@ -1965,7 +2084,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           }
                           className="px-2.5 py-1.5 rounded-md bg-amber-400/90 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer shrink-0"
                         >
-                          {steeringWorkerId === worker.worker_id ? 'Steering...' : 'Steer Now'}
+                          {steeringWorkerId === worker.worker_id
+                            ? tx('Steering...', '纠偏中…')
+                            : tx('Steer Now', '立即纠偏')}
                         </button>
                       </form>
                     )}
@@ -1997,12 +2118,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     }`}
                   >
                     {syncResults[worker.worker_id].repos && syncResults[worker.worker_id].repos!.length > 0
-                      ? `Synced ${syncResults[worker.worker_id].repos!.length} repo(s): ${syncResults[worker.worker_id]
-                          .repos!.map((r) => `${r.alias || r.mount_path || 'repo'} (${(r.head_after || r.head_sha)?.slice(0, 7) || r.status || 'ok'})`)
-                          .join(', ')}`
+                      ? (() => {
+                          const reposSummary = syncResults[worker.worker_id]
+                            .repos!.map(
+                              (r) =>
+                                `${r.alias || r.mount_path || 'repo'} (${(r.head_after || r.head_sha)?.slice(0, 7) || r.status || 'ok'})`,
+                            )
+                            .join(', ');
+                          const n = syncResults[worker.worker_id].repos!.length;
+                          return tx(`Synced ${n} repo(s): ${reposSummary}`, `已同步 ${n} 个仓库：${reposSummary}`);
+                        })()
                       : syncResults[worker.worker_id].head_before && syncResults[worker.worker_id].head_after
                         ? `${syncResults[worker.worker_id].mode || 'sync'}: ${syncResults[worker.worker_id].head_before!.slice(0, 7)} -> ${syncResults[worker.worker_id].head_after!.slice(0, 7)}${syncResults[worker.worker_id].message ? ` · ${syncResults[worker.worker_id].message}` : ''}`
-                        : syncResults[worker.worker_id].message || 'Synced origin refs cleanly.'}
+                        : syncResults[worker.worker_id].message ||
+                          tx('Synced origin refs cleanly.', '已同步远端分支引用。')}
                   </div>
                 )}
 
@@ -2016,12 +2145,22 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   <div className="rounded-md border border-emerald-500/30 bg-emerald-500/[0.08] px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
                     <span className="font-mono text-emerald-200">
                       {pushResults[worker.worker_id].status === 'no_changes'
-                        ? `No uncommitted changes on ${pushResults[worker.worker_id].branch ?? 'workspace'}`
-                        : `Pushed ${pushResults[worker.worker_id].branch ?? 'branch'}${
-                            pushResults[worker.worker_id].commit_sha
-                              ? ` (${pushResults[worker.worker_id].commit_sha!.slice(0, 7)})`
-                              : ''
-                          }`}
+                        ? tx(
+                            `No uncommitted changes on ${pushResults[worker.worker_id].branch ?? 'workspace'}`,
+                            `${pushResults[worker.worker_id].branch ?? '工作区'} 上无待推送变更`,
+                          )
+                        : tx(
+                            `Pushed ${pushResults[worker.worker_id].branch ?? 'branch'}${
+                              pushResults[worker.worker_id].commit_sha
+                                ? ` (${pushResults[worker.worker_id].commit_sha!.slice(0, 7)})`
+                                : ''
+                            }`,
+                            `已推送 ${pushResults[worker.worker_id].branch ?? '分支'}${
+                              pushResults[worker.worker_id].commit_sha
+                                ? ` (${pushResults[worker.worker_id].commit_sha!.slice(0, 7)})`
+                                : ''
+                            }`,
+                          )}
                     </span>
                     {pushResults[worker.worker_id].pr_url && (
                       <a
@@ -2030,7 +2169,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 font-medium text-cyan-300 hover:text-cyan-200 underline underline-offset-2"
                       >
-                        Open PR on GitHub
+                        {tx('Open PR on GitHub', '在 GitHub 查看 PR')}
                         {pushResults[worker.worker_id].pr_number
                           ? ` #${pushResults[worker.worker_id].pr_number}`
                           : ''}
@@ -2047,7 +2186,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
                       <span className="text-slate-300">
-                        Prompt Queue · {worker.prompt_queue?.length ?? 0} pending
+                        {tx(
+                          `Prompt Queue · ${worker.prompt_queue?.length ?? 0} pending`,
+                          `指令队列 · ${worker.prompt_queue?.length ?? 0} 条待执行`,
+                        )}
                       </span>
                       {(worker.prompt_queue?.length ?? 0) > 0 && onClearQueue && (
                         <button
@@ -2056,7 +2198,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           onClick={() => void handleClearQueueClick(worker.worker_id)}
                           className="px-2 py-0.5 rounded border border-rose-500/30 bg-rose-500/[0.08] hover:bg-rose-500/[0.16] text-rose-300 text-[10px] cursor-pointer"
                         >
-                          Clear Queue
+                          {tx('Clear Queue', '清空队列')}
                         </button>
                       )}
                     </div>
@@ -2067,13 +2209,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     >
                       <input
                         type="text"
-                        aria-label={`Queue prompt for ${worker.name}`}
+                        aria-label={tx(
+                          `Queue prompt for ${worker.name}`,
+                          `为 ${worker.name} 添加排队指令`,
+                        )}
                         value={queueDrafts[worker.worker_id] ?? ''}
                         onChange={(e) =>
                           setQueueDrafts((prev) => ({ ...prev, [worker.worker_id]: e.target.value }))
                         }
                         disabled={hardStopActive || queueBusyWorkerId === worker.worker_id}
-                        placeholder="Enqueue next autonomous step..."
+                        placeholder={tx('Enqueue next autonomous step...', '输入下一步自动执行的指令…')}
                         className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                       />
                       <button
@@ -2085,14 +2230,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }
                         className="px-2.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-[11px] cursor-pointer shrink-0"
                       >
-                        Enqueue
+                        {tx('Enqueue', '加入队列')}
                       </button>
                     </form>
 
                     {worker.active_prompt && (
                       <div className="rounded bg-cyan-400/[0.07] border border-cyan-400/25 px-2.5 py-1.5 text-[11px] font-mono text-cyan-100">
                         <span className="text-cyan-300 font-semibold mr-1.5">
-                          Running
+                          {tx('Running', '执行中')}
                           {worker.active_prompt.elapsed_sec !== undefined
                             ? ` (${formatRuntimeDuration(worker.active_prompt.elapsed_sec)})`
                             : ''}
@@ -2126,9 +2271,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     <div className="px-3 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
                       <span className="flex items-center gap-1.5 tabular-nums">
                         <Terminal className="w-3 h-3 text-cyan-400" />
-                        Live Output · {worker.worker_id}
+                        {tx(`Live Output · ${worker.worker_id}`, `实时输出 · ${worker.worker_id}`)}
                         <span className="text-slate-500">
-                          ({logsLoading ? 'Loading...' : `${filteredLogs.length} lines`})
+                          (
+                          {logsLoading
+                            ? tx('Loading...', '加载中…')
+                            : tx(`${filteredLogs.length} lines`, `${filteredLogs.length} 行`)}
+                          )
                         </span>
                       </span>
 
@@ -2146,7 +2295,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                   : 'text-slate-500 hover:text-slate-200'
                               }`}
                             >
-                              {src}
+                              {src === 'all'
+                                ? tx('all', '全部')
+                                : src === 'agent'
+                                  ? tx('agent', 'Agent')
+                                  : tx('hub', '控制面')}
                             </button>
                           ))}
                         </div>
@@ -2156,7 +2309,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[10px] text-slate-300 cursor-pointer"
                         >
                           {logAutoScroll ? <Pause className="w-2.5 h-2.5" /> : <Play className="w-2.5 h-2.5" />}
-                          {logAutoScroll ? 'Auto-scroll' : 'Paused'}
+                          {logAutoScroll ? tx('Auto-scroll', '自动滚动') : tx('Paused', '已暂停')}
                         </button>
                         <button
                           type="button"
@@ -2164,7 +2317,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[10px] text-slate-300 cursor-pointer"
                         >
                           {logExpanded ? <Minimize2 className="w-2.5 h-2.5" /> : <Maximize2 className="w-2.5 h-2.5" />}
-                          {logExpanded ? 'Compact' : 'Expand'}
+                          {logExpanded ? tx('Compact', '收起高度') : tx('Expand', '展开高度')}
                         </button>
                         <button
                           type="button"
@@ -2172,7 +2325,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-[10px] text-slate-300 cursor-pointer"
                         >
                           {copiedLogs ? <Check className="w-2.5 h-2.5 text-emerald-400" /> : <Copy className="w-2.5 h-2.5" />}
-                          {copiedLogs ? 'Copied' : 'Copy Logs'}
+                          {copiedLogs ? tx('Copied', '已复制') : tx('Copy Logs', '复制日志')}
                         </button>
                       </div>
                     </div>
@@ -2182,7 +2335,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     >
                       {logsError && <div className="text-rose-300">{logsError}</div>}
                       {filteredLogs.length === 0 && !logsLoading && !logsError ? (
-                        <div className="text-slate-500">Waiting for worker output...</div>
+                        <div className="text-slate-500">
+                          {tx('Waiting for worker output...', '正在等待机器输出…')}
+                        </div>
                       ) : (
                         filteredLogs.map((entry) => (
                           <div
@@ -2221,7 +2376,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <div className="px-3 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-300">
                         <span className="flex items-center gap-1.5">
                           <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
-                          Artifacts · {worker.worker_id}
+                          {tx(`Artifacts · ${worker.worker_id}`, `产物 · ${worker.worker_id}`)}
                         </span>
                         <div className="flex items-center gap-2">
                           {canCompare && (
@@ -2239,11 +2394,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                               }`}
                             >
                               <SplitSquareHorizontal className="w-3 h-3" />
-                              {compareMode ? `Compare (${compareSelectedKeys.length}/2)` : 'Compare'}
+                              {compareMode
+                                ? tx(
+                                    `Compare (${compareSelectedKeys.length}/2)`,
+                                    `对比（${compareSelectedKeys.length}/2）`,
+                                  )
+                                : tx('Compare', '对比')}
                             </button>
                           )}
                           <span className="text-slate-500 tabular-nums">
-                            {artifactsLoading ? 'Loading...' : `${workerArtifacts.length} files`}
+                            {artifactsLoading
+                              ? tx('Loading...', '加载中…')
+                              : tx(`${workerArtifacts.length} files`, `${workerArtifacts.length} 个文件`)}
                           </span>
                         </div>
                       </div>
@@ -2251,7 +2413,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <div className="p-3 space-y-3">
                         {compareMode && canCompare && (
                           <div className="rounded-md border border-cyan-400/25 bg-cyan-400/[0.05] px-2.5 py-1.5 text-[11px] text-cyan-200 flex items-center justify-between gap-2">
-                            <span>Select any 2 image artifacts to open Before / After compare slider.</span>
+                            <span>
+                              {tx(
+                                'Select any 2 image artifacts to open Before / After compare slider.',
+                                '任意选择 2 张图片产物以打开前后对比视图。',
+                              )}
+                            </span>
                             {compareSelectedKeys.length === 2 && (
                               <button
                                 type="button"
@@ -2262,7 +2429,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                 }}
                                 className="px-2 py-0.5 rounded bg-cyan-400 text-slate-950 font-medium text-[10px] cursor-pointer shrink-0"
                               >
-                                Open Compare
+                                {tx('Open Compare', '打开对比')}
                               </button>
                             )}
                           </div>
@@ -2285,7 +2452,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                       : 'text-slate-400 hover:text-slate-200'
                                   }`}
                                 >
-                                  File
+                                  {tx('File', '文件')}
                                 </button>
                                 <button
                                   type="button"
@@ -2298,7 +2465,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                   }`}
                                 >
                                   <FolderOpen className="w-2.5 h-2.5" />
-                                  Folder
+                                  {tx('Folder', '目录')}
                                 </button>
                               </div>
                             )}
@@ -2306,15 +2473,21 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                               type="text"
                               aria-label={
                                 pullMode === 'folder'
-                                  ? `Pull folder from ${worker.name}`
-                                  : `Pull file from ${worker.name}`
+                                  ? tx(`Pull folder from ${worker.name}`, `从 ${worker.name} 拉取目录`)
+                                  : tx(`Pull file from ${worker.name}`, `从 ${worker.name} 拉取文件`)
                               }
                               value={pullPathDraft}
                               onChange={(e) => setPullPathDraft(e.target.value)}
                               placeholder={
                                 pullMode === 'folder'
-                                  ? 'Pull folder from machine (e.g. /workspace/output)'
-                                  : 'Pull file from machine (e.g. /workspace/output/preview.png)'
+                                  ? tx(
+                                      'Pull folder from machine (e.g. /workspace/output)',
+                                      '从机器拉取目录（如 /workspace/output）',
+                                    )
+                                  : tx(
+                                      'Pull file from machine (e.g. /workspace/output/preview.png)',
+                                      '从机器拉取文件（如 /workspace/output/preview.png）',
+                                    )
                               }
                               className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                             />
@@ -2329,10 +2502,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                 <Download className="w-3 h-3" />
                               )}
                               {pullingArtifact
-                                ? 'Pulling...'
+                                ? tx('Pulling...', '拉取中…')
                                 : pullMode === 'folder'
-                                  ? 'Pull Folder'
-                                  : 'Pull'}
+                                  ? tx('Pull Folder', '拉取目录')
+                                  : tx('Pull', '拉取')}
                             </button>
                           </form>
                         )}
@@ -2341,7 +2514,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
                         {workerArtifacts.length === 0 && !artifactsLoading ? (
                           <div className="text-[11px] text-slate-500 py-2 text-center">
-                            No artifacts uploaded yet.
+                            {tx('No artifacts uploaded yet.', '暂未上传产物。')}
                           </div>
                         ) : (
                           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -2379,17 +2552,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                       {compareMode && (
                                         <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 border border-cyan-400/60 text-[9px] font-mono text-cyan-200">
                                           {compareIndex === 0
-                                            ? 'Before'
+                                            ? tx('Before', '修改前')
                                             : compareIndex === 1
-                                              ? 'After'
-                                              : 'Pick'}
+                                              ? tx('After', '修改后')
+                                              : tx('Pick', '选择')}
                                         </span>
                                       )}
                                     </button>
                                   ) : kind === 'video' && art.preview_url ? (
                                     <button
                                       type="button"
-                                      aria-label={`Play video ${art.filename}`}
+                                      aria-label={tx(`Play video ${art.filename}`, `播放视频 ${art.filename}`)}
                                       onClick={() => setLightboxArtifact(art)}
                                       className="relative h-24 bg-[#07090D] overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-[#0B0E14] transition group"
                                     >
@@ -2401,13 +2574,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                       </div>
                                       <span className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
                                         <Film className="w-2.5 h-2.5" />
-                                        Play Video
+                                        {tx('Play Video', '播放视频')}
                                       </span>
                                     </button>
                                   ) : kind === 'model3d' && art.preview_url ? (
                                     <button
                                       type="button"
-                                      aria-label={`Inspect 3D ${art.filename}`}
+                                      aria-label={tx(`Inspect 3D ${art.filename}`, `3D 预览 ${art.filename}`)}
                                       onClick={() => setLightboxArtifact(art)}
                                       className="relative h-24 bg-[#07090D] overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-[#0B0E14] transition group"
                                     >
@@ -2416,22 +2589,22 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                       </span>
                                       <Box className="w-6 h-6 text-cyan-400 group-hover:scale-105 transition" />
                                       <span className="px-2 py-0.5 rounded bg-cyan-400/[0.1] border border-cyan-400/35 text-[10px] font-mono text-cyan-200">
-                                        Inspect 3D
+                                        {tx('Inspect 3D', '3D 预览')}
                                       </span>
                                     </button>
                                   ) : kind === 'report' && art.preview_url ? (
                                     <button
                                       type="button"
-                                      aria-label={`View Report ${art.filename}`}
+                                      aria-label={tx(`View Report ${art.filename}`, `查看报告 ${art.filename}`)}
                                       onClick={() => setLightboxArtifact(art)}
                                       className="relative h-24 bg-[#07090D] overflow-hidden flex flex-col items-center justify-center gap-1.5 cursor-pointer hover:bg-[#0B0E14] transition group"
                                     >
                                       <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/30 text-[9px] font-mono text-emerald-300">
-                                        Report
+                                        {tx('Report', '报告')}
                                       </span>
                                       <FileJson className="w-6 h-6 text-emerald-400 group-hover:scale-105 transition" />
                                       <span className="px-2 py-0.5 rounded bg-white/[0.05] border border-white/[0.1] text-[10px] font-mono text-slate-200">
-                                        View Report
+                                        {tx('View Report', '查看报告')}
                                       </span>
                                     </button>
                                   ) : (
@@ -2451,7 +2624,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                         href={art.preview_url}
                                         target="_blank"
                                         rel="noreferrer"
-                                        title="Download / Open"
+                                        title={tx('Download / Open', '下载 / 打开')}
                                         className="p-1 rounded hover:bg-white/[0.06] text-cyan-400 shrink-0"
                                       >
                                         <Download className="w-3 h-3" />
@@ -2477,8 +2650,8 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               onClick={() => setWorkerFilter('stopped')}
               className="w-full py-2 px-3 rounded-md border border-dashed border-white/[0.1] bg-[#080A0F]/60 hover:bg-white/[0.04] hover:border-white/[0.18] text-[11px] font-mono text-slate-400 hover:text-slate-200 flex items-center justify-between transition cursor-pointer"
             >
-              <span>Archived Machines ({stoppedCount})</span>
-              <span>View ▸</span>
+              <span>{tx(`Archived Machines (${stoppedCount})`, `已归档机器 (${stoppedCount})`)}</span>
+              <span>{tx('View ▸', '查看 ▸')}</span>
             </button>
           )}
           </div>
@@ -2492,7 +2665,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div className="flex items-center gap-2">
                 <Camera className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold tracking-tight text-white">Save Snapshot &amp; Switch Agent</h3>
+                <h3 className="text-sm font-semibold tracking-tight text-white">
+                  {tx('Save Snapshot & Switch Agent', '保存快照并切换 Agent')}
+                </h3>
               </div>
               <button
                 type="button"
@@ -2504,8 +2679,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             </div>
             <div className="p-5 space-y-4">
               <p className="text-xs text-slate-300 leading-relaxed">
-                <span className="font-mono text-cyan-300">{switchModalWorker.name}</span> will snapshot its current
-                session and workspace state to encrypted cloud storage, then hand off cleanly to the selected agent.
+                {isZh ? (
+                  <>
+                    <span className="font-mono text-cyan-300">{switchModalWorker.name}</span>{' '}
+                    会将当前会话和工作区状态保存为加密云端快照，然后无缝交接给所选 Agent。
+                  </>
+                ) : (
+                  <>
+                    <span className="font-mono text-cyan-300">{switchModalWorker.name}</span> will snapshot its current
+                    session and workspace state to encrypted cloud storage, then hand off cleanly to the selected agent.
+                  </>
+                )}
               </p>
 
               <div className="grid grid-cols-3 gap-2">
@@ -2532,38 +2716,38 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               {/* Switch Model & Effort */}
               <div className="space-y-3 text-xs">
                 <label className="block space-y-1.5">
-                  <span className="text-slate-300 font-medium">Model (optional)</span>
+                  <span className="text-slate-300 font-medium">{tx('Model (optional)', '模型（可选）')}</span>
                   <select
-                    aria-label="Switch target model"
+                    aria-label={tx('Switch target model', '选择切换目标模型')}
                     value={switchModel}
                     onChange={(e) => setSwitchModel(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70"
                   >
                     {MODEL_PRESETS_BY_AGENT[targetAgent].map((opt) => (
                       <option key={opt.value || 'default'} value={opt.value}>
-                        {opt.label}
+                        {opt.value === '' ? tx('Default', '默认') : opt.label}
                       </option>
                     ))}
-                    <option value="__custom__">Custom model ID...</option>
+                    <option value="__custom__">{tx('Custom model ID...', '自定义模型 ID…')}</option>
                   </select>
                   {switchModel === '__custom__' && (
                     <input
                       type="text"
-                      aria-label="Switch custom model ID"
+                      aria-label={tx('Switch custom model ID', '输入自定义模型 ID')}
                       value={switchCustomModel}
                       onChange={(e) => setSwitchCustomModel(e.target.value)}
-                      placeholder="Enter model ID"
+                      placeholder={tx('Enter model ID', '输入模型 ID')}
                       className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                     />
                   )}
                 </label>
 
                 <div className="space-y-1.5">
-                  <span className="text-slate-300 font-medium block">Reasoning Effort</span>
+                  <span className="text-slate-300 font-medium block">{tx('Reasoning Effort', '推理强度')}</span>
                   <div className="grid grid-cols-5 gap-1">
-                    {effortOptionsForAgent(targetAgent).map((ef) => (
+                    {effortOptionsForAgent(targetAgent, tx).map((ef) => (
                       <button
-                        key={ef.label}
+                        key={ef.value || 'default'}
                         type="button"
                         aria-pressed={switchEffort === ef.value}
                         onClick={() => setSwitchEffort(ef.value)}
@@ -2586,14 +2770,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   onClick={() => setSwitchModalWorker(null)}
                   className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-xs text-slate-300 cursor-pointer"
                 >
-                  Cancel
+                  {tx('Cancel', '取消')}
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmSwitch}
                   className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium text-xs cursor-pointer"
                 >
-                  Snapshot &amp; Switch
+                  {tx('Snapshot & Switch', '保存快照并切换')}
                 </button>
               </div>
             </div>
@@ -2623,8 +2807,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             >
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div>
-                <h3 className="text-sm font-semibold tracking-tight text-white">Launch Cloud Agent</h3>
-                <p className="text-xs text-slate-400">Pick an agent and cloud machine preset</p>
+                <h3 className="text-sm font-semibold tracking-tight text-white">
+                  {tx('Launch Cloud Agent', '启动云机器与 Agent')}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  {tx('Pick an agent and cloud machine preset', '选择编程 Agent 与云机器配置预设')}
+                </p>
               </div>
               <button
                 type="button"
@@ -2638,7 +2826,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             <form onSubmit={handleSpawnSubmit} className="p-5 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1.5">
-                  <span className="text-slate-300 font-medium">Agent Name</span>
+                  <span className="text-slate-300 font-medium">{tx('Agent Name', '机器 / Agent 名称')}</span>
                   <input
                     required
                     value={spawnForm.name}
@@ -2648,7 +2836,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </label>
 
                 <div className="space-y-1.5">
-                  <span className="text-slate-300 font-medium block">AI Coding Agent</span>
+                  <span className="text-slate-300 font-medium block">{tx('AI Coding Agent', 'AI 编程 Agent')}</span>
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
@@ -2679,19 +2867,25 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
               {/* Role Selector: Worker vs Cloud Foreman */}
               <div className="space-y-1.5" data-testid="spawn-role-selector">
-                <span className="text-slate-300 font-medium block">Execution Role</span>
+                <span className="text-slate-300 font-medium block">{tx('Execution Role', '执行角色')}</span>
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
                       {
                         id: 'worker',
-                        label: 'Worker',
-                        desc: 'Executes assigned tasks & PRs on its own branch',
+                        label: tx('Worker', '执行机器'),
+                        desc: tx(
+                          'Executes assigned tasks & PRs on its own branch',
+                          '在独立分支上执行指派的任务并提交 PR',
+                        ),
                       },
                       {
                         id: 'foreman',
-                        label: 'Foreman',
-                        desc: 'Autonomous project coordinator (auto-resumes, event wakeups, project-scoped)',
+                        label: tx('Foreman', '云端工头'),
+                        desc: tx(
+                          'Autonomous project coordinator (auto-resumes, event wakeups, project-scoped)',
+                          '自主项目统筹节点（支持自动恢复、事件唤醒、项目级统筹）',
+                        ),
                       },
                     ] as const
                   ).map((opt) => {
@@ -2722,9 +2916,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               {/* Model & Reasoning Effort */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1.5">
-                  <span className="text-slate-300 font-medium">Model</span>
+                  <span className="text-slate-300 font-medium">{tx('Model', '模型')}</span>
                   <select
-                    aria-label="Model"
+                    aria-label={tx('Model', '模型')}
                     value={spawnModelChoice}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -2735,31 +2929,31 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   >
                     {MODEL_PRESETS_BY_AGENT[spawnForm.agent].map((opt) => (
                       <option key={opt.value || 'default'} value={opt.value}>
-                        {opt.label}
+                        {opt.value === '' ? tx('Default', '默认') : opt.label}
                       </option>
                     ))}
-                    <option value="__custom__">Custom model ID...</option>
+                    <option value="__custom__">{tx('Custom model ID...', '自定义模型 ID…')}</option>
                   </select>
                   {spawnModelChoice === '__custom__' && (
                     <input
                       type="text"
-                      aria-label="Custom Model ID"
+                      aria-label={tx('Custom Model ID', '自定义模型 ID')}
                       value={spawnForm.model ?? ''}
                       onChange={(e) => setSpawnForm({ ...spawnForm, model: e.target.value })}
-                      placeholder="e.g. claude-opus-4-7 or gpt-5.4"
+                      placeholder={tx('e.g. claude-opus-4-7 or gpt-5.4', '例如 claude-opus-4-7 或 gpt-5.4')}
                       className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                     />
                   )}
                 </label>
 
                 <div className="space-y-1.5">
-                  <span className="text-slate-300 font-medium block">Reasoning Effort</span>
+                  <span className="text-slate-300 font-medium block">{tx('Reasoning Effort', '推理强度')}</span>
                   <div className="grid grid-cols-5 gap-1">
-                    {effortOptionsForAgent(spawnForm.agent).map((ef) => {
+                    {effortOptionsForAgent(spawnForm.agent, tx).map((ef) => {
                       const active = (spawnForm.effort ?? '') === ef.value;
                       return (
                         <button
-                          key={ef.label}
+                          key={ef.value || 'default'}
                           type="button"
                           aria-pressed={active}
                           onClick={() => setSpawnForm({ ...spawnForm, effort: ef.value })}
@@ -2779,20 +2973,20 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
               {/* Account Pool Selector */}
               <label className="block space-y-1.5">
-                <span className="text-slate-300 font-medium">Account Pool</span>
+                <span className="text-slate-300 font-medium">{tx('Account Pool', '账号池')}</span>
                 <select
-                  aria-label="Select AI account for agent"
+                  aria-label={tx('Select AI account for agent', '为 Agent 选择 AI 账号')}
                   value={spawnForm.credential_id ?? 'auto'}
                   onChange={(e) => setSpawnForm({ ...spawnForm, credential_id: e.target.value })}
                   className="w-full px-3 py-2 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                 >
-                  <option value="auto">Auto (balance across accounts)</option>
+                  <option value="auto">{tx('Auto (balance across accounts)', '自动（跨账号负载均衡）')}</option>
                   {credentials
                     .filter((c) => c.provider === providerForAgent(spawnForm.agent))
                     .map((c) => (
                       <option key={c.credential_id} value={c.credential_id}>
-                        {c.label} · {c.auth_mode === 'api_key' ? 'API Key' : 'Subscription'} (••••{c.last4 ?? '****'},{' '}
-                        {c.active_workers ?? 0} active)
+                        {c.label} · {c.auth_mode === 'api_key' ? tx('API Key', 'API Key') : tx('Subscription', '订阅账号')} (••••{c.last4 ?? '****'},{' '}
+                        {c.active_workers ?? 0} {tx('active', '活跃')})
                       </option>
                     ))}
                 </select>
@@ -2801,7 +2995,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               {/* 6 Named Preset Machine Cards + One-Click Spot Toggle */}
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-300 font-medium">Machine Preset</span>
+                  <span className="text-slate-300 font-medium">{tx('Machine Preset', '机器预设')}</span>
                   {spawnForm.os === 'linux' && (
                     <button
                       type="button"
@@ -2819,7 +3013,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                           : 'bg-[#0A0D13] border-white/[0.1] text-slate-300 hover:border-white/[0.2]'
                       }`}
                     >
-                      <span>{spawnForm.pricing === 'spot' ? 'Spot (-60%) ON' : 'Spot (-60%)'}</span>
+                      <span>
+                        {spawnForm.pricing === 'spot'
+                          ? tx('Spot (-60%) ON', '抢占式（省 60%）：开启')
+                          : tx('Spot (-60%)', '抢占式（省 60%）')}
+                      </span>
                     </button>
                   )}
                 </div>
@@ -2842,7 +3040,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="font-mono font-semibold text-xs tracking-tight">{card.title}</span>
+                          <span className="font-mono font-semibold text-xs tracking-tight">
+                            {tx(card.title, card.titleZh)}
+                          </span>
                           <span
                             className={`font-mono tabular-nums text-[11px] ${
                               showSpot ? 'text-emerald-300' : 'text-cyan-400'
@@ -2851,9 +3051,11 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             {showSpot ? card.priceSpot : card.priceOd}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-1 leading-snug">{card.specs}</div>
+                        <div className="text-[11px] text-slate-400 mt-1 leading-snug">
+                          {tx(card.specs, card.specsZh)}
+                        </div>
                         <div className="text-[10px] text-slate-400/90 mt-1.5 pt-1.5 border-t border-white/[0.06] leading-snug">
-                          {card.hint}
+                          {tx(card.hint, card.hintZh)}
                         </div>
                       </button>
                     );
@@ -2874,11 +3076,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   >
                     <div className="flex items-center gap-2 text-slate-200 font-medium">
                       <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Persistent Windows Storage</span>
+                      <span>{tx('Persistent Windows Storage', 'Windows 持久化存储')}</span>
                     </div>
 
                     <div className="space-y-1.5">
-                      <span className="text-[11px] text-slate-400 block">System Disk (C:\, SSD)</span>
+                      <span className="text-[11px] text-slate-400 block">
+                        {tx('System Disk (C:\\, SSD)', '系统盘（C:\\，SSD）')}
+                      </span>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {ROOT_DISK_PRESETS.map((opt) => {
                           const active = rootGb === opt.gb;
@@ -2886,7 +3090,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             <button
                               key={opt.gb}
                               type="button"
-                              aria-label={`System Disk ${opt.label}`}
+                              aria-label={tx(`System Disk ${opt.label}`, `系统盘 ${opt.label}`)}
                               aria-pressed={active}
                               onClick={() => setSpawnForm({ ...spawnForm, root_disk_gb: opt.gb })}
                               className={`px-2.5 py-1 rounded-md border font-mono tabular-nums text-[11px] transition cursor-pointer ${
@@ -2903,15 +3107,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </div>
 
                     <div className="space-y-1.5">
-                      <span className="text-[11px] text-slate-400 block">Data Disk (D:\, Persistent HDD/SSD)</span>
+                      <span className="text-[11px] text-slate-400 block">
+                        {tx('Data Disk (D:\\, Persistent HDD/SSD)', '数据盘（D:\\，持久化 HDD/SSD）')}
+                      </span>
                       <div className="flex flex-wrap items-center gap-1.5">
                         {DATA_DISK_PRESETS.map((opt) => {
                           const active = dataGb === opt.gb;
+                          const label = opt.gb === 0 ? tx('None', '无') : opt.label;
                           return (
                             <button
                               key={opt.gb}
                               type="button"
-                              aria-label={`Data Disk ${opt.label}`}
+                              aria-label={tx(`Data Disk ${opt.label}`, `数据盘 ${label}`)}
                               aria-pressed={active}
                               onClick={() => setSpawnForm({ ...spawnForm, data_disk_gb: opt.gb })}
                               className={`px-2.5 py-1 rounded-md border font-mono tabular-nums text-[11px] transition cursor-pointer ${
@@ -2920,7 +3127,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                                   : 'bg-[#0E1218] border-white/[0.08] text-slate-300 hover:border-white/[0.16]'
                               }`}
                             >
-                              {opt.label}
+                              {label}
                             </button>
                           );
                         })}
@@ -2929,9 +3136,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
                     {dataGb > 0 && (
                       <label className="block space-y-1">
-                        <span className="text-[11px] text-slate-400">Data Disk Type</span>
+                        <span className="text-[11px] text-slate-400">{tx('Data Disk Type', '数据盘类型')}</span>
                         <select
-                          aria-label="Data Disk Type"
+                          aria-label={tx('Data Disk Type', '数据盘类型')}
                           value={dataType}
                           onChange={(e) =>
                             setSpawnForm({ ...spawnForm, data_disk_type: e.target.value as DataDiskType })
@@ -2940,7 +3147,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         >
                           {DATA_DISK_TYPES.map((t) => (
                             <option key={t.value} value={t.value}>
-                              {t.label}
+                              {tx(t.label, t.labelZh)}
                             </option>
                           ))}
                         </select>
@@ -2951,9 +3158,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       data-testid="desktop-storage-estimate"
                       className="pt-2 border-t border-white/[0.06] text-[11px] font-mono tabular-nums text-slate-300"
                     >
-                      {`Est. persistent storage: $${est.totalUsd.toFixed(2)}/mo ($${est.rootUsd.toFixed(2)} C:${
-                        dataGb > 0 ? ` + $${est.dataUsd.toFixed(2)} D:` : ''
-                      }) · $0/h GPU when stopped`}
+                      {tx(
+                        `Est. persistent storage: $${est.totalUsd.toFixed(2)}/mo ($${est.rootUsd.toFixed(2)} C:${
+                          dataGb > 0 ? ` + $${est.dataUsd.toFixed(2)} D:` : ''
+                        }) · $0/h GPU when stopped`,
+                        `预计持久化存储费用：$${est.totalUsd.toFixed(2)}/月（C 盘 $${est.rootUsd.toFixed(2)}${
+                          dataGb > 0 ? ` + D 盘 $${est.dataUsd.toFixed(2)}` : ''
+                        }）· 停止时 GPU 计费 $0/小时`,
+                      )}
                     </div>
                   </div>
                 );
@@ -2966,42 +3178,42 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   onClick={() => setShowAdvanced((v) => !v)}
                   className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
                 >
-                  <span>Advanced compute &amp; auto-stop options</span>
+                  <span>{tx('Advanced compute & auto-stop options', '高级算力与自动停止选项')}</span>
                   {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
 
                 {showAdvanced && (
                   <div className="px-3.5 pb-3.5 pt-2 grid grid-cols-2 sm:grid-cols-5 gap-3 border-t border-white/[0.06]">
                     <label className="space-y-1 col-span-2 sm:col-span-2">
-                      <span className="text-slate-400">Compute Provider</span>
+                      <span className="text-slate-400">{tx('Compute Provider', '算力提供商')}</span>
                       <select
-                        aria-label="Compute Provider"
+                        aria-label={tx('Compute Provider', '算力提供商')}
                         value={spawnForm.provider}
                         onChange={(e) =>
                           setSpawnForm({ ...spawnForm, provider: e.target.value as MachineProviderKind })
                         }
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       >
-                        <option value="auto">Auto (AWS + Modal)</option>
+                        <option value="auto">{tx('Auto (AWS + Modal)', '自动（AWS + Modal）')}</option>
                         <option value="aws-ec2">AWS EC2</option>
                         <option value="modal">Modal GPU</option>
                       </select>
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-slate-400">Pricing</span>
+                      <span className="text-slate-400">{tx('Pricing', '计费模式')}</span>
                       <select
                         value={spawnForm.pricing}
                         onChange={(e) => setSpawnForm({ ...spawnForm, pricing: e.target.value as PricingMode })}
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-slate-100 focus:outline-none focus:border-cyan-400/70"
                       >
-                        <option value="on-demand">On-Demand</option>
-                        <option value="spot">Spot (cheaper)</option>
+                        <option value="on-demand">{tx('On-Demand', '按需计费')}</option>
+                        <option value="spot">{tx('Spot (cheaper)', '抢占式（更低价）')}</option>
                       </select>
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-slate-400">Compute Tier</span>
+                      <span className="text-slate-400">{tx('Compute Tier', '算力规格')}</span>
                       <select
                         value={spawnForm.compute}
                         onChange={(e) => setSpawnForm({ ...spawnForm, compute: e.target.value as ComputeTier })}
@@ -3015,7 +3227,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-slate-400">Idle Auto-Stop (m)</span>
+                      <span className="text-slate-400">{tx('Idle Auto-Stop (m)', '空闲自动停止（分钟）')}</span>
                       <input
                         type="text"
                         inputMode="numeric"
@@ -3035,12 +3247,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         onChange={(e) => setSpawnForm({ ...spawnForm, scratch_nvme: e.target.checked })}
                         className="rounded border-white/[0.15] bg-[#0E1218]"
                       />
-                      Fast NVMe Scratch
+                      {tx('Fast NVMe Scratch', '高速 NVMe 临时盘')}
                     </label>
 
                     {isCpuPreset(spawnForm.preset) && (
                       <div className="space-y-1.5 col-span-2 sm:col-span-5">
-                        <span className="text-slate-400 block">CPU Cores (Code CPU)</span>
+                        <span className="text-slate-400 block">{tx('CPU Cores (Code CPU)', 'CPU 核数（编程 CPU）')}</span>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {([4, 8, 16] as const).map((cores) => {
                             const active = (spawnForm.vcpu ?? 4) === cores;
@@ -3075,6 +3287,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                             spawnForm.vcpu ?? 4,
                             spawnForm.provider,
                             spawnForm.pricing,
+                            tx,
                           )}
                         </div>
                       </div>
@@ -3082,10 +3295,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
 
                     <label className="space-y-1 col-span-2 sm:col-span-5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-400">Environment Image (optional)</span>
+                        <span className="text-slate-400">{tx('Environment Image (optional)', '环境镜像（可选）')}</span>
                         {projectDefaultImage?.trim() && (
                           <span className="text-[10px] font-mono text-cyan-400 truncate max-w-[300px]">
-                            Inherited from project: {projectDefaultImage.trim()}
+                            {tx(
+                              `Inherited from project: ${projectDefaultImage.trim()}`,
+                              `继承自项目默认：${projectDefaultImage.trim()}`,
+                            )}
                           </span>
                         )}
                       </div>
@@ -3095,8 +3311,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         onChange={(e) => setSpawnForm({ ...spawnForm, image_id: e.target.value })}
                         placeholder={
                           projectDefaultImage?.trim()
-                            ? `Inherited: ${projectDefaultImage.trim()} (leave blank to use project default)`
-                            : 'Default cloud image (or custom ECR/registry tag)'
+                            ? tx(
+                                `Inherited: ${projectDefaultImage.trim()} (leave blank to use project default)`,
+                                `已继承：${projectDefaultImage.trim()}（留空则使用项目默认镜像）`,
+                              )
+                            : tx(
+                                'Default cloud image (or custom ECR/registry tag)',
+                                '默认云镜像（或填写自定义镜像仓库地址）',
+                              )
                         }
                         spellCheck={false}
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
@@ -3104,25 +3326,25 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </label>
 
                     <label className="space-y-1 col-span-2 sm:col-span-2">
-                      <span className="text-slate-400">Auto-Push Branch (optional)</span>
+                      <span className="text-slate-400">{tx('Auto-Push Branch (optional)', '自动推送分支（可选）')}</span>
                       <input
                         type="text"
-                        aria-label="Auto-Push Branch"
+                        aria-label={tx('Auto-Push Branch', '自动推送分支')}
                         value={spawnForm.auto_push_branch ?? ''}
                         onChange={(e) => setSpawnForm({ ...spawnForm, auto_push_branch: e.target.value })}
-                        placeholder="e.g. exorig/nightly-work"
+                        placeholder={tx('e.g. exorig/nightly-work', '例如 exorig/nightly-work')}
                         spellCheck={false}
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                       />
                     </label>
 
                     <label className="space-y-1 col-span-1 sm:col-span-1">
-                      <span className="text-slate-400">Auto-push interval (min)</span>
+                      <span className="text-slate-400">{tx('Auto-push interval (min)', '自动推送间隔（分钟）')}</span>
                       <input
                         type="text"
                         inputMode="numeric"
                         pattern="[0-9]*"
-                        aria-label="Auto-push interval (min)"
+                        aria-label={tx('Auto-push interval (min)', '自动推送间隔（分钟）')}
                         value={autoPushIntervalDraft}
                         onChange={(e) => setAutoPushIntervalDraft(sanitizeIntegerDraft(e.target.value))}
                         onBlur={() =>
@@ -3136,7 +3358,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     <label className="flex items-center gap-2 pt-5 col-span-1 sm:col-span-2 text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
-                        aria-label="Committed changes only"
+                        aria-label={tx('Committed changes only', '仅推送已提交变更')}
                         data-testid="spawn-auto-push-committed-only"
                         checked={Boolean(spawnForm.auto_push_committed_only ?? true)}
                         onChange={(e) =>
@@ -3144,13 +3366,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }
                         className="rounded border-white/[0.15] bg-[#0E1218]"
                       />
-                      Committed changes only
+                      {tx('Committed changes only', '仅推送已提交变更')}
                     </label>
 
                     <label className="flex items-center gap-2 col-span-2 sm:col-span-5 text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
-                        aria-label="Auto-open PR on auto-push"
+                        aria-label={tx('Auto-open PR on auto-push', '自动推送时创建 PR')}
                         data-testid="spawn-auto-push-create-pr"
                         checked={Boolean(spawnForm.auto_push_create_pr)}
                         onChange={(e) =>
@@ -3158,19 +3380,24 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         }
                         className="rounded border-white/[0.15] bg-[#0E1218]"
                       />
-                      Auto-open PR on auto-push (off by default — pushes commits only)
+                      {tx(
+                        'Auto-open PR on auto-push (off by default — pushes commits only)',
+                        '自动推送时创建 PR（默认关闭 —— 仅推送提交）',
+                      )}
                     </label>
 
                     <label className="space-y-1 col-span-2 sm:col-span-5">
-                      <span className="text-slate-400">Auto-Collect Artifacts Dir (optional)</span>
+                      <span className="text-slate-400">
+                        {tx('Auto-Collect Artifacts Dir (optional)', '自动收集产物目录（可选）')}
+                      </span>
                       <input
                         type="text"
-                        aria-label="Auto-Collect Artifacts Dir"
+                        aria-label={tx('Auto-Collect Artifacts Dir', '自动收集产物目录')}
                         value={spawnForm.auto_collect_artifacts_dir ?? ''}
                         onChange={(e) =>
                           setSpawnForm({ ...spawnForm, auto_collect_artifacts_dir: e.target.value })
                         }
-                        placeholder="e.g. /workspace/output"
+                        placeholder={tx('e.g. /workspace/output', '例如 /workspace/output')}
                         spellCheck={false}
                         className="w-full px-2.5 py-1.5 rounded-md bg-[#0E1218] border border-white/[0.1] font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/70"
                       />
@@ -3185,13 +3412,13 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   onClick={() => setSpawnModalOpen(false)}
                   className="px-3.5 py-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 cursor-pointer"
                 >
-                  Cancel
+                  {tx('Cancel', '取消')}
                 </button>
                 <button
                   type="submit"
                   className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-medium cursor-pointer"
                 >
-                  Launch Machine
+                  {tx('Launch Machine', '启动云机器')}
                 </button>
               </div>
             </form>

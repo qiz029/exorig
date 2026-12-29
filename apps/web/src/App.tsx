@@ -41,12 +41,14 @@ import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { GitHubRepoLink } from './components/GitHubRepoLink';
 import { InviteRedeemView } from './components/InviteRedeemView';
+import { LanguageToggle } from './components/LanguageToggle';
 import { LoginScreen } from './components/LoginScreen';
 import { NewProjectModal } from './components/NewProjectModal';
 import { ReposPanel } from './components/ReposPanel';
 import { ShowcaseManagerPanel } from './components/ShowcaseManagerPanel';
 import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
+import { useI18n } from './i18n/I18nContext';
 import { formatUsd } from './utils/numericInput';
 import type {
   AccountOverviewResponse,
@@ -100,6 +102,7 @@ function nowTimeLabel(): string {
 }
 
 export const ConsoleShell: React.FC = () => {
+  const { isZh, tx } = useI18n();
   const {
     session,
     config,
@@ -154,24 +157,24 @@ export const ConsoleShell: React.FC = () => {
     if (typeof document === 'undefined') return;
     if (routePath === '/docs') return;
     if (!session) {
-      document.title = 'Sign In — ExoRig';
+      document.title = tx('Sign In — ExoRig', '登录 — ExoRig');
       return;
     }
     const tabLabels: Record<ConsoleTab, string> = {
-      studio: 'Studio',
-      board: 'Board',
-      showcase: 'Showcase',
-      repos: 'Repos',
-      connectors: 'Connectors',
-      checkpoints: 'Checkpoints',
-      settings: 'Settings',
+      studio: tx('Studio', '工作室'),
+      board: tx('Board', '任务看板'),
+      showcase: tx('Showcase', '公开展示'),
+      repos: tx('Repos', '代码仓库'),
+      connectors: tx('Connectors', '工具代理'),
+      checkpoints: tx('Checkpoints', '检查点'),
+      settings: tx('Settings', '设置'),
     };
     const projName =
       projects.find((p) => p.project_id === activeProjectId)?.name ||
       projects[0]?.name ||
-      'Workspace';
+      tx('Workspace', '工作空间');
     document.title = `${tabLabels[activeTab]} · ${projName} — ExoRig`;
-  }, [activeTab, activeProjectId, projects, routePath, session]);
+  }, [activeTab, activeProjectId, projects, routePath, session, tx]);
 
   // Reset dataset cleanly whenever auth mode or tenant changes
   useEffect(() => {
@@ -368,14 +371,33 @@ export const ConsoleShell: React.FC = () => {
       if (disposed) return;
       scheduleRefresh();
       if (ev.type === 'foreman_alert') {
-        const detail = ev.message || ev.summary || 'Cloud Foreman requires operator attention.';
-        notify(`Foreman Alert${ev.worker_id ? ` (${ev.worker_id})` : ''}: ${detail}`);
+        const detail =
+          ev.message ||
+          ev.summary ||
+          tx('Cloud Foreman requires operator attention.', '云端总控需要运维关注。');
+        notify(
+          isZh
+            ? `总控告警${ev.worker_id ? ` (${ev.worker_id})` : ''}：${detail}`
+            : `Foreman Alert${ev.worker_id ? ` (${ev.worker_id})` : ''}: ${detail}`,
+        );
       } else if (ev.type === 'turn_completed' && ev.worker_id) {
-        notify(`Turn finished on ${ev.worker_id}${ev.summary ? `: ${ev.summary}` : '.'}`);
+        notify(
+          isZh
+            ? `${ev.worker_id} 已完成当前轮次${ev.summary ? `：${ev.summary}` : '。'}`
+            : `Turn finished on ${ev.worker_id}${ev.summary ? `: ${ev.summary}` : '.'}`,
+        );
       } else if (ev.type === 'turn_interrupted' && ev.worker_id) {
-        notify(`Interrupted active turn on ${ev.worker_id}.`);
+        notify(
+          isZh
+            ? `已中断 ${ev.worker_id} 上的运行轮次。`
+            : `Interrupted active turn on ${ev.worker_id}.`,
+        );
       } else if (ev.type === 'worker_unreachable' && ev.worker_id) {
-        notify(`Worker ${ev.worker_id} became unreachable (billing stopped).`);
+        notify(
+          isZh
+            ? `机器 ${ev.worker_id} 已失联（已停止计费）。`
+            : `Worker ${ev.worker_id} became unreachable (billing stopped).`,
+        );
       }
     });
 
@@ -384,7 +406,7 @@ export const ConsoleShell: React.FC = () => {
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       unsubscribe();
     };
-  }, [apiClient, session?.needs_onboarding, notify]);
+  }, [apiClient, session?.needs_onboarding, notify, isZh, tx]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null,
@@ -451,7 +473,7 @@ export const ConsoleShell: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#07090D] text-slate-300 flex items-center justify-center font-mono text-sm">
-        Signing you in...
+        {tx('Signing you in...', '正在登录...')}
       </div>
     );
   }
@@ -497,7 +519,7 @@ export const ConsoleShell: React.FC = () => {
       setProjects((prev) => [created, ...prev]);
       setActiveProjectId(created.project_id);
       setSelectedAgent(created.default_agent);
-      notify(`Created project "${created.name}".`);
+      notify(isZh ? `已创建项目“${created.name}”。` : `Created project "${created.name}".`);
       return;
     }
 
@@ -521,7 +543,7 @@ export const ConsoleShell: React.FC = () => {
     setProjects((prev) => [created, ...prev]);
     setActiveProjectId(created.project_id);
     setSelectedAgent(created.default_agent);
-    notify(`Created project "${created.name}".`);
+    notify(isZh ? `已创建项目“${created.name}”。` : `Created project "${created.name}".`);
   };
 
   const handleAddRepo = async (projectId: string, input: AddRepoInput) => {
@@ -530,19 +552,27 @@ export const ConsoleShell: React.FC = () => {
       setProjects((prev) =>
         prev.map((p) => (p.project_id === projectId ? { ...p, repos: [...p.repos, added] } : p)),
       );
-      notify(`Attached repository "${added.alias}" at /workspace/${added.mount_path}.`);
+      notify(
+        isZh
+          ? `已将仓库“${added.alias}”挂载到 /workspace/${added.mount_path}。`
+          : `Attached repository "${added.alias}" at /workspace/${added.mount_path}.`,
+      );
       return;
     }
 
     const added: ProjectRepoMount = {
       ...input,
       repo_id: `rep-${Math.random().toString(36).slice(2, 7)}`,
-      last_synced_at: 'just now',
+      last_synced_at: tx('just now', '刚刚'),
     };
     setProjects((prev) =>
       prev.map((p) => (p.project_id === projectId ? { ...p, repos: [...p.repos, added] } : p)),
     );
-    notify(`Attached repository "${added.alias}" at /workspace/${added.mount_path}.`);
+    notify(
+      isZh
+        ? `已将仓库“${added.alias}”挂载到 /workspace/${added.mount_path}。`
+        : `Attached repository "${added.alias}" at /workspace/${added.mount_path}.`,
+    );
   };
 
   const handleDeleteRepo = async (projectId: string, repoId: string) => {
@@ -554,7 +584,7 @@ export const ConsoleShell: React.FC = () => {
         p.project_id === projectId ? { ...p, repos: p.repos.filter((r) => r.repo_id !== repoId) } : p,
       ),
     );
-    notify('Detached repository from project.');
+    notify(tx('Detached repository from project.', '已从项目中移除该仓库。'));
   };
 
   const handleSyncRepos = async (projectId: string) => {
@@ -566,12 +596,12 @@ export const ConsoleShell: React.FC = () => {
         p.project_id === projectId
           ? {
               ...p,
-              repos: p.repos.map((r) => ({ ...r, last_synced_at: 'just now' })),
+              repos: p.repos.map((r) => ({ ...r, last_synced_at: tx('just now', '刚刚') })),
             }
           : p,
       ),
     );
-    notify('Synchronized mounted repositories into workspace.');
+    notify(tx('Synchronized mounted repositories into workspace.', '已将挂载的代码仓库同步到工作区。'));
   };
 
   const handleUpdateProject = async (projectId: string, patch: UpdateProjectInput) => {
@@ -580,8 +610,13 @@ export const ConsoleShell: React.FC = () => {
       setProjects((prev) => prev.map((p) => (p.project_id === projectId ? updated : p)));
       notify(
         updated.default_image_id
-          ? `Default environment image set to ${updated.default_image_id}.`
-          : 'Default environment image reset to Platform Default.',
+          ? isZh
+            ? `默认环境镜像已设为 ${updated.default_image_id}。`
+            : `Default environment image set to ${updated.default_image_id}.`
+          : tx(
+              'Default environment image reset to Platform Default.',
+              '默认环境镜像已重置为平台默认。',
+            ),
       );
       return;
     }
@@ -600,8 +635,13 @@ export const ConsoleShell: React.FC = () => {
     );
     notify(
       patch.default_image_id?.trim()
-        ? `Default environment image set to ${patch.default_image_id.trim()}.`
-        : 'Default environment image reset to Platform Default.',
+        ? isZh
+          ? `默认环境镜像已设为 ${patch.default_image_id.trim()}。`
+          : `Default environment image set to ${patch.default_image_id.trim()}.`
+        : tx(
+            'Default environment image reset to Platform Default.',
+            '默认环境镜像已重置为平台默认。',
+          ),
     );
   };
 
@@ -768,14 +808,14 @@ export const ConsoleShell: React.FC = () => {
       agent,
       session_id: sessionId,
       kind: 'message',
-      title: 'Instruction sent',
+      title: tx('Instruction sent', '已发送指令'),
       body: prompt,
     };
     setEvents((prev) => [userEvent, ...prev]);
 
     if (apiClient && worker) {
       void apiClient.sendPrompt(workerId, agent, prompt).catch((err: unknown) => {
-        notify(err instanceof Error ? err.message : 'Failed to send instruction');
+        notify(err instanceof Error ? err.message : tx('Failed to send instruction', '发送指令失败'));
       });
       return;
     }
@@ -792,12 +832,19 @@ export const ConsoleShell: React.FC = () => {
             agent,
             session_id: sessionId,
             kind: 'plan',
-            title: `${agent} updated task plan`,
-            body: `Working on "${prompt.slice(0, 80)}" in ${workerName}.`,
+            title: isZh ? `${agent} 已更新任务计划` : `${agent} updated task plan`,
+            body: isZh
+              ? `正在 ${workerName} 上处理“${prompt.slice(0, 80)}”。`
+              : `Working on "${prompt.slice(0, 80)}" in ${workerName}.`,
             plan_steps: [
-              { label: 'Sync mounted project repositories', status: 'done' },
-              { label: `Execute task: "${prompt.slice(0, 60)}"`, status: 'active' },
-              { label: 'Verify checks & save checkpoint', status: 'pending' },
+              { label: tx('Sync mounted project repositories', '同步项目挂载的代码仓库'), status: 'done' },
+              {
+                label: isZh
+                  ? `执行任务：“${prompt.slice(0, 60)}”`
+                  : `Execute task: "${prompt.slice(0, 60)}"`,
+                status: 'active',
+              },
+              { label: tx('Verify checks & save checkpoint', '验证检查项并保存检查点'), status: 'pending' },
             ],
           },
           ...prev,
@@ -813,7 +860,7 @@ export const ConsoleShell: React.FC = () => {
         setDcvState({ worker, ticket });
         return;
       } catch (err: unknown) {
-        notify(err instanceof Error ? err.message : 'Failed to open remote desktop');
+        notify(err instanceof Error ? err.message : tx('Failed to open remote desktop', '打开远程桌面失败'));
         return;
       }
     }
@@ -849,7 +896,9 @@ export const ConsoleShell: React.FC = () => {
           ? {
               ...w,
               state: 'snapshotting',
-              current_task: `Saving snapshot & switching to ${nextAgent}...`,
+              current_task: isZh
+                ? `正在保存快照并切换至 ${nextAgent}...`
+                : `Saving snapshot & switching to ${nextAgent}...`,
             }
           : w,
       ),
@@ -860,10 +909,10 @@ export const ConsoleShell: React.FC = () => {
         .snapshotAndSwitchAgent(workerId, nextAgent, options)
         .then((updated) => {
           setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
-          notify(`Switched ${existing.name} to ${nextAgent}.`);
+          notify(isZh ? `已将 ${existing.name} 切换至 ${nextAgent}。` : `Switched ${existing.name} to ${nextAgent}.`);
         })
         .catch((err: unknown) => {
-          notify(err instanceof Error ? err.message : 'Failed to switch agent');
+          notify(err instanceof Error ? err.message : tx('Failed to switch agent', '切换智能体失败'));
         });
       return;
     }
@@ -881,12 +930,18 @@ export const ConsoleShell: React.FC = () => {
                 gpu_paused: false,
                 desktop_available: w.spec.display === 'virtual-gui',
                 snapshot_seq: w.snapshot_seq + 1,
-                current_task: `Resumed on ${nextAgent} from snapshot #${w.snapshot_seq + 1}`,
+                current_task: isZh
+                  ? `已从快照 #${w.snapshot_seq + 1} 恢复至 ${nextAgent}`
+                  : `Resumed on ${nextAgent} from snapshot #${w.snapshot_seq + 1}`,
               }
             : w,
         ),
       );
-      notify(`Snapshotted ${existing.name} and switched to ${nextAgent}.`);
+      notify(
+        isZh
+          ? `已为 ${existing.name} 保存快照并切换至 ${nextAgent}。`
+          : `Snapshotted ${existing.name} and switched to ${nextAgent}.`,
+      );
     }, 600);
   };
 
@@ -898,7 +953,11 @@ export const ConsoleShell: React.FC = () => {
       setWorkers((prev) =>
         prev.map((w) => (w.worker_id === workerId ? { ...w, prompt_queue: res.queue } : w)),
       );
-      notify(`Queued prompt on ${workerId} (${res.queue.length} pending).`);
+      notify(
+        isZh
+          ? `已在 ${workerId} 加入指令队列（待执行 ${res.queue.length} 条）。`
+          : `Queued prompt on ${workerId} (${res.queue.length} pending).`,
+      );
       return;
     }
     setWorkers((prev) =>
@@ -918,7 +977,7 @@ export const ConsoleShell: React.FC = () => {
           : w,
       ),
     );
-    notify(`Queued prompt on ${workerId}.`);
+    notify(isZh ? `已在 ${workerId} 加入指令队列。` : `Queued prompt on ${workerId}.`);
   };
 
   const handleClearWorkerQueue = async (workerId: string) => {
@@ -927,13 +986,13 @@ export const ConsoleShell: React.FC = () => {
       setWorkers((prev) =>
         prev.map((w) => (w.worker_id === workerId ? { ...w, prompt_queue: res.queue } : w)),
       );
-      notify(`Cleared prompt queue on ${workerId}.`);
+      notify(isZh ? `已清空 ${workerId} 的指令队列。` : `Cleared prompt queue on ${workerId}.`);
       return;
     }
     setWorkers((prev) =>
       prev.map((w) => (w.worker_id === workerId ? { ...w, prompt_queue: [] } : w)),
     );
-    notify(`Cleared prompt queue on ${workerId}.`);
+    notify(isZh ? `已清空 ${workerId} 的指令队列。` : `Cleared prompt queue on ${workerId}.`);
   };
 
   const handlePushWorker = async (
@@ -949,12 +1008,20 @@ export const ConsoleShell: React.FC = () => {
     if (apiClient) {
       const res = await apiClient.pushWorker(workerId, pushOpts);
       if (res.status === 'no_changes') {
-        notify(`Worker ${workerId} has no committed changes to push.`);
+        notify(
+          isZh
+            ? `机器 ${workerId} 没有可推送的已提交改动。`
+            : `Worker ${workerId} has no committed changes to push.`,
+        );
       } else {
         notify(
           res.pr_url
-            ? `Pushed ${res.branch ?? 'branch'} and opened PR #${res.pr_number ?? ''}.`
-            : `Pushed ${res.branch ?? 'branch'} (${res.commit_sha?.slice(0, 7) ?? 'ok'}).`,
+            ? isZh
+              ? `已推送 ${res.branch ?? '分支'} 并创建 PR #${res.pr_number ?? ''}。`
+              : `Pushed ${res.branch ?? 'branch'} and opened PR #${res.pr_number ?? ''}.`
+            : isZh
+              ? `已推送 ${res.branch ?? '分支'} (${res.commit_sha?.slice(0, 7) ?? 'ok'})。`
+              : `Pushed ${res.branch ?? 'branch'} (${res.commit_sha?.slice(0, 7) ?? 'ok'}).`,
         );
       }
       return res;
@@ -976,8 +1043,12 @@ export const ConsoleShell: React.FC = () => {
     };
     notify(
       pushOpts.create_pr
-        ? `Pushed ${demoBranch} and opened PR #101.`
-        : `Pushed committed changes to ${demoBranch}.`,
+        ? isZh
+          ? `已推送 ${demoBranch} 并创建 PR #101。`
+          : `Pushed ${demoBranch} and opened PR #101.`
+        : isZh
+          ? `已将已提交改动推送至 ${demoBranch}。`
+          : `Pushed committed changes to ${demoBranch}.`,
     );
     return demoResult;
   };
@@ -1025,13 +1096,27 @@ export const ConsoleShell: React.FC = () => {
             running_machines: Math.max(0, prev.running_machines - 1),
           }));
           if (stopped.last_snapshot_error) {
-            notify(`Stopped ${workerId} (WARNING: snapshot failed — ${stopped.last_snapshot_error})`);
+            notify(
+              isZh
+                ? `已停止 ${workerId}（警告：快照失败 — ${stopped.last_snapshot_error}）`
+                : `Stopped ${workerId} (WARNING: snapshot failed — ${stopped.last_snapshot_error})`,
+            );
           } else {
-            notify(`Stopped ${workerId} (snapshot #${stopped.snapshot_seq}).`);
+            notify(
+              isZh
+                ? `已停止 ${workerId}（快照 #${stopped.snapshot_seq}）。`
+                : `Stopped ${workerId} (snapshot #${stopped.snapshot_seq}).`,
+            );
           }
         })
         .catch((err: unknown) => {
-          notify(err instanceof Error ? err.message : `Failed to stop ${workerId}`);
+          notify(
+            err instanceof Error
+              ? err.message
+              : isZh
+                ? `停止 ${workerId} 失败`
+                : `Failed to stop ${workerId}`,
+          );
         });
       return;
     }
@@ -1045,7 +1130,7 @@ export const ConsoleShell: React.FC = () => {
               gpu_paused: true,
               desktop_available: false,
               hourly_rate_usd: 0,
-              current_task: 'Stopped cleanly after state snapshot',
+              current_task: tx('Stopped cleanly after state snapshot', '状态快照保存后已安全停止'),
             }
           : w,
       ),
@@ -1054,7 +1139,7 @@ export const ConsoleShell: React.FC = () => {
       ...prev,
       running_machines: Math.max(0, prev.running_machines - 1),
     }));
-    notify(`Stopped ${workerId}.`);
+    notify(isZh ? `已停止 ${workerId}。` : `Stopped ${workerId}.`);
   };
 
   const handleResumeWorker = (workerId: string) => {
@@ -1066,11 +1151,17 @@ export const ConsoleShell: React.FC = () => {
           setWorkers((prev) => prev.map((w) => (w.worker_id === workerId ? updated : w)));
           notify(
             updated.state === 'booting'
-              ? `Resuming ${existing.name} from snapshot...`
-              : `Resumed ${existing.name}.`,
+              ? isZh
+                ? `正在从快照恢复 ${existing.name}...`
+                : `Resuming ${existing.name} from snapshot...`
+              : isZh
+                ? `已恢复 ${existing.name}。`
+                : `Resumed ${existing.name}.`,
           );
         })
-        .catch((err: unknown) => notify(err instanceof Error ? err.message : 'Resume failed'));
+        .catch((err: unknown) =>
+          notify(err instanceof Error ? err.message : tx('Resume failed', '恢复失败')),
+        );
       return;
     }
 
@@ -1083,7 +1174,9 @@ export const ConsoleShell: React.FC = () => {
               gpu_paused: false,
               desktop_available: w.spec.display === 'virtual-gui',
               hourly_rate_usd: w.spec.display === 'virtual-gui' ? 1.35 : w.spec.compute === 'gpu-l4' ? 0.98 : 0.18,
-              current_task: `Restored from snapshot #${w.snapshot_seq}`,
+              current_task: isZh
+                ? `已从快照 #${w.snapshot_seq} 恢复`
+                : `Restored from snapshot #${w.snapshot_seq}`,
             }
           : w,
       ),
@@ -1092,7 +1185,7 @@ export const ConsoleShell: React.FC = () => {
       ...prev,
       running_machines: Math.min(prev.max_concurrent_machines, prev.running_machines + 1),
     }));
-    notify(`Resumed ${workerId}.`);
+    notify(isZh ? `已恢复 ${workerId}。` : `Resumed ${workerId}.`);
   };
 
   const handleDeleteWorker = async (workerId: string, opts?: { force?: boolean }) => {
@@ -1102,19 +1195,29 @@ export const ConsoleShell: React.FC = () => {
         setWorkers((prev) => prev.filter((w) => w.worker_id !== workerId));
         notify(
           res.cleanup_verified
-            ? `Deleted worker ${workerId} (instance terminated, volumes verified removed).`
-            : `Deleted worker ${workerId}.`,
+            ? isZh
+              ? `已删除机器 ${workerId}（实例已销毁，磁盘卷已确认清理）。`
+              : `Deleted worker ${workerId} (instance terminated, volumes verified removed).`
+            : isZh
+              ? `已删除机器 ${workerId}。`
+              : `Deleted worker ${workerId}.`,
         );
       } catch (err: unknown) {
         if (err instanceof ApiError && err.status === 409 && err.code === 'unpushed_commits_present') {
           throw err;
         }
-        notify(err instanceof Error ? err.message : `Failed to delete ${workerId}`);
+        notify(
+          err instanceof Error
+            ? err.message
+            : isZh
+              ? `删除 ${workerId} 失败`
+              : `Failed to delete ${workerId}`,
+        );
       }
       return;
     }
     setWorkers((prev) => prev.filter((w) => w.worker_id !== workerId));
-    notify(`Deleted worker ${workerId}.`);
+    notify(isZh ? `已删除机器 ${workerId}。` : `Deleted worker ${workerId}.`);
   };
 
   const handleQuickWorkerPrompt = async (workerId: string, prompt: string) => {
@@ -1139,11 +1242,11 @@ export const ConsoleShell: React.FC = () => {
         timestamp: nowTimeLabel(),
         agent,
         kind: 'message',
-        title: `Follow-up prompt -> ${workerName}`,
+        title: isZh ? `后续指令 -> ${workerName}` : `Follow-up prompt -> ${workerName}`,
         body: trimmed,
       },
     ]);
-    notify(`Dispatched follow-up prompt to ${workerName}.`);
+    notify(isZh ? `已向 ${workerName} 派发后续指令。` : `Dispatched follow-up prompt to ${workerName}.`);
   };
 
   const handleListWorkerArtifacts = async (workerId: string): Promise<ListWorkerArtifactsResponse> => {
@@ -1163,7 +1266,11 @@ export const ConsoleShell: React.FC = () => {
   ): Promise<PullWorkerArtifactResponse> => {
     if (apiClient) {
       const pulled = await apiClient.pullWorkerArtifact(workerId, path, filename);
-      notify(`Pulled artifact ${pulled.filename} from ${workerId}.`);
+      notify(
+        isZh
+          ? `已从 ${workerId} 拉取产物 ${pulled.filename}。`
+          : `Pulled artifact ${pulled.filename} from ${workerId}.`,
+      );
       return pulled;
     }
     const base = filename?.trim() || path.split('/').pop() || 'artifact.bin';
@@ -1175,7 +1282,11 @@ export const ConsoleShell: React.FC = () => {
       content_type: base.endsWith('.png') ? 'image/png' : 'application/octet-stream',
       preview_url: `https://example.invalid/demo/${workerId}/${encodeURIComponent(base)}`,
     };
-    notify(`Pulled artifact ${pulled.filename} from ${workerId}.`);
+    notify(
+      isZh
+        ? `已从 ${workerId} 拉取产物 ${pulled.filename}。`
+        : `Pulled artifact ${pulled.filename} from ${workerId}.`,
+    );
     return pulled;
   };
 
@@ -1190,7 +1301,11 @@ export const ConsoleShell: React.FC = () => {
         extensions: options?.extensions,
         max_files: options?.max_files,
       });
-      notify(`Pulled ${pulled.uploaded.length} artifact(s) from ${pulled.dir} on ${workerId}.`);
+      notify(
+        isZh
+          ? `已从 ${workerId} 的 ${pulled.dir} 拉取 ${pulled.uploaded.length} 个产物。`
+          : `Pulled ${pulled.uploaded.length} artifact(s) from ${pulled.dir} on ${workerId}.`,
+      );
       return pulled;
     }
     const pulled: PullWorkerArtifactsDirResponse = {
@@ -1199,7 +1314,7 @@ export const ConsoleShell: React.FC = () => {
       uploaded: [],
       errors: [],
     };
-    notify(`Pulled folder ${dir} from ${workerId}.`);
+    notify(isZh ? `已从 ${workerId} 拉取目录 ${dir}。` : `Pulled folder ${dir} from ${workerId}.`);
     return pulled;
   };
 
@@ -1211,8 +1326,12 @@ export const ConsoleShell: React.FC = () => {
       const synced = await apiClient.syncWorker(workerId, { mode });
       notify(
         synced.conflict
-          ? `Sync conflict on ${workerId}: ${synced.message ?? 'working tree conflict'}`
-          : `Synced (${synced.mode ?? mode}) on ${workerId}.`,
+          ? isZh
+            ? `${workerId} 同步冲突：${synced.message ?? '工作树存在冲突'}`
+            : `Sync conflict on ${workerId}: ${synced.message ?? 'working tree conflict'}`
+          : isZh
+            ? `已在 ${workerId} 完成同步（${synced.mode ?? mode}）。`
+            : `Synced (${synced.mode ?? mode}) on ${workerId}.`,
       );
       return synced;
     }
@@ -1226,7 +1345,7 @@ export const ConsoleShell: React.FC = () => {
       rebased: mode === 'rebase',
       message: mode === 'merge' ? 'Merged latest origin/main' : 'Fetched latest origin/main',
     };
-    notify(`Synced (${mode}) on ${workerId}.`);
+    notify(isZh ? `已在 ${workerId} 完成同步（${mode}）。` : `Synced (${mode}) on ${workerId}.`);
     return simulated;
   };
 
@@ -1240,7 +1359,15 @@ export const ConsoleShell: React.FC = () => {
             : w,
         ),
       );
-      notify(res.interrupted ? `Interrupted active turn on ${workerId}.` : `No active turn running on ${workerId}.`);
+      notify(
+        res.interrupted
+          ? isZh
+            ? `已中断 ${workerId} 上的运行轮次。`
+            : `Interrupted active turn on ${workerId}.`
+          : isZh
+            ? `${workerId} 当前没有正在运行的轮次。`
+            : `No active turn running on ${workerId}.`,
+      );
       return res;
     }
     setWorkers((prev) =>
@@ -1248,7 +1375,7 @@ export const ConsoleShell: React.FC = () => {
         w.worker_id === workerId ? { ...w, active_turn: false, active_prompt: null } : w,
       ),
     );
-    notify(`Interrupted active turn on ${workerId}.`);
+    notify(isZh ? `已中断 ${workerId} 上的运行轮次。` : `Interrupted active turn on ${workerId}.`);
     return { worker_id: workerId, interrupted: true, active_turn: false, queue_depth: 0 };
   };
 
@@ -1256,7 +1383,7 @@ export const ConsoleShell: React.FC = () => {
     const trimmed = prompt.trim();
     if (apiClient) {
       const res = await apiClient.steerWorker(workerId, trimmed);
-      notify(`Steered ${workerId} onto new direction.`);
+      notify(isZh ? `已引导 ${workerId} 转向新任务。` : `Steered ${workerId} onto new direction.`);
       return res;
     }
     setWorkers((prev) =>
@@ -1271,7 +1398,7 @@ export const ConsoleShell: React.FC = () => {
           : w,
       ),
     );
-    notify(`Steered ${workerId} onto new direction.`);
+    notify(isZh ? `已引导 ${workerId} 转向新任务。` : `Steered ${workerId} onto new direction.`);
     return { worker_id: workerId, steered: true, interrupted: true };
   };
 
@@ -1289,7 +1416,11 @@ export const ConsoleShell: React.FC = () => {
             : w,
         ),
       );
-      notify(`Extended ${workerId} deadline (+${addMinutes}m).`);
+      notify(
+        isZh
+          ? `已将 ${workerId} 的到期时间延长 +${addMinutes} 分钟。`
+          : `Extended ${workerId} deadline (+${addMinutes}m).`,
+      );
       return;
     }
     setWorkers((prev) =>
@@ -1300,7 +1431,11 @@ export const ConsoleShell: React.FC = () => {
         return { ...w, deadline_at: nextIso, ttl_warning_sent_at: undefined };
       }),
     );
-    notify(`Extended ${workerId} deadline (+${addMinutes}m).`);
+    notify(
+      isZh
+        ? `已将 ${workerId} 的到期时间延长 +${addMinutes} 分钟。`
+        : `Extended ${workerId} deadline (+${addMinutes}m).`,
+    );
   };
 
   const handleEmergencyStopAll = () => {
@@ -1311,12 +1446,12 @@ export const ConsoleShell: React.FC = () => {
         gpu_paused: true,
         desktop_available: false,
         hourly_rate_usd: 0,
-        current_task: 'Stopped via Stop All · State saved safely',
+        current_task: tx('Stopped via Stop All · State saved safely', '已全部紧急停止 · 状态已安全保存'),
       })),
     );
     setBudget((prev) => ({ ...prev, running_machines: 0 }));
     if (apiClient) void apiClient.emergencyStopAll();
-    notify('All running machines stopped ($0.00/h compute).');
+    notify(tx('All running machines stopped ($0.00/h compute).', '已停止所有运行中的机器（当前算力费率 $0.00/h）。'));
   };
 
   const handleSpawnWorker = async (input: SpawnWorkerInput) => {
@@ -1325,9 +1460,9 @@ export const ConsoleShell: React.FC = () => {
         const created = await apiClient.spawnWorker(input);
         setWorkers((prev) => [created, ...prev]);
         setBudget((prev) => ({ ...prev, running_machines: prev.running_machines + 1 }));
-        notify(`Launched ${created.name}.`);
+        notify(isZh ? `已启动 ${created.name}。` : `Launched ${created.name}.`);
       } catch (err: unknown) {
-        notify(err instanceof Error ? err.message : 'Failed to launch cloud agent');
+        notify(err instanceof Error ? err.message : tx('Failed to launch cloud agent', '启动云端智能体失败'));
       }
       return;
     }
@@ -1403,7 +1538,7 @@ export const ConsoleShell: React.FC = () => {
       session_id: `ses_${Math.random().toString(16).slice(2, 7)}`,
       load_session_supported: true,
       snapshot_seq: 1,
-      current_task: 'Workspace ready for instructions',
+      current_task: tx('Workspace ready for instructions', '工作区已就绪，等待指令'),
       uptime_minutes: 1,
       gpu_paused: false,
       desktop_available: input.display === 'virtual-gui',
@@ -1415,7 +1550,7 @@ export const ConsoleShell: React.FC = () => {
       ...prev,
       running_machines: Math.min(prev.max_concurrent_machines, prev.running_machines + 1),
     }));
-    notify(`Launched ${created.name} (${input.preset}).`);
+    notify(isZh ? `已启动 ${created.name}（${input.preset}）。` : `Launched ${created.name} (${input.preset}).`);
   };
 
   const handleResolveApproval = (requestId: string, decision: 'approved' | 'rejected') => {
@@ -1440,7 +1575,7 @@ export const ConsoleShell: React.FC = () => {
                 state: 'running',
                 gpu_paused: false,
                 desktop_available: w.spec.display === 'virtual-gui',
-                current_task: 'Approved · Resuming work',
+                current_task: tx('Approved · Resuming work', '已批准 · 正在恢复执行'),
               }
             : w,
         ),
@@ -1449,7 +1584,13 @@ export const ConsoleShell: React.FC = () => {
     if (apiClient && target) {
       void apiClient.resolveApproval(target.worker_id, requestId, decision);
     }
-    notify(`Request ${decision}.`);
+    notify(
+      isZh
+        ? decision === 'approved'
+          ? '审批请求已批准。'
+          : '审批请求已拒绝。'
+        : `Request ${decision}.`,
+    );
   };
 
   const handleExportCheckpoint = (
@@ -1464,9 +1605,15 @@ export const ConsoleShell: React.FC = () => {
           setCheckpoints((prev) =>
             prev.map((cp) => (cp.checkpoint_id === checkpointId ? { ...cp, exported_prs: exports } : cp)),
           );
-          notify(`Exported ${checkpointId} to GitHub PRs.`);
+          notify(
+            isZh
+              ? `已将检查点 ${checkpointId} 导出至 GitHub PR。`
+              : `Exported ${checkpointId} to GitHub PRs.`,
+          );
         })
-        .catch((err: unknown) => notify(err instanceof Error ? err.message : 'Export failed'));
+        .catch((err: unknown) =>
+          notify(err instanceof Error ? err.message : tx('Export failed', '导出失败')),
+        );
       return;
     }
 
@@ -1483,7 +1630,11 @@ export const ConsoleShell: React.FC = () => {
     setCheckpoints((prev) =>
       prev.map((cp) => (cp.checkpoint_id === checkpointId ? { ...cp, exported_prs: simulated } : cp)),
     );
-    notify(`Exported ${checkpointId} across ${simulated.length} repository PR(s).`);
+    notify(
+      isZh
+        ? `已将 ${checkpointId} 导出至 ${simulated.length} 个仓库 PR。`
+        : `Exported ${checkpointId} across ${simulated.length} repository PR(s).`,
+    );
   };
 
   const handleSimulateBudgetLevel = (pct: number) => {
@@ -1503,82 +1654,86 @@ export const ConsoleShell: React.FC = () => {
           gpu_paused: true,
           desktop_available: false,
           hourly_rate_usd: 0,
-          current_task: 'Auto-stopped at 100% monthly budget cap',
+          current_task: tx('Auto-stopped at 100% monthly budget cap', '达到 100% 月度预算上限已自动停机'),
         })),
       );
     }
   };
 
+  type SidebarNavGroup = 'WORKSPACE' | 'INFRASTRUCTURE' | 'ACCOUNT';
+
   type SidebarNavItem = {
     id: ConsoleTab | 'docs';
-    group: 'WORKSPACE' | 'INFRASTRUCTURE' | 'ACCOUNT';
+    group: SidebarNavGroup;
     label: string;
     icon: React.ReactNode;
     badge?: number;
+  };
+
+  const navGroupLabels: Record<SidebarNavGroup, string> = {
+    WORKSPACE: tx('WORKSPACE', '工作区'),
+    INFRASTRUCTURE: tx('INFRASTRUCTURE', '基础设施'),
+    ACCOUNT: tx('ACCOUNT', '账户'),
   };
 
   const navItems: SidebarNavItem[] = [
     {
       id: 'studio',
       group: 'WORKSPACE',
-      label: 'Studio',
+      label: tx('Studio', '工作室'),
       icon: <Sparkles className="w-4 h-4" />,
       badge: projectApprovals.filter((a) => a.status === 'pending').length || undefined,
     },
     {
       id: 'board',
       group: 'WORKSPACE',
-      label: 'Board',
+      label: tx('Board', '任务看板'),
       icon: <ClipboardList className="w-4 h-4" />,
     },
     {
       id: 'showcase',
       group: 'WORKSPACE',
-      label: 'Showcase',
+      label: tx('Showcase', '公开展示'),
       icon: <Globe className="w-4 h-4" />,
     },
     {
       id: 'repos',
       group: 'INFRASTRUCTURE',
-      label: 'Repos',
+      label: tx('Repos', '代码仓库'),
       icon: <FolderGit2 className="w-4 h-4" />,
       badge: activeProject?.repos.length || undefined,
     },
     {
       id: 'connectors',
       group: 'INFRASTRUCTURE',
-      label: 'Tools / Connectors',
+      label: tx('Tools / Connectors', '工具代理'),
       icon: <Wrench className="w-4 h-4" />,
     },
     {
       id: 'checkpoints',
       group: 'INFRASTRUCTURE',
-      label: 'Checkpoints',
+      label: tx('Checkpoints', '检查点'),
       icon: <Layers className="w-4 h-4" />,
       badge: projectCheckpoints.length || undefined,
     },
     {
       id: 'settings',
       group: 'ACCOUNT',
-      label: 'Billing & Settings',
+      label: tx('Billing & Settings', '预算与设置'),
       icon: <Sliders className="w-4 h-4" />,
     },
     {
       id: 'docs',
       group: 'ACCOUNT',
-      label: 'Docs & CLI',
+      label: tx('Docs & CLI', '文档与 CLI'),
       icon: <BookOpen className="w-4 h-4" />,
     },
   ];
 
-  const navGroups: Array<'WORKSPACE' | 'INFRASTRUCTURE' | 'ACCOUNT'> = [
-    'WORKSPACE',
-    'INFRASTRUCTURE',
-    'ACCOUNT',
-  ];
+  const navGroups: SidebarNavGroup[] = ['WORKSPACE', 'INFRASTRUCTURE', 'ACCOUNT'];
 
   const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
-  const currentTabLabel = navItems.find((i) => i.id === activeTab)?.label ?? 'Studio';
+  const currentTabLabel = navItems.find((i) => i.id === activeTab)?.label ?? tx('Studio', '工作室');
 
   return (
     <div className="min-h-screen bg-[#07090D] text-slate-100 flex flex-col lg:flex-row">
@@ -1592,7 +1747,7 @@ export const ConsoleShell: React.FC = () => {
           <div className="px-1">
             <ExoRigWordmark
               size="sm"
-              subtitle={tenantProfile.name || budget.tenant_name || 'Workspace'}
+              subtitle={tenantProfile.name || budget.tenant_name || tx('Workspace', '工作空间')}
             />
           </div>
 
@@ -1600,7 +1755,7 @@ export const ConsoleShell: React.FC = () => {
           <div className="space-y-2">
             <div className="flex items-center justify-between px-1">
               <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                Projects ({projects.length})
+                {isZh ? `项目 (${projects.length})` : `Projects (${projects.length})`}
               </span>
               <button
                 type="button"
@@ -1608,21 +1763,23 @@ export const ConsoleShell: React.FC = () => {
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
               >
                 <Plus className="w-3 h-3" />
-                New Project
+                {tx('New Project', '新建项目')}
               </button>
             </div>
 
             <div className="exorig-well rounded-md p-2 space-y-2">
               {projects.length > 0 ? (
                 <select
-                  aria-label="Switch active project"
+                  aria-label={tx('Switch active project', '切换当前项目')}
                   value={activeProject?.project_id ?? ''}
                   onChange={(e) => setActiveProjectId(e.target.value)}
                   className="w-full bg-[#0E1218] border border-white/[0.09] rounded-md px-2.5 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
                 >
                   {projects.map((p) => (
                     <option key={p.project_id} value={p.project_id}>
-                      {p.name} ({p.repos.length} {p.repos.length === 1 ? 'repo' : 'repos'})
+                      {isZh
+                        ? `${p.name} (${p.repos.length} 个仓库)`
+                        : `${p.name} (${p.repos.length} ${p.repos.length === 1 ? 'repo' : 'repos'})`}
                     </option>
                   ))}
                 </select>
@@ -1632,20 +1789,24 @@ export const ConsoleShell: React.FC = () => {
                   onClick={() => setNewProjectOpen(true)}
                   className="w-full py-1.5 px-2.5 rounded-md border border-dashed border-white/[0.12] hover:border-cyan-400/50 text-xs text-slate-400 hover:text-cyan-300 transition cursor-pointer"
                 >
-                  + Create your first project
+                  {tx('+ Create your first project', '+ 创建你的第一个项目')}
                 </button>
               )}
 
               {isDemo && (
                 <div className="pt-1.5 border-t border-white/[0.06]">
                   <select
-                    aria-label="Switch sandbox workspace"
+                    aria-label={tx('Switch sandbox workspace', '切换沙箱工作空间')}
                     value={session.user.tenant_id}
                     onChange={(e) => switchDemoTenant(e.target.value)}
                     className="w-full bg-[#0E1218] border border-white/[0.08] rounded px-2 py-1 text-[11px] font-mono text-amber-300 focus:outline-none focus:border-cyan-400/70"
                   >
-                    <option value="tenant-alpha">Demo: Alpha (57% spend)</option>
-                    <option value="tenant-beta">Demo: Beta (84% warning)</option>
+                    <option value="tenant-alpha">
+                      {tx('Demo: Alpha (57% spend)', '演示：Alpha（已用 57%）')}
+                    </option>
+                    <option value="tenant-beta">
+                      {tx('Demo: Beta (84% warning)', '演示：Beta（84% 预警）')}
+                    </option>
                   </select>
                 </div>
               )}
@@ -1654,11 +1815,11 @@ export const ConsoleShell: React.FC = () => {
 
           {/* Grouped Navigation with Shared-Element Sliding Capsule (C1) */}
           <LayoutGroup id="console-sidebar-nav">
-            <nav aria-label="Workspace sections" className="space-y-4">
+            <nav aria-label={tx('Workspace sections', '工作区导航')} className="space-y-4">
               {navGroups.map((group) => (
                 <div key={group} className="space-y-1">
                   <div className="px-1.5 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                    {group}
+                    {navGroupLabels[group]}
                   </div>
                   <div className="space-y-0.5">
                     {navItems
@@ -1732,7 +1893,7 @@ export const ConsoleShell: React.FC = () => {
                     runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
                   }`}
                 />
-                {runningWorkers.length} running
+                {isZh ? `${runningWorkers.length} 台运行中` : `${runningWorkers.length} running`}
               </span>
               <span className="text-cyan-300">${liveBurnRateUsdPerHour.toFixed(2)}/h</span>
             </div>
@@ -1763,7 +1924,7 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={logout}
-              title="Sign out"
+              title={tx('Sign out', '退出登录')}
               className="p-1.5 rounded-md text-slate-400 hover:text-rose-300 hover:bg-white/[0.05] transition cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -1800,10 +1961,10 @@ export const ConsoleShell: React.FC = () => {
               className={`h-2 w-2 rounded-full shrink-0 ${
                 runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400/60'
               }`}
-              title="Live control stream"
+              title={tx('Live control stream', '实时控制流')}
             />
             <h1 className="text-xs sm:text-sm font-semibold text-white tracking-tight">
-              {activeProject ? activeProject.name : 'Workspace'}
+              {activeProject ? activeProject.name : tx('Workspace', '工作空间')}
               <span className="text-slate-500 font-normal"> / {currentTabLabel}</span>
             </h1>
 
@@ -1825,7 +1986,7 @@ export const ConsoleShell: React.FC = () => {
               className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-white/[0.09] bg-[#080A0F] hover:border-white/[0.18] text-slate-400 hover:text-slate-200 text-xs transition cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden sm:inline">Search</span>
+              <span className="hidden sm:inline">{tx('Search', '搜索')}</span>
               <kbd className="px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-slate-300">
                 ⌘K
               </kbd>
@@ -1839,7 +2000,7 @@ export const ConsoleShell: React.FC = () => {
                 data-testid="header-open-showcase-link"
                 className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 text-xs font-medium transition"
               >
-                Open Showcase
+                {tx('Open Showcase', '打开公开展示')}
                 <ArrowUpRight className="w-3.5 h-3.5 text-cyan-400" />
               </a>
             )}
@@ -1852,7 +2013,7 @@ export const ConsoleShell: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/30 bg-amber-500/[0.08] text-amber-200 text-xs font-mono cursor-pointer"
               >
                 {isDemo ? <ToggleLeft className="w-3.5 h-3.5 text-amber-400" /> : <ToggleRight className="w-3.5 h-3.5 text-emerald-400" />}
-                {isDemo ? 'Local Demo' : 'Live Mode'}
+                {isDemo ? tx('Local Demo', '本地演示') : tx('Live Mode', '在线模式')}
               </button>
             )}
 
@@ -1862,10 +2023,12 @@ export const ConsoleShell: React.FC = () => {
               className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
-              Docs &amp; CLI
+              {tx('Docs & CLI', '文档与 CLI')}
             </button>
 
             <GitHubRepoLink compactLabelOnMobile />
+
+            <LanguageToggle compact />
 
             <button
               type="button"
@@ -1877,7 +2040,7 @@ export const ConsoleShell: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-semibold transition cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              Spawn Machine
+              {tx('Spawn Machine', '启动云主机')}
             </button>
 
             <button
@@ -1886,7 +2049,7 @@ export const ConsoleShell: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/[0.08] hover:bg-rose-500/[0.16] border border-rose-500/30 hover:border-rose-500/45 text-rose-300 text-xs font-medium transition cursor-pointer"
             >
               <OctagonAlert className="w-3.5 h-3.5" />
-              Stop All
+              {tx('Stop All', '全部停止')}
             </button>
           </div>
         </header>
@@ -1912,9 +2075,13 @@ export const ConsoleShell: React.FC = () => {
           {showGettingStarted && activeTab === 'studio' && (
             <div className="exorig-panel rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold tracking-tight text-white">Getting Started with Your Workspace</div>
+                <div className="text-xs font-semibold tracking-tight text-white">
+                  {tx('Getting Started with Your Workspace', '快速开始使用工作空间')}
+                </div>
                 <span className="text-[11px] font-mono tabular-nums text-cyan-400">
-                  {[hasAnyCredential, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3 complete
+                  {isZh
+                    ? `已完成 ${[hasAnyCredential, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3`
+                    : `${[hasAnyCredential, hasProjectWithRepo, hasAnyWorker].filter(Boolean).length} / 3 complete`}
                 </span>
               </div>
 
@@ -1931,8 +2098,12 @@ export const ConsoleShell: React.FC = () => {
                       <Circle className="w-4 h-4 text-slate-600 shrink-0" />
                     )}
                     <div>
-                      <div className="text-xs font-medium text-white">1. Connect an AI Account</div>
-                      <div className="text-[11px] text-slate-500">Subscription or API Key</div>
+                      <div className="text-xs font-medium text-white">
+                        {tx('1. Connect an AI Account', '1. 连接 AI 账号')}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {tx('Subscription or API Key', '订阅账号或 API 密钥')}
+                      </div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1950,8 +2121,12 @@ export const ConsoleShell: React.FC = () => {
                       <Circle className="w-4 h-4 text-slate-600 shrink-0" />
                     )}
                     <div>
-                      <div className="text-xs font-medium text-white">2. Create Project &amp; Repos</div>
-                      <div className="text-[11px] text-slate-500">Mount 1..N Git repositories</div>
+                      <div className="text-xs font-medium text-white">
+                        {tx('2. Create Project & Repos', '2. 创建项目与仓库')}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {tx('Mount 1..N Git repositories', '挂载 1..N 个 Git 仓库')}
+                      </div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -1969,8 +2144,12 @@ export const ConsoleShell: React.FC = () => {
                       <Circle className="w-4 h-4 text-slate-600 shrink-0" />
                     )}
                     <div>
-                      <div className="text-xs font-medium text-white">3. Launch your first Agent</div>
-                      <div className="text-[11px] text-slate-500">Code CPU, GPU Render, or Desktop</div>
+                      <div className="text-xs font-medium text-white">
+                        {tx('3. Launch your first Agent', '3. 启动首个智能体')}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {tx('Code CPU, GPU Render, or Desktop', '代码 CPU、GPU 渲染或远程桌面')}
+                      </div>
                     </div>
                   </div>
                   <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -2026,7 +2205,11 @@ export const ConsoleShell: React.FC = () => {
                           );
                           const st = await apiClient.getBoardState(pid);
                           setStudioBoardState(st);
-                          notify(`Dispatched task ${res.task.task_id} to Foreman board.`);
+                          notify(
+                            isZh
+                              ? `已向总控看板派发任务 ${res.task.task_id}。`
+                              : `Dispatched task ${res.task.task_id} to Foreman board.`,
+                          );
                         } else {
                           const res = await apiClient.postBoardEvent(pid, {
                             type: 'note',
@@ -2035,7 +2218,12 @@ export const ConsoleShell: React.FC = () => {
                           setStudioBoardEvents((prev) =>
                             prev.some((e) => e.seq === res.event.seq) ? prev : [...prev, res.event],
                           );
-                          notify('Sent directive to Foreman via project board.');
+                          notify(
+                            tx(
+                              'Sent directive to Foreman via project board.',
+                              '已通过项目看板向总控发送指令。',
+                            ),
+                          );
                         }
                         return;
                       }
@@ -2048,7 +2236,11 @@ export const ConsoleShell: React.FC = () => {
                         message,
                       };
                       setStudioBoardEvents((prev) => [...prev, demoEv]);
-                      notify(asTask ? 'Dispatched task to Foreman board.' : 'Sent message to Foreman.');
+                      notify(
+                        asTask
+                          ? tx('Dispatched task to Foreman board.', '已向总控看板派发任务。')
+                          : tx('Sent message to Foreman.', '已向总控发送消息。'),
+                      );
                     }}
                     onPauseRound={async () => {
                       const pid = activeProject?.project_id;
@@ -2058,7 +2250,7 @@ export const ConsoleShell: React.FC = () => {
                         const st = await apiClient.getBoardState(pid);
                         setStudioBoardState(st);
                       }
-                      notify('Paused current project board round.');
+                      notify(tx('Paused current project board round.', '已暂停当前项目看板轮次。'));
                     }}
                     onOpenBoard={() => setActiveTab('board')}
                     onResolveApproval={handleResolveApproval}
@@ -2130,7 +2322,7 @@ export const ConsoleShell: React.FC = () => {
               onPostBoardNote={async (pid, message): Promise<BoardEvent> => {
                 if (apiClient) {
                   const res = await apiClient.postBoardEvent(pid, { type: 'note', message });
-                  notify('Posted note to project board.');
+                  notify(tx('Posted note to project board.', '已向项目看板发布备注。'));
                   return res.event;
                 }
                 return {
@@ -2145,7 +2337,7 @@ export const ConsoleShell: React.FC = () => {
               onCreateTask={async (pid, input): Promise<BoardTask> => {
                 if (apiClient) {
                   const res = await apiClient.createBoardTask(pid, input);
-                  notify(`Created task ${res.task.task_id}.`);
+                  notify(isZh ? `已创建任务 ${res.task.task_id}。` : `Created task ${res.task.task_id}.`);
                   return res.task;
                 }
                 return {
@@ -2167,8 +2359,12 @@ export const ConsoleShell: React.FC = () => {
                   });
                   notify(
                     opts?.revision && decision === 'approved'
-                      ? `Task ${taskId} approved (rev #${opts.revision}).`
-                      : `Task ${taskId} ${decision}.`,
+                      ? isZh
+                        ? `已批准任务 ${taskId}（修订 #${opts.revision}）。`
+                        : `Task ${taskId} approved (rev #${opts.revision}).`
+                      : isZh
+                        ? `任务 ${taskId} 状态已更新为 ${decision}。`
+                        : `Task ${taskId} ${decision}.`,
                   );
                   return res.task;
                 }
@@ -2177,13 +2373,13 @@ export const ConsoleShell: React.FC = () => {
               onManageRound={async (pid, input: { action: BoardRoundAction; budget_usd?: number; note?: string }) => {
                 if (apiClient) {
                   await apiClient.manageBoardRound(pid, input);
-                  notify(`Round updated (${input.action}).`);
+                  notify(isZh ? `轮次已更新（${input.action}）。` : `Round updated (${input.action}).`);
                 }
               }}
               onReleaseLock={async (pid, path) => {
                 if (apiClient) {
                   await apiClient.releaseBoardLocks(pid, { paths: [path] });
-                  notify(`Released lock on ${path}.`);
+                  notify(isZh ? `已释放 ${path} 的文件锁。` : `Released lock on ${path}.`);
                 }
               }}
               onFetchAccountOverview={async (): Promise<AccountOverviewResponse> => {
@@ -2250,7 +2446,11 @@ export const ConsoleShell: React.FC = () => {
                 if (apiClient) {
                   const res = await apiClient.updateShowcaseProfile(patch);
                   if (res.profile?.handle) setShowcaseHandle(res.profile.handle);
-                  notify(`Saved showcase profile (@${res.profile.handle}).`);
+                  notify(
+                    isZh
+                      ? `已保存公开展示主页资料（@${res.profile.handle}）。`
+                      : `Saved showcase profile (@${res.profile.handle}).`,
+                  );
                   return res;
                 }
                 const h = patch.handle || 'studio';
@@ -2268,7 +2468,12 @@ export const ConsoleShell: React.FC = () => {
               }}
               onUploadProfileAsset={async (slot, file) => {
                 if (!apiClient) {
-                  throw new Error('Profile image upload requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Profile image upload requires a live ExoRig workspace connection.',
+                      '上传主页图片需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const ct = file.type || 'image/png';
                 const presigned = await apiClient.presignShowcaseProfileAsset({
@@ -2288,15 +2493,20 @@ export const ConsoleShell: React.FC = () => {
                   content_type: presigned.content_type || ct,
                   size_bytes: file.size,
                 });
-                notify(`Updated showcase ${slot}.`);
+                notify(isZh ? `已更新公开展示 ${slot}。` : `Updated showcase ${slot}.`);
                 return updated;
               }}
               onDeleteProfileAsset={async (slot) => {
                 if (!apiClient) {
-                  throw new Error('Profile image removal requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Profile image removal requires a live ExoRig workspace connection.',
+                      '移除主页图片需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const updated = await apiClient.deleteShowcaseProfileAsset(slot);
-                notify(`Removed showcase ${slot}.`);
+                notify(isZh ? `已移除公开展示 ${slot}。` : `Removed showcase ${slot}.`);
                 return updated;
               }}
               onSaveProjectShowcase={async (pid, patch) => {
@@ -2304,8 +2514,12 @@ export const ConsoleShell: React.FC = () => {
                   const saved = await apiClient.upsertProjectShowcase(pid, patch);
                   notify(
                     saved.published
-                      ? `Published ${saved.title} to your public showcase.`
-                      : `Saved showcase settings for ${saved.title}.`,
+                      ? isZh
+                        ? `已将 ${saved.title} 发布到公开展示。`
+                        : `Published ${saved.title} to your public showcase.`
+                      : isZh
+                        ? `已保存 ${saved.title} 的公开展示配置。`
+                        : `Saved showcase settings for ${saved.title}.`,
                   );
                   return saved;
                 }
@@ -2327,7 +2541,12 @@ export const ConsoleShell: React.FC = () => {
               }}
               onUploadMedia={async (pid, file, opts) => {
                 if (!apiClient) {
-                  throw new Error('Media upload requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Media upload requires a live ExoRig workspace connection.',
+                      '上传媒体文件需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const ct = file.type || 'application/octet-stream';
                 const presigned = await apiClient.presignShowcaseMedia(pid, {
@@ -2350,36 +2569,51 @@ export const ConsoleShell: React.FC = () => {
                   caption: opts.caption,
                   set_as_cover: opts.set_cover,
                 });
-                notify(`Uploaded showcase media ${file.name}.`);
+                notify(isZh ? `已上传公开展示媒体 ${file.name}。` : `Uploaded showcase media ${file.name}.`);
                 return reg.showcase ?? (await apiClient.getProjectShowcase(pid));
               }}
               onReorderMedia={async (pid, mediaIds) => {
                 if (!apiClient) {
-                  throw new Error('Reordering media requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Reordering media requires a live ExoRig workspace connection.',
+                      '调整媒体排序需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const saved = await apiClient.reorderShowcaseMedia(pid, mediaIds);
-                notify('Updated media gallery order.');
+                notify(tx('Updated media gallery order.', '已更新媒体画廊排序。'));
                 return saved;
               }}
               onApproveMedia={async (pid, mediaId) => {
                 if (!apiClient) {
-                  throw new Error('Approving drafts requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Approving drafts requires a live ExoRig workspace connection.',
+                      '审核草稿需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const res = await apiClient.updateShowcaseMedia(pid, mediaId, {
                   status: 'published',
                 });
-                notify('Approved and published showcase media.');
+                notify(tx('Approved and published showcase media.', '已批准并发布公开展示媒体。'));
                 return res.showcase ?? (await apiClient.getProjectShowcase(pid));
               }}
               onDeleteMedia={async (pid, mediaId) => {
                 if (apiClient) {
                   await apiClient.deleteShowcaseMedia(pid, mediaId);
-                  notify('Removed showcase media.');
+                  notify(tx('Removed showcase media.', '已移除公开展示媒体。'));
                 }
               }}
               onUploadRelease={async (pid, file, opts) => {
                 if (!apiClient) {
-                  throw new Error('Release upload requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Release upload requires a live ExoRig workspace connection.',
+                      '上传发布包需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const ct = file.type || 'application/octet-stream';
                 const presigned = await apiClient.presignShowcaseRelease(pid, {
@@ -2404,45 +2638,64 @@ export const ConsoleShell: React.FC = () => {
                   size_bytes: file.size,
                   release_notes: opts.release_notes,
                 });
-                notify(`Published release v${opts.version} (${opts.platform}).`);
+                notify(
+                  isZh
+                    ? `已发布版本 v${opts.version}（${opts.platform}）。`
+                    : `Published release v${opts.version} (${opts.platform}).`,
+                );
                 return reg.showcase ?? (await apiClient.getProjectShowcase(pid));
               }}
               onApproveRelease={async (pid, releaseId) => {
                 if (!apiClient) {
-                  throw new Error('Approving drafts requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Approving drafts requires a live ExoRig workspace connection.',
+                      '审核草稿需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const res = await apiClient.updateShowcaseRelease(pid, releaseId, {
                   status: 'published',
                 });
-                notify('Approved and published showcase release.');
+                notify(tx('Approved and published showcase release.', '已批准并发布公开展示版本。'));
                 return res.showcase ?? (await apiClient.getProjectShowcase(pid));
               }}
               onDeleteRelease={async (pid, releaseId) => {
                 if (apiClient) {
                   await apiClient.deleteShowcaseRelease(pid, releaseId);
-                  notify('Removed showcase release.');
+                  notify(tx('Removed showcase release.', '已移除公开展示版本。'));
                 }
               }}
               onCreatePost={async (pid, input) => {
                 if (!apiClient) {
-                  throw new Error('Creating updates requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Creating updates requires a live ExoRig workspace connection.',
+                      '发布动态需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const res = await apiClient.createShowcasePost(pid, input);
-                notify(`Saved update "${res.post.title}".`);
+                notify(isZh ? `已保存动态“${res.post.title}”。` : `Saved update "${res.post.title}".`);
                 return res;
               }}
               onUpdatePost={async (pid, postId, patch) => {
                 if (!apiClient) {
-                  throw new Error('Updating posts requires a live ExoRig workspace connection.');
+                  throw new Error(
+                    tx(
+                      'Updating posts requires a live ExoRig workspace connection.',
+                      '更新动态需要连接在线 ExoRig 工作空间。',
+                    ),
+                  );
                 }
                 const res = await apiClient.updateShowcasePost(pid, postId, patch);
-                notify(`Updated "${res.post.title}".`);
+                notify(isZh ? `已更新“${res.post.title}”。` : `Updated "${res.post.title}".`);
                 return res;
               }}
               onDeletePost={async (pid, postId) => {
                 if (apiClient) {
                   await apiClient.deleteShowcasePost(pid, postId);
-                  notify('Removed update post.');
+                  notify(tx('Removed update post.', '已删除动态文章。'));
                 }
               }}
             />
@@ -2462,11 +2715,11 @@ export const ConsoleShell: React.FC = () => {
               onCreateConnector={async (input: CreateConnectorInput): Promise<ConnectorRecord> => {
                 if (apiClient) {
                   const created = await apiClient.createConnector(input);
-                  notify(`Saved connector ${created.name}.`);
+                  notify(isZh ? `已保存工具代理 ${created.name}。` : `Saved connector ${created.name}.`);
                   return created;
                 }
                 const hint = `••••${input.secret.slice(-4)}`;
-                notify(`Saved connector ${input.name} (demo).`);
+                notify(isZh ? `已保存工具代理 ${input.name}（演示）。` : `Saved connector ${input.name} (demo).`);
                 return {
                   name: input.name,
                   template: input.template,
@@ -2488,10 +2741,10 @@ export const ConsoleShell: React.FC = () => {
               ): Promise<ConnectorRecord> => {
                 if (apiClient) {
                   const updated = await apiClient.updateConnector(name, input);
-                  notify(`Updated connector ${updated.name}.`);
+                  notify(isZh ? `已更新工具代理 ${updated.name}。` : `Updated connector ${updated.name}.`);
                   return updated;
                 }
-                notify(`Updated connector ${name} (demo).`);
+                notify(isZh ? `已更新工具代理 ${name}（演示）。` : `Updated connector ${name} (demo).`);
                 return {
                   name,
                   template: 'custom',
@@ -2510,7 +2763,7 @@ export const ConsoleShell: React.FC = () => {
                 if (apiClient) {
                   await apiClient.deleteConnector(name);
                 }
-                notify(`Deleted connector ${name}.`);
+                notify(isZh ? `已删除工具代理 ${name}。` : `Deleted connector ${name}.`);
               }}
               onFetchAudit={async (name: string, limit = 50): Promise<ConnectorAuditEntry[]> => {
                 if (apiClient) return apiClient.getConnectorAudit(name, limit);
@@ -2600,12 +2853,12 @@ export const ConsoleShell: React.FC = () => {
         onNewProject={() => setNewProjectOpen(true)}
         onCopyCliInstall={() => {
           void navigator.clipboard?.writeText('curl -fsSL https://exorig.dev/install.sh | sh');
-          notify('Copied CLI install command to clipboard.');
+          notify(tx('Copied CLI install command to clipboard.', '已将 CLI 安装命令复制到剪贴板。'));
         }}
         workers={projectWorkers}
         onInspectWorker={(wid) => {
           setActiveTab('studio');
-          notify(`Focused machine ${wid} in Studio.`);
+          notify(isZh ? `已在工作室中定位机器 ${wid}。` : `Focused machine ${wid} in Studio.`);
         }}
       />
     </div>

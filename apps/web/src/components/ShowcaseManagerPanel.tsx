@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { DURATION_PANEL, EXORIG_EASE } from './MotionPrimitives';
+import { useI18n } from '../i18n/I18nContext';
 import {
   ArrowLeft,
   ArrowRight,
@@ -167,6 +168,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
   onUpdatePost,
   onDeletePost,
 }) => {
+  const { tx } = useI18n();
+  const txRef = useRef(tx);
+  txRef.current = tx;
+
   const [overview, setOverview] = useState<ShowcaseOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -271,7 +276,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
         hydrateProjectDrafts(targetProj, data.projects);
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load showcase settings');
+      setError(err instanceof Error ? err.message : txRef.current('Failed to load showcase settings', '加载公开展示页配置失败'));
     } finally {
       setLoading(false);
     }
@@ -311,7 +316,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       );
       setHandleDraft(updated.profile.handle);
     } catch (err: unknown) {
-      setProfileError(err instanceof Error ? err.message : 'Failed to save profile');
+      setProfileError(err instanceof Error ? err.message : tx('Failed to save profile', '保存主页资料失败'));
     } finally {
       setBusyKey(null);
     }
@@ -354,7 +359,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           : prev,
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save project showcase');
+      setError(err instanceof Error ? err.message : tx('Failed to save project showcase', '保存项目展示配置失败'));
     } finally {
       setBusyKey(null);
     }
@@ -390,7 +395,11 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           : { profile: updated.profile, public_url: updated.public_url, projects: [] },
       );
     } catch (err: unknown) {
-      setProfileError(err instanceof Error ? err.message : `Failed to upload ${slot}`);
+      setProfileError(
+        err instanceof Error
+          ? err.message
+          : tx(`Failed to upload ${slot}`, slot === 'avatar' ? '上传头像失败' : '上传横幅失败'),
+      );
     } finally {
       setBusyKey(null);
       e.target.value = '';
@@ -409,7 +418,11 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           : { profile: updated.profile, public_url: updated.public_url, projects: [] },
       );
     } catch (err: unknown) {
-      setProfileError(err instanceof Error ? err.message : `Failed to remove ${slot}`);
+      setProfileError(
+        err instanceof Error
+          ? err.message
+          : tx(`Failed to remove ${slot}`, slot === 'avatar' ? '移除头像失败' : '移除横幅失败'),
+      );
     } finally {
       setBusyKey(null);
     }
@@ -428,7 +441,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       replaceProjectInOverview(saved);
     } catch (err: unknown) {
       setAgentPolicyDraft(prevMode);
-      setError(err instanceof Error ? err.message : 'Failed to update agent publish policy');
+      setError(err instanceof Error ? err.message : tx('Failed to update agent publish policy', '更新 Agent 发布策略失败'));
     } finally {
       setBusyKey(null);
     }
@@ -446,7 +459,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       const saved = await onReorderMedia(selectedProjectId, nextIds);
       replaceProjectInOverview(saved);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to reorder media');
+      setError(err instanceof Error ? err.message : tx('Failed to reorder media', '调整媒体排序失败'));
     } finally {
       setBusyKey(null);
     }
@@ -487,7 +500,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       const saved = await onApproveMedia(selectedProjectId, mediaId);
       replaceProjectInOverview(saved);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to approve media');
+      setError(err instanceof Error ? err.message : tx('Failed to approve media', '审批媒体草稿失败'));
     } finally {
       setBusyKey(null);
     }
@@ -501,7 +514,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       const saved = await onApproveRelease(selectedProjectId, releaseId);
       replaceProjectInOverview(saved);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to approve release');
+      setError(err instanceof Error ? err.message : tx('Failed to approve release', '审批客户端版本草稿失败'));
     } finally {
       setBusyKey(null);
     }
@@ -531,7 +544,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
     e.preventDefault();
     if (!selectedProjectId) return;
     if (!postTitleDraft.trim() || !postBodyDraft.trim()) {
-      setError('Post title and body markdown are required.');
+      setError(tx('Post title and body markdown are required.', '请填写日志标题和 Markdown 正文。'));
       return;
     }
     const tags = postTagsDraft
@@ -600,7 +613,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
         resetPostEditor();
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save update post');
+      setError(err instanceof Error ? err.message : tx('Failed to save update post', '保存开发日志失败'));
     } finally {
       setBusyKey(null);
     }
@@ -637,7 +650,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
         );
       }
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update post status');
+      setError(err instanceof Error ? err.message : tx('Failed to update post status', '更新日志发布状态失败'));
     } finally {
       setBusyKey(null);
     }
@@ -663,7 +676,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       );
       if (editingPostId === postId) resetPostEditor();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to delete update post');
+      setError(err instanceof Error ? err.message : tx('Failed to delete update post', '删除开发日志失败'));
     } finally {
       setBusyKey(null);
     }
@@ -694,7 +707,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       );
     } catch (err: unknown) {
       setPublishedDraft(!next);
-      setError(err instanceof Error ? err.message : 'Failed to update publish state');
+      setError(err instanceof Error ? err.message : tx('Failed to update publish state', '更新公开状态失败'));
     } finally {
       setBusyKey(null);
     }
@@ -725,7 +738,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           : prev,
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Media upload failed');
+      setError(err instanceof Error ? err.message : tx('Media upload failed', '媒体上传失败'));
     } finally {
       setBusyKey(null);
       e.target.value = '';
@@ -736,7 +749,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
     const file = e.target.files?.[0];
     if (!file || !selectedProjectId || !onUploadRelease) return;
     if (!relVersionDraft.trim()) {
-      setError('Release version is required before uploading a build.');
+      setError(tx('Release version is required before uploading a build.', '上传客户端安装包前请先填写版本号。'));
       return;
     }
     setBusyKey('release-upload');
@@ -762,7 +775,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           : prev,
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Release upload failed');
+      setError(err instanceof Error ? err.message : tx('Release upload failed', '客户端版本上传失败'));
     } finally {
       setBusyKey(null);
       e.target.value = '';
@@ -817,10 +830,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-white tracking-tight">
-                Public Project Showcase
+                {tx('Public Project Showcase', '项目公开展示页')}
               </h2>
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/35 font-mono text-[10px] text-emerald-300">
-                Subdomain Live
+                {tx('Subdomain Live', '子域名已上线')}
               </span>
             </div>
             <div
@@ -839,7 +852,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-slate-200 cursor-pointer"
           >
             {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-cyan-400" />}
-            {copiedUrl ? 'Copied' : 'Copy URL'}
+            {copiedUrl ? tx('Copied', '已复制') : tx('Copy URL', '复制链接')}
           </button>
           <a
             href={publicUrl}
@@ -847,13 +860,13 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition"
           >
-            Open Public Page
+            {tx('Open Public Page', '打开公开展示页')}
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
           <button
             type="button"
             onClick={() => void refresh()}
-            title="Refresh showcase"
+            title={tx('Refresh showcase', '刷新公开展示页')}
             className="p-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-slate-400 hover:text-white cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -871,7 +884,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
       {loading && !overview ? (
         <div className="exorig-panel rounded-lg p-8 flex items-center justify-center gap-2 text-xs font-mono text-slate-400">
           <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
-          <span>Loading showcase configuration...</span>
+          <span>{tx('Loading showcase configuration...', '正在加载公开展示页配置…')}</span>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -879,7 +892,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           <section className="lg:col-span-4 exorig-panel rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-xs font-semibold text-white">Creator Site Profile</h3>
+              <h3 className="text-xs font-semibold text-white">{tx('Creator Site Profile', '创作者主页资料')}</h3>
             </div>
 
             <form
@@ -897,15 +910,15 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               )}
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">Public Subdomain Handle</span>
+                <span className="text-slate-300 font-medium">{tx('Public Subdomain Handle', '公开子域名前缀')}</span>
                 <div className="flex items-center rounded-md bg-[#080A0F] border border-white/[0.1] overflow-hidden focus-within:border-cyan-400/70">
                   <input
                     type="text"
                     data-testid="showcase-handle-input"
-                    aria-label="Showcase Handle"
+                    aria-label={tx('Showcase Handle', '展示页子域名前缀')}
                     value={handleDraft}
                     onChange={(e) => setHandleDraft(e.target.value)}
-                    placeholder="your-handle"
+                    placeholder={tx('your-handle', '输入英文标识，如 my-studio')}
                     className="flex-1 min-w-0 px-2.5 py-1.5 bg-transparent font-mono text-white focus:outline-none"
                   />
                   <span className="px-2.5 py-1.5 bg-white/[0.03] border-l border-white/[0.08] font-mono text-[11px] text-slate-400">
@@ -915,34 +928,34 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">Display Name</span>
+                <span className="text-slate-300 font-medium">{tx('Display Name', '显示名称')}</span>
                 <input
                   type="text"
-                  aria-label="Display Name"
+                  aria-label={tx('Display Name', '显示名称')}
                   value={displayNameDraft}
                   onChange={(e) => setDisplayNameDraft(e.target.value)}
-                  placeholder="Studio or Creator Name"
+                  placeholder={tx('Studio or Creator Name', '工作室或创作者名称')}
                   className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">Bio</span>
+                <span className="text-slate-300 font-medium">{tx('Bio', '简介')}</span>
                 <textarea
                   rows={3}
-                  aria-label="Creator Bio"
+                  aria-label={tx('Creator Bio', '创作者简介')}
                   value={bioDraft}
                   onChange={(e) => setBioDraft(e.target.value)}
-                  placeholder="Short description shown on your public album header"
+                  placeholder={tx('Short description shown on your public album header', '显示在公开展示页顶部的简短介绍')}
                   className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">Website URL (optional)</span>
+                <span className="text-slate-300 font-medium">{tx('Website URL (optional)', '官网链接（可选）')}</span>
                 <input
                   type="text"
-                  aria-label="Website URL"
+                  aria-label={tx('Website URL', '官网链接')}
                   value={websiteDraft}
                   onChange={(e) => setWebsiteDraft(e.target.value)}
                   placeholder="https://example.com"
@@ -955,7 +968,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 disabled={busyKey === 'profile'}
                 className="w-full py-2 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer"
               >
-                {busyKey === 'profile' ? 'Saving Profile...' : 'Save Site Profile'}
+                {busyKey === 'profile' ? tx('Saving Profile...', '正在保存主页资料…') : tx('Save Site Profile', '保存主页资料')}
               </button>
             </form>
 
@@ -966,7 +979,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 className="px-4 pb-4 pt-3 border-t border-white/[0.07] space-y-3 text-xs"
               >
                 <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  Brand Imagery
+                  {tx('Brand Imagery', '品牌视觉资源')}
                 </div>
 
                 {/* Avatar */}
@@ -976,7 +989,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       <img
                         data-testid="showcase-avatar-preview"
                         src={overview.profile.avatar_url}
-                        alt="Avatar preview"
+                        alt={tx('Avatar preview', '头像预览')}
                         className="h-10 w-10 rounded-md object-cover border border-white/[0.12] shrink-0"
                       />
                     ) : (
@@ -985,19 +998,19 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       </div>
                     )}
                     <div className="min-w-0">
-                      <div className="font-medium text-white">Avatar</div>
-                      <div className="text-[10px] text-slate-400">Square PNG/JPG/WebP</div>
+                      <div className="font-medium text-white">{tx('Avatar', '头像')}</div>
+                      <div className="text-[10px] text-slate-400">{tx('Square PNG/JPG/WebP', '方形 PNG / JPG / WebP')}</div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {onUploadProfileAsset && (
                       <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-slate-100 cursor-pointer">
                         <Upload className="w-3 h-3 text-cyan-400" />
-                        {busyKey === 'profile-asset:avatar' ? 'Uploading...' : 'Upload'}
+                        {busyKey === 'profile-asset:avatar' ? tx('Uploading...', '上传中…') : tx('Upload', '上传')}
                         <input
                           type="file"
                           data-testid="showcase-avatar-upload"
-                          aria-label="Upload Avatar"
+                          aria-label={tx('Upload Avatar', '上传头像')}
                           accept="image/png,image/jpeg,image/webp,image/gif"
                           disabled={busyKey === 'profile-asset:avatar'}
                           onChange={(e) => void handleProfileAssetUpload('avatar', e)}
@@ -1009,7 +1022,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       <button
                         type="button"
                         data-testid="showcase-avatar-remove"
-                        aria-label="Remove Avatar"
+                        aria-label={tx('Remove Avatar', '移除头像')}
                         disabled={busyKey === 'profile-asset:avatar'}
                         onClick={() => void handleProfileAssetDelete('avatar')}
                         className="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-300 cursor-pointer"
@@ -1024,18 +1037,18 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 <div className="exorig-well rounded-md p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <div className="font-medium text-white">Header Banner</div>
-                      <div className="text-[10px] text-slate-400">Wide hero image (16:4)</div>
+                      <div className="font-medium text-white">{tx('Header Banner', '顶部横幅')}</div>
+                      <div className="text-[10px] text-slate-400">{tx('Wide hero image (16:4)', '宽幅头图（16:4）')}</div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {onUploadProfileAsset && (
                         <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-slate-100 cursor-pointer">
                           <Upload className="w-3 h-3 text-cyan-400" />
-                          {busyKey === 'profile-asset:banner' ? 'Uploading...' : 'Upload'}
+                          {busyKey === 'profile-asset:banner' ? tx('Uploading...', '上传中…') : tx('Upload', '上传')}
                           <input
                             type="file"
                             data-testid="showcase-banner-upload"
-                            aria-label="Upload Banner"
+                            aria-label={tx('Upload Banner', '上传横幅')}
                             accept="image/png,image/jpeg,image/webp,image/gif"
                             disabled={busyKey === 'profile-asset:banner'}
                             onChange={(e) => void handleProfileAssetUpload('banner', e)}
@@ -1047,7 +1060,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                         <button
                           type="button"
                           data-testid="showcase-banner-remove"
-                          aria-label="Remove Banner"
+                          aria-label={tx('Remove Banner', '移除横幅')}
                           disabled={busyKey === 'profile-asset:banner'}
                           onClick={() => void handleProfileAssetDelete('banner')}
                           className="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-300 cursor-pointer"
@@ -1061,7 +1074,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                     <img
                       data-testid="showcase-banner-preview"
                       src={overview.profile.banner_url}
-                      alt="Banner preview"
+                      alt={tx('Banner preview', '横幅预览')}
                       className="w-full h-16 rounded object-cover border border-white/[0.1]"
                     />
                   )}
@@ -1074,9 +1087,9 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           <section className="lg:col-span-8 exorig-panel rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-white">Project Showcase Editor</span>
+                <span className="text-xs font-semibold text-white">{tx('Project Showcase Editor', '项目公开展示页编辑')}</span>
                 <select
-                  aria-label="Select project to edit showcase"
+                  aria-label={tx('Select project to edit showcase', '选择要编辑展示页的项目')}
                   value={selectedProjectId}
                   onChange={(e) => handleSelectProject(e.target.value)}
                   className="px-2.5 py-1 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70"
@@ -1112,7 +1125,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                     publishedDraft ? 'bg-emerald-400' : 'bg-slate-500'
                   }`}
                 />
-                {publishedDraft ? 'Published (Public)' : 'Draft (Private)'}
+                {publishedDraft ? tx('Published (Public)', '已公开') : tx('Draft (Private)', '草稿（仅自己可见）')}
               </button>
             </div>
 
@@ -1125,22 +1138,22 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="block space-y-1">
-                    <span className="text-slate-300 font-medium">Project Title</span>
+                    <span className="text-slate-300 font-medium">{tx('Project Title', '项目标题')}</span>
                     <input
                       type="text"
-                      aria-label="Project Showcase Title"
+                      aria-label={tx('Project Showcase Title', '项目展示标题')}
                       value={titleDraft}
                       onChange={(e) => setTitleDraft(e.target.value)}
-                      placeholder="Project title"
+                      placeholder={tx('Project title', '项目标题')}
                       className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white focus:outline-none focus:border-cyan-400/70"
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="text-slate-300 font-medium">Public URL Slug</span>
+                    <span className="text-slate-300 font-medium">{tx('Public URL Slug', '公开路径 Slug')}</span>
                     <input
                       type="text"
                       data-testid="showcase-project-slug-input"
-                      aria-label="Project Showcase Slug"
+                      aria-label={tx('Project Showcase Slug', '项目公开路径 Slug')}
                       value={slugDraft}
                       onChange={(e) => setSlugDraft(e.target.value)}
                       placeholder="my-project"
@@ -1150,35 +1163,38 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 </div>
 
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Tagline</span>
+                  <span className="text-slate-300 font-medium">{tx('Tagline', '一句话简介')}</span>
                   <input
                     type="text"
-                    aria-label="Project Tagline"
+                    aria-label={tx('Project Tagline', '项目一句话简介')}
                     value={taglineDraft}
                     onChange={(e) => setTaglineDraft(e.target.value)}
-                    placeholder="One-line summary shown on the album card"
+                    placeholder={tx('One-line summary shown on the album card', '展示在项目卡片上的一句话简介')}
                     className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white focus:outline-none focus:border-cyan-400/70"
                   />
                 </label>
 
                 <label className="block space-y-1">
-                  <span className="text-slate-300 font-medium">Description (Markdown)</span>
+                  <span className="text-slate-300 font-medium">{tx('Description (Markdown)', '详细介绍（Markdown）')}</span>
                   <textarea
                     rows={4}
-                    aria-label="Project Description"
+                    aria-label={tx('Project Description', '项目详细介绍')}
                     value={descDraft}
                     onChange={(e) => setDescDraft(e.target.value)}
-                    placeholder="Describe highlights, controls, architecture, or release notes..."
+                    placeholder={tx(
+                      'Describe highlights, controls, architecture, or release notes...',
+                      '介绍核心亮点、操作说明、架构设计或版本变更…',
+                    )}
                     className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white focus:outline-none focus:border-cyan-400/70"
                   />
                 </label>
 
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="flex-1 min-w-[200px] block space-y-1">
-                    <span className="text-slate-300 font-medium">Tags (comma-separated)</span>
+                    <span className="text-slate-300 font-medium">{tx('Tags (comma-separated)', '标签（英文逗号分隔）')}</span>
                     <input
                       type="text"
-                      aria-label="Project Tags"
+                      aria-label={tx('Project Tags', '项目标签')}
                       value={tagsDraft}
                       onChange={(e) => setTagsDraft(e.target.value)}
                       placeholder="desktop, cli, 3d"
@@ -1190,7 +1206,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                     disabled={busyKey === 'project' || !selectedProjectId}
                     className="px-4 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold cursor-pointer"
                   >
-                    {busyKey === 'project' ? 'Saving...' : 'Save Showcase Details'}
+                    {busyKey === 'project' ? tx('Saving...', '保存中…') : tx('Save Showcase Details', '保存展示页信息')}
                   </button>
                 </div>
 
@@ -1199,23 +1215,26 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                   <div className="flex items-start gap-2 min-w-0">
                     <Bot className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                     <div className="min-w-0">
-                      <div className="font-medium text-white">Agent Publishing Policy</div>
+                      <div className="font-medium text-white">{tx('Agent Publishing Policy', 'Agent 发布与草稿审批策略')}</div>
                       <div className="text-[11px] text-slate-400">
-                        Control whether cloud workers & foremen can stage media, builds, and updates for this project.
+                        {tx(
+                          'Control whether cloud workers & foremen can stage media, builds, and updates for this project.',
+                          '控制云端执行节点与总控是否可为该项目暂存媒体、客户端版本和开发日志。',
+                        )}
                       </div>
                     </div>
                   </div>
                   <select
                     data-testid="showcase-agent-policy-select"
-                    aria-label="Agent Publishing Policy"
+                    aria-label={tx('Agent Publishing Policy', 'Agent 发布策略')}
                     value={agentPolicyDraft}
                     disabled={busyKey === 'agent-policy' || !selectedProjectId}
                     onChange={(e) => void handleAgentPolicyChange(e.target.value as AgentPublishMode)}
                     className="px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.12] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70"
                   >
-                    <option value="disabled">Disabled (Owner Only)</option>
-                    <option value="draft_only">Stage as Drafts (Owner Approves)</option>
-                    <option value="publish">Foreman Auto-Publish (Workers Stage Drafts)</option>
+                    <option value="disabled">{tx('Disabled (Owner Only)', '禁用（仅所有者发布）')}</option>
+                    <option value="draft_only">{tx('Stage as Drafts (Owner Approves)', '仅暂存草稿（需所有者审批）')}</option>
+                    <option value="publish">{tx('Foreman Auto-Publish (Workers Stage Drafts)', '总控自动发布（执行节点暂存草稿）')}</option>
                   </select>
                 </div>
               </form>
@@ -1225,10 +1244,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-semibold text-white">
                     <ImageIcon className="w-4 h-4 text-cyan-400" />
-                    <span>Media Gallery (Images, MP4, GLB)</span>
+                    <span>{tx('Media Gallery (Images, MP4, GLB)', '媒体画廊（图片、MP4、GLB）')}</span>
                   </div>
                   <span className="font-mono text-[11px] text-slate-500">
-                    {activeRecord?.media.length ?? 0} items
+                    {tx(`${activeRecord?.media.length ?? 0} items`, `${activeRecord?.media.length ?? 0} 项媒体`)}
                   </span>
                 </div>
 
@@ -1236,23 +1255,23 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                   <div className="exorig-well rounded-md p-3 flex flex-wrap items-center gap-2">
                     <input
                       type="text"
-                      aria-label="Media Title"
+                      aria-label={tx('Media Title', '媒体标题')}
                       value={mediaTitleDraft}
                       onChange={(e) => setMediaTitleDraft(e.target.value)}
-                      placeholder="Optional title"
+                      placeholder={tx('Optional title', '可选标题')}
                       className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] text-white"
                     />
                     <input
                       type="text"
-                      aria-label="Media Caption"
+                      aria-label={tx('Media Caption', '媒体说明')}
                       value={mediaCaptionDraft}
                       onChange={(e) => setMediaCaptionDraft(e.target.value)}
-                      placeholder="Optional caption"
+                      placeholder={tx('Optional caption', '可选说明')}
                       className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] text-white"
                     />
                     <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-slate-100 font-medium cursor-pointer">
                       <Upload className="w-3.5 h-3.5 text-cyan-400" />
-                      {busyKey === 'media-upload' ? 'Uploading...' : 'Upload Media'}
+                      {busyKey === 'media-upload' ? tx('Uploading...', '上传中…') : tx('Upload Media', '上传媒体')}
                       <input
                         type="file"
                         accept="image/*,video/mp4,video/webm,.glb,.gltf"
@@ -1290,7 +1309,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                               m.url ? (
                                 <img
                                   src={m.url}
-                                  alt={m.title || 'Media'}
+                                  alt={m.title || tx('Media', '媒体')}
                                   className="w-full h-full object-cover"
                                 />
                               ) : (
@@ -1315,7 +1334,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                 data-testid={`media-draft-badge-${m.media_id}`}
                                 className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 font-mono text-[9px] font-semibold text-amber-200 uppercase"
                               >
-                                DRAFT
+                                {tx('DRAFT', '草稿')}
                               </span>
                             )}
                           </div>
@@ -1329,7 +1348,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                   <button
                                     type="button"
                                     data-testid={`move-media-left-${m.media_id}`}
-                                    aria-label={`Move ${m.title || m.media_id} left`}
+                                    aria-label={tx(`Move ${m.title || m.media_id} left`, `将 ${m.title || m.media_id} 左移`)}
                                     disabled={idx === 0 || busyKey === 'media-reorder'}
                                     onClick={() => void handleMoveMedia(m.media_id, -1)}
                                     className="p-0.5 rounded hover:bg-white/[0.08] disabled:opacity-30 text-slate-400 hover:text-white cursor-pointer"
@@ -1339,7 +1358,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                   <button
                                     type="button"
                                     data-testid={`move-media-right-${m.media_id}`}
-                                    aria-label={`Move ${m.title || m.media_id} right`}
+                                    aria-label={tx(`Move ${m.title || m.media_id} right`, `将 ${m.title || m.media_id} 右移`)}
                                     disabled={
                                       idx === orderedMedia.length - 1 || busyKey === 'media-reorder'
                                     }
@@ -1354,7 +1373,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
 
                             {m.uploaded_by && (
                               <div className="font-mono text-[9px] text-slate-500 truncate">
-                                staged by {m.uploaded_by}
+                                {tx('staged by', '暂存来源')} {m.uploaded_by}
                               </div>
                             )}
 
@@ -1369,13 +1388,13 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[10px] font-medium cursor-pointer"
                                   >
                                     <CheckCircle2 className="w-2.5 h-2.5" />
-                                    Approve &amp; Publish
+                                    {tx('Approve & Publish', '审批并发布')}
                                   </button>
                                 )}
                                 <button
                                   type="button"
                                   onClick={() => void handleSetCover(m.media_id)}
-                                  title="Set as album cover"
+                                  title={tx('Set as album cover', '设为封面图')}
                                   className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
                                     isCover
                                       ? 'bg-amber-500/15 border-amber-400/50 text-amber-200'
@@ -1383,13 +1402,13 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                   }`}
                                 >
                                   <Star className="w-2.5 h-2.5" />
-                                  {isCover ? 'Cover' : 'Set Cover'}
+                                  {isCover ? tx('Cover', '当前封面') : tx('Set Cover', '设为封面')}
                                 </button>
                               </div>
                               {onDeleteMedia && (
                                 <button
                                   type="button"
-                                  aria-label={`Delete media ${m.media_id}`}
+                                  aria-label={tx(`Delete media ${m.media_id}`, `删除媒体 ${m.media_id}`)}
                                   onClick={() => {
                                     void onDeleteMedia(selectedProjectId, m.media_id).then(() =>
                                       setOverview((prev) =>
@@ -1430,10 +1449,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-semibold text-white">
                     <Package className="w-4 h-4 text-emerald-400" />
-                    <span>Downloadable Client Builds</span>
+                    <span>{tx('Downloadable Client Builds', '客户端版本下载')}</span>
                   </div>
                   <span className="font-mono text-[11px] text-slate-500">
-                    {activeRecord?.releases.length ?? 0} builds
+                    {tx(`${activeRecord?.releases.length ?? 0} builds`, `${activeRecord?.releases.length ?? 0} 个版本`)}
                   </span>
                 </div>
 
@@ -1442,14 +1461,14 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
                         type="text"
-                        aria-label="Release Version"
+                        aria-label={tx('Release Version', '客户端版本号')}
                         value={relVersionDraft}
                         onChange={(e) => setRelVersionDraft(e.target.value)}
                         placeholder="0.1.0"
                         className="px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-white"
                       />
                       <select
-                        aria-label="Release Platform"
+                        aria-label={tx('Release Platform', '目标平台')}
                         value={relPlatformDraft}
                         onChange={(e) =>
                           setRelPlatformDraft(e.target.value as ShowcaseReleasePlatform)
@@ -1458,31 +1477,31 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       >
                         {PLATFORMS.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.label}
+                            {p.id === 'other' ? tx('Other', '其他') : p.label}
                           </option>
                         ))}
                       </select>
                       <input
                         type="text"
-                        aria-label="Release Label"
+                        aria-label={tx('Release Label', '版本标签')}
                         value={relLabelDraft}
                         onChange={(e) => setRelLabelDraft(e.target.value)}
-                        placeholder="Label (e.g. Apple Silicon)"
+                        placeholder={tx('Label (e.g. Apple Silicon)', '标签（例如：Apple Silicon）')}
                         className="px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] text-white"
                       />
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
-                        aria-label="Release Notes"
+                        aria-label={tx('Release Notes', '版本说明')}
                         value={relNotesDraft}
                         onChange={(e) => setRelNotesDraft(e.target.value)}
-                        placeholder="Optional release notes"
+                        placeholder={tx('Optional release notes', '可选版本更新说明')}
                         className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] text-white"
                       />
                       <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 font-medium cursor-pointer">
                         <Upload className="w-3.5 h-3.5" />
-                        {busyKey === 'release-upload' ? 'Uploading...' : 'Upload Build'}
+                        {busyKey === 'release-upload' ? tx('Uploading...', '上传中…') : tx('Upload Build', '上传客户端版本')}
                         <input
                           type="file"
                           disabled={busyKey === 'release-upload'}
@@ -1512,7 +1531,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                 data-testid={`release-draft-badge-${rel.release_id}`}
                                 className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-[10px] font-semibold text-amber-200 uppercase"
                               >
-                                DRAFT
+                                {tx('DRAFT', '草稿')}
                               </span>
                             )}
                             <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-cyan-300 uppercase">
@@ -1521,7 +1540,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                             <span className="font-semibold text-white">v{rel.version}</span>
                             <span className="text-slate-300">{rel.filename}</span>
                             <span className="text-slate-500">
-                              {formatBytes(rel.size_bytes)} · {rel.download_count} downloads
+                              {formatBytes(rel.size_bytes)} · {tx(`${rel.download_count} downloads`, `${rel.download_count} 次下载`)}
                             </span>
                             {rel.uploaded_by && (
                               <span className="text-[10px] text-slate-500">
@@ -1539,14 +1558,14 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-[10px] font-medium cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" />
-                                Approve &amp; Publish
+                                {tx('Approve & Publish', '审批并发布')}
                               </button>
                             )}
                             {rel.download_url && (
                               <a
                                 href={rel.download_url}
                                 className="p-1 rounded hover:bg-white/[0.07] text-cyan-400"
-                                title="Download build"
+                                title={tx('Download build', '下载客户端版本')}
                               >
                                 <Download className="w-3.5 h-3.5" />
                               </a>
@@ -1554,7 +1573,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                             {onDeleteRelease && (
                               <button
                                 type="button"
-                                aria-label={`Delete release ${rel.release_id}`}
+                                aria-label={tx(`Delete release ${rel.release_id}`, `删除客户端版本 ${rel.release_id}`)}
                                 onClick={() => {
                                   void onDeleteRelease(selectedProjectId, rel.release_id).then(() =>
                                     setOverview((prev) =>
@@ -1598,10 +1617,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-semibold text-white">
                       <FileText className="w-4 h-4 text-cyan-400" />
-                      <span>Updates &amp; Devlog Posts</span>
+                      <span>{tx('Updates & Devlog Posts', '开发日志与项目动态')}</span>
                     </div>
                     <span className="font-mono text-[11px] text-slate-500">
-                      {activeRecord?.posts?.length ?? 0} posts
+                      {tx(`${activeRecord?.posts?.length ?? 0} posts`, `${activeRecord?.posts?.length ?? 0} 篇日志`)}
                     </span>
                   </div>
 
@@ -1615,19 +1634,19 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                         <input
                           type="text"
                           data-testid="showcase-post-title-input"
-                          aria-label="Post Title"
+                          aria-label={tx('Post Title', '日志标题')}
                           value={postTitleDraft}
                           onChange={(e) => setPostTitleDraft(e.target.value)}
-                          placeholder="Update headline (e.g. v1.2 Release Notes)"
+                          placeholder={tx('Update headline (e.g. v1.2 Release Notes)', '日志标题（例如：v1.2 版本更新说明）')}
                           className="px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] text-white"
                         />
                         <input
                           type="text"
                           data-testid="showcase-post-slug-input"
-                          aria-label="Post Slug"
+                          aria-label={tx('Post Slug', '日志 Slug')}
                           value={postSlugDraft}
                           onChange={(e) => setPostSlugDraft(e.target.value)}
-                          placeholder="Optional slug (auto-generated)"
+                          placeholder={tx('Optional slug (auto-generated)', '可选路径 Slug（留空自动生成）')}
                           className="px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-white"
                         />
                       </div>
@@ -1635,10 +1654,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       <textarea
                         rows={3}
                         data-testid="showcase-post-body-input"
-                        aria-label="Post Body Markdown"
+                        aria-label={tx('Post Body Markdown', '日志 Markdown 正文')}
                         value={postBodyDraft}
                         onChange={(e) => setPostBodyDraft(e.target.value)}
-                        placeholder="Write update details in Markdown..."
+                        placeholder={tx('Write update details in Markdown...', '使用 Markdown 撰写更新内容…')}
                         className="w-full px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] text-white"
                       />
 
@@ -1646,20 +1665,20 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                         <input
                           type="text"
                           data-testid="showcase-post-tags-input"
-                          aria-label="Post Tags"
+                          aria-label={tx('Post Tags', '日志标签')}
                           value={postTagsDraft}
                           onChange={(e) => setPostTagsDraft(e.target.value)}
-                          placeholder="Tags (comma-separated)"
+                          placeholder={tx('Tags (comma-separated)', '标签（英文逗号分隔）')}
                           className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-white"
                         />
                         <select
                           data-testid="showcase-post-cover-select"
-                          aria-label="Post Cover Media"
+                          aria-label={tx('Post Cover Media', '日志封面图')}
                           value={postCoverDraft}
                           onChange={(e) => setPostCoverDraft(e.target.value)}
                           className="px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-white"
                         >
-                          <option value="">No cover image</option>
+                          <option value="">{tx('No cover image', '无封面图')}</option>
                           {orderedMedia
                             .filter((m) => m.kind === 'image')
                             .map((m) => (
@@ -1670,15 +1689,15 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                         </select>
                         <select
                           data-testid="showcase-post-status-select"
-                          aria-label="Post Status"
+                          aria-label={tx('Post Status', '日志状态')}
                           value={postStatusDraft}
                           onChange={(e) =>
                             setPostStatusDraft(e.target.value as 'draft' | 'published')
                           }
                           className="px-2.5 py-1.5 rounded bg-[#080A0F] border border-white/[0.1] font-mono text-white"
                         >
-                          <option value="published">Published</option>
-                          <option value="draft">Draft</option>
+                          <option value="published">{tx('Published', '已发布')}</option>
+                          <option value="draft">{tx('Draft', '草稿')}</option>
                         </select>
                         <button
                           type="submit"
@@ -1687,10 +1706,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                         >
                           <Plus className="w-3.5 h-3.5" />
                           {busyKey === 'post-save'
-                            ? 'Saving...'
+                            ? tx('Saving...', '保存中…')
                             : editingPostId
-                              ? 'Update Post'
-                              : 'Save Post'}
+                              ? tx('Update Post', '更新日志')
+                              : tx('Save Post', '保存日志')}
                         </button>
                         {editingPostId && (
                           <button
@@ -1698,7 +1717,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                             onClick={resetPostEditor}
                             className="px-2.5 py-1.5 rounded-md border border-white/[0.1] text-slate-300 hover:text-white cursor-pointer"
                           >
-                            Cancel
+                            {tx('Cancel', '取消')}
                           </button>
                         )}
                       </div>
@@ -1727,7 +1746,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                       : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
                                   }`}
                                 >
-                                  {isDraft ? 'DRAFT' : 'PUBLISHED'}
+                                  {isDraft ? tx('DRAFT', '草稿') : tx('PUBLISHED', '已发布')}
                                 </span>
                                 <span className="font-semibold text-white truncate">
                                   {post.title}
@@ -1738,7 +1757,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                               </div>
                               {post.uploaded_by && (
                                 <div className="font-mono text-[10px] text-slate-500">
-                                  staged by {post.uploaded_by}
+                                  {tx('staged by', '暂存来源')} {post.uploaded_by}
                                 </div>
                               )}
                             </div>
@@ -1759,17 +1778,17 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                                   {isDraft ? (
                                     <>
                                       <CheckCircle2 className="w-3 h-3" />
-                                      Approve &amp; Publish
+                                      {tx('Approve & Publish', '审批并发布')}
                                     </>
                                   ) : (
-                                    'Unpublish'
+                                    tx('Unpublish', '撤回发布')
                                   )}
                                 </button>
                               )}
                               {onUpdatePost && (
                                 <button
                                   type="button"
-                                  aria-label={`Edit post ${post.post_id}`}
+                                  aria-label={tx(`Edit post ${post.post_id}`, `编辑日志 ${post.post_id}`)}
                                   onClick={() => startEditPost(post)}
                                   className="p-1 rounded hover:bg-white/[0.08] text-slate-400 hover:text-white cursor-pointer"
                                 >
@@ -1779,7 +1798,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                               {onDeletePost && (
                                 <button
                                   type="button"
-                                  aria-label={`Delete post ${post.post_id}`}
+                                  aria-label={tx(`Delete post ${post.post_id}`, `删除日志 ${post.post_id}`)}
                                   onClick={() => void handleDeletePostItem(post.post_id)}
                                   className="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-300 cursor-pointer"
                                 >

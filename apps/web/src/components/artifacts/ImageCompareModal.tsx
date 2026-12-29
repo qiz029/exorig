@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ArrowLeftRight, Columns2, SplitSquareHorizontal, X } from 'lucide-react';
 import type { WorkerArtifact } from '../../types/exorig';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface ImageCompareModalProps {
   before: WorkerArtifact;
@@ -13,6 +14,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
   after,
   onClose,
 }) => {
+  const { tx } = useI18n();
   const [splitPct, setSplitPct] = useState(50);
   const [mode, setMode] = useState<'split' | 'side-by-side'>('split');
   const [swapped, setSwapped] = useState(false);
@@ -43,7 +45,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
         <div className="px-4 py-3 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2 bg-white/[0.02] text-xs font-mono">
           <div className="flex items-center gap-2 text-white">
             <SplitSquareHorizontal className="w-4 h-4 text-cyan-400" />
-            <span className="font-semibold">Before / After Compare</span>
+            <span className="font-semibold">{tx('Before / After Compare', '前后对比')}</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -59,7 +61,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
                 }`}
               >
                 <SplitSquareHorizontal className="w-3 h-3" />
-                Split
+                {tx('Split', '分屏对比')}
               </button>
               <button
                 type="button"
@@ -72,7 +74,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
                 }`}
               >
                 <Columns2 className="w-3 h-3" />
-                Side-by-Side
+                {tx('Side-by-Side', '并排对比')}
               </button>
             </div>
 
@@ -82,12 +84,12 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.07] text-slate-300 text-[11px] cursor-pointer"
             >
               <ArrowLeftRight className="w-3 h-3" />
-              Swap
+              {tx('Swap', '交换')}
             </button>
 
             <button
               type="button"
-              aria-label="Close compare modal"
+              aria-label={tx('Close compare modal', '关闭对比弹窗')}
               onClick={onClose}
               className="p-1 text-slate-400 hover:text-white cursor-pointer"
             >
@@ -111,7 +113,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
                 {/* Before (base layer) */}
                 <img
                   src={leftArtifact.preview_url}
-                  alt={`Before: ${leftArtifact.filename}`}
+                  alt={tx(`Before: ${leftArtifact.filename}`, `修改前：${leftArtifact.filename}`)}
                   draggable={false}
                   className="absolute inset-0 w-full h-full object-contain"
                 />
@@ -124,7 +126,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
                 >
                   <img
                     src={rightArtifact.preview_url}
-                    alt={`After: ${rightArtifact.filename}`}
+                    alt={tx(`After: ${rightArtifact.filename}`, `修改后：${rightArtifact.filename}`)}
                     draggable={false}
                     className="w-full h-full object-contain"
                   />
@@ -142,18 +144,18 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
 
                 {/* Labels */}
                 <div className="pointer-events-none absolute top-3 left-3 px-2 py-0.5 rounded bg-black/70 border border-white/[0.12] text-[10px] font-mono text-slate-200 max-w-[42%] truncate">
-                  Before · {leftArtifact.filename}
+                  {tx(`Before · ${leftArtifact.filename}`, `修改前 · ${leftArtifact.filename}`)}
                 </div>
                 <div className="pointer-events-none absolute top-3 right-3 px-2 py-0.5 rounded bg-black/70 border border-cyan-400/35 text-[10px] font-mono text-cyan-200 max-w-[42%] truncate">
-                  After · {rightArtifact.filename}
+                  {tx(`After · ${rightArtifact.filename}`, `修改后 · ${rightArtifact.filename}`)}
                 </div>
               </div>
 
               <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-400">
-                <span className="truncate max-w-[160px] text-slate-300">Before</span>
+                <span className="truncate max-w-[160px] text-slate-300">{tx('Before', '修改前')}</span>
                 <input
                   type="range"
-                  aria-label="Before and after split slider"
+                  aria-label={tx('Before and after split slider', '前后对比分屏滑块')}
                   min={0}
                   max={100}
                   value={splitPct}
@@ -161,7 +163,7 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
                   className="flex-1 accent-cyan-400 cursor-pointer"
                 />
                 <span className="w-10 text-right text-cyan-300">{splitPct}%</span>
-                <span className="truncate max-w-[160px] text-slate-300">After</span>
+                <span className="truncate max-w-[160px] text-slate-300">{tx('After', '修改后')}</span>
               </div>
             </>
           ) : (
@@ -171,12 +173,12 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
             >
               <div className="rounded-md border border-white/[0.08] bg-[#080A0F] overflow-hidden">
                 <div className="px-3 py-1.5 border-b border-white/[0.06] text-[11px] font-mono text-slate-300 truncate">
-                  Before · {leftArtifact.filename}
+                  {tx(`Before · ${leftArtifact.filename}`, `修改前 · ${leftArtifact.filename}`)}
                 </div>
                 <div className="h-[52vh] min-h-[260px] flex items-center justify-center p-2">
                   <img
                     src={leftArtifact.preview_url}
-                    alt={`Before: ${leftArtifact.filename}`}
+                    alt={tx(`Before: ${leftArtifact.filename}`, `修改前：${leftArtifact.filename}`)}
                     className="max-w-full max-h-full object-contain"
                   />
                 </div>
@@ -184,12 +186,12 @@ export const ImageCompareModal: React.FC<ImageCompareModalProps> = ({
 
               <div className="rounded-md border border-cyan-400/25 bg-[#080A0F] overflow-hidden">
                 <div className="px-3 py-1.5 border-b border-white/[0.06] text-[11px] font-mono text-cyan-200 truncate">
-                  After · {rightArtifact.filename}
+                  {tx(`After · ${rightArtifact.filename}`, `修改后 · ${rightArtifact.filename}`)}
                 </div>
                 <div className="h-[52vh] min-h-[260px] flex items-center justify-center p-2">
                   <img
                     src={rightArtifact.preview_url}
-                    alt={`After: ${rightArtifact.filename}`}
+                    alt={tx(`After: ${rightArtifact.filename}`, `修改后：${rightArtifact.filename}`)}
                     className="max-w-full max-h-full object-contain"
                   />
                 </div>

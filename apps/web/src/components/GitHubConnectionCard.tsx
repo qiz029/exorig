@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { GitHubConnectionStatus } from '../types/exorig';
+import { useI18n } from '../i18n/I18nContext';
 
 interface GitHubConnectionCardProps {
   status: GitHubConnectionStatus;
@@ -24,6 +25,7 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
   onSavePat,
   onDeletePat,
 }) => {
+  const { tx } = useI18n();
   const [showPatFallback, setShowPatFallback] = useState(false);
   const [patDraft, setPatDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,9 +43,14 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
     setPatDraft('');
     try {
       await onSavePat(trimmed);
-      setMessage('Saved GitHub Fine-Grained PAT in encrypted workspace vault.');
+      setMessage(
+        tx(
+          'Saved GitHub Fine-Grained PAT in encrypted workspace vault.',
+          '已将 GitHub 细粒度 PAT 加密保存至工作区保险库。',
+        ),
+      );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save GitHub PAT');
+      setError(err instanceof Error ? err.message : tx('Failed to save GitHub PAT', '保存 GitHub PAT 失败'));
     } finally {
       setBusy(false);
     }
@@ -55,9 +62,9 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
     setMessage(null);
     try {
       await onDeletePat();
-      setMessage('Removed GitHub PAT from workspace vault.');
+      setMessage(tx('Removed GitHub PAT from workspace vault.', '已从工作区保险库移除 GitHub PAT。'));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to remove GitHub PAT');
+      setError(err instanceof Error ? err.message : tx('Failed to remove GitHub PAT', '移除 GitHub PAT 失败'));
     } finally {
       setBusy(false);
     }
@@ -69,9 +76,13 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
     setMessage(null);
     try {
       await onDisconnectInstallation(installationId);
-      setMessage(`Disconnected GitHub account @${login}.`);
+      setMessage(tx(`Disconnected GitHub account @${login}.`, `已断开 GitHub 账号 @${login} 的连接。`));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to disconnect GitHub installation');
+      setError(
+        err instanceof Error
+          ? err.message
+          : tx('Failed to disconnect GitHub installation', '断开 GitHub 安装连接失败'),
+      );
     } finally {
       setBusy(false);
     }
@@ -88,7 +99,9 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-white tracking-tight">GitHub Connection</h2>
+              <h2 className="text-sm font-semibold text-white tracking-tight">
+                {tx('GitHub Connection', 'GitHub 连接')}
+              </h2>
               <span
                 className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
                   hasConnections
@@ -96,11 +109,14 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
                     : 'bg-white/[0.04] text-slate-400 border-white/[0.08]'
                 }`}
               >
-                {hasConnections ? 'Connected' : 'Not connected'}
+                {hasConnections ? tx('Connected', '已连接') : tx('Not connected', '未连接')}
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Clone private repositories &amp; open pull requests automatically using 1-hour short-lived tokens
+              {tx(
+                'Clone private repositories & open pull requests automatically using 1-hour short-lived tokens',
+                '使用 1 小时短期令牌自动克隆私有仓库并创建 Pull Request',
+              )}
             </p>
           </div>
         </div>
@@ -111,12 +127,14 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-slate-100 text-slate-950 font-medium text-xs transition"
           >
             <GitBranch className="w-3.5 h-3.5" />
-            {status.installations.length > 0 ? 'Add / Configure GitHub Repos' : 'Connect GitHub'}
+            {status.installations.length > 0
+              ? tx('Add / Configure GitHub Repos', '添加 / 配置 GitHub 仓库')
+              : tx('Connect GitHub', '连接 GitHub')}
             <ExternalLink className="w-3 h-3" />
           </a>
         ) : (
           <span className="text-[11px] font-mono px-2.5 py-1 rounded bg-white/[0.03] border border-white/[0.08] text-slate-400">
-            GitHub App pending server config
+            {tx('GitHub App pending server config', 'GitHub App 待服务端配置')}
           </span>
         )}
       </div>
@@ -145,7 +163,9 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
                     {inst.account_type}
                   </span>
                   <span className="text-[11px] text-slate-400">
-                    {inst.repository_selection === 'all' ? 'All repositories' : 'Selected repositories'}
+                    {inst.repository_selection === 'all'
+                      ? tx('All repositories', '全部仓库')
+                      : tx('Selected repositories', '指定仓库')}
                   </span>
                 </div>
                 <button
@@ -155,15 +175,17 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.02] hover:bg-rose-500/[0.1] hover:border-rose-500/35 text-slate-400 hover:text-rose-300 text-[11px] transition cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
-                  Disconnect
+                  {tx('Disconnect', '断开连接')}
                 </button>
               </div>
             ))}
           </div>
         ) : (
           <div className="rounded-md border border-dashed border-white/[0.1] bg-[#080A0F]/60 px-3.5 py-3 text-slate-400">
-            Connect the ExoRig GitHub App for one-click private repo selection and automatic PR creation, or expand
-            the Fine-Grained PAT fallback below.
+            {tx(
+              'Connect the ExoRig GitHub App for one-click private repo selection and automatic PR creation, or expand the Fine-Grained PAT fallback below.',
+              '连接 ExoRig GitHub App 即可一键选择私有仓库并自动创建 PR，也可展开下方使用细粒度 PAT 备用方案。',
+            )}
           </div>
         )}
 
@@ -176,7 +198,7 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
           >
             <span className="inline-flex items-center gap-2 font-medium">
               <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
-              Fine-Grained PAT Fallback
+              {tx('Fine-Grained PAT Fallback', '细粒度 PAT 备用方案')}
               {status.pat_configured && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-300 border border-emerald-500/25">
                   <Lock className="w-2.5 h-2.5" />
@@ -190,8 +212,10 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
           {showPatFallback && (
             <form onSubmit={(e) => void handleSavePat(e)} className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.06] space-y-2.5">
               <p className="text-[11px] text-slate-400">
-                Optional fallback if you prefer a repository-scoped GitHub Fine-Grained PAT (Contents + Pull Requests
-                read/write). Stored encrypted and never echoed back.
+                {tx(
+                  'Optional fallback if you prefer a repository-scoped GitHub Fine-Grained PAT (Contents + Pull Requests read/write). Stored encrypted and never echoed back.',
+                  '可选备用方案：使用仓库级 GitHub 细粒度 PAT（需 Contents 与 Pull Requests 读写权限）。令牌将加密存储，不会再次明文回显。',
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -209,7 +233,7 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {status.pat_configured ? 'Rotate PAT' : 'Save PAT'}
+                  {status.pat_configured ? tx('Rotate PAT', '轮换 PAT') : tx('Save PAT', '保存 PAT')}
                 </button>
                 {status.pat_configured && (
                   <button
@@ -219,7 +243,7 @@ export const GitHubConnectionCard: React.FC<GitHubConnectionCardProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/[0.08] hover:bg-rose-500/[0.16] text-rose-200 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    Remove
+                    {tx('Remove', '移除')}
                   </button>
                 )}
               </div>

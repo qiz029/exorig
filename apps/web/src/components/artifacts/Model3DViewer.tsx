@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Box, Download, Grid3X3, Loader2, RotateCcw, RotateCw } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface Model3DViewerProps {
   url: string;
@@ -29,6 +30,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   filename,
   heightClass = 'h-[440px]',
 }) => {
+  const { tx } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const liveControlsRef = useRef<LiveThreeControls | null>(null);
   const wireframeRef = useRef(false);
@@ -37,7 +39,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   const [wireframe, setWireframe] = useState(false);
   const [autoRotate, setAutoRotate] = useState(true);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<{ en: string; zh: string } | null>(null);
 
   useEffect(() => {
     wireframeRef.current = wireframe;
@@ -61,7 +63,10 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
 
     if (!hasWebGLSupport()) {
       setStatus('error');
-      setErrorMessage('WebGL is unavailable in this browser environment. Download the 3D model to inspect locally.');
+      setErrorMessage({
+        en: 'WebGL is unavailable in this browser environment. Download the 3D model to inspect locally.',
+        zh: '当前浏览器环境不支持 WebGL，请下载 3D 模型到本地查看。',
+      });
       return () => {
         disposed = true;
       };
@@ -202,8 +207,14 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             setStatus('error');
             setErrorMessage(
               loadErr instanceof Error
-                ? `Failed to load 3D model: ${loadErr.message}`
-                : 'Failed to load 3D model from artifact storage.',
+                ? {
+                    en: `Failed to load 3D model: ${loadErr.message}`,
+                    zh: `加载 3D 模型失败：${loadErr.message}`,
+                  }
+                : {
+                    en: 'Failed to load 3D model from artifact storage.',
+                    zh: '无法从产物存储加载 3D 模型。',
+                  },
             );
           },
         );
@@ -242,7 +253,12 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         if (disposed) return;
         setStatus('error');
         setErrorMessage(
-          err instanceof Error ? err.message : 'Unable to initialize interactive 3D viewport.',
+          err instanceof Error
+            ? { en: err.message, zh: err.message }
+            : {
+                en: 'Unable to initialize interactive 3D viewport.',
+                zh: '无法初始化交互式 3D 视口。',
+              },
         );
       }
     })();
@@ -259,7 +275,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] font-mono">
         <div className="flex items-center gap-1.5 text-slate-300">
           <Box className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Interactive 3D Viewport</span>
+          <span>{tx('Interactive 3D Viewport', '交互式 3D 视口')}</span>
           {filename && <span className="text-slate-500">· {filename}</span>}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -274,7 +290,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             }`}
           >
             <Grid3X3 className="w-3 h-3" />
-            Wireframe
+            {tx('Wireframe', '线框模式')}
           </button>
           <button
             type="button"
@@ -287,7 +303,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             }`}
           >
             <RotateCw className="w-3 h-3" />
-            Auto-Rotate
+            {tx('Auto-Rotate', '自动旋转')}
           </button>
           <button
             type="button"
@@ -295,7 +311,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.07] text-slate-300 transition cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
-            Reset View
+            {tx('Reset View', '重置视角')}
           </button>
         </div>
       </div>
@@ -308,7 +324,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         {status === 'loading' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#080A0F]/90 text-xs font-mono text-slate-300">
             <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
-            <span>Loading 3D scene...</span>
+            <span>{tx('Loading 3D scene...', '正在加载 3D 场景…')}</span>
           </div>
         )}
 
@@ -319,9 +335,11 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
           >
             <AlertTriangle className="w-6 h-6 text-amber-400" />
             <div className="space-y-1 max-w-md">
-              <div className="text-xs font-semibold text-white">3D Viewport Unavailable</div>
+              <div className="text-xs font-semibold text-white">{tx('3D Viewport Unavailable', '3D 视口不可用')}</div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                {errorMessage || 'Unable to render this 3D model in the browser.'}
+                {errorMessage
+                  ? tx(errorMessage.en, errorMessage.zh)
+                  : tx('Unable to render this 3D model in the browser.', '无法在浏览器中渲染此 3D 模型。')}
               </p>
             </div>
             <a
@@ -331,14 +349,14 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium"
             >
               <Download className="w-3.5 h-3.5" />
-              Download 3D File
+              {tx('Download 3D File', '下载 3D 文件')}
             </a>
           </div>
         )}
 
         {status === 'ready' && (
           <div className="pointer-events-none absolute bottom-2.5 left-3 px-2 py-0.5 rounded bg-black/55 border border-white/[0.08] text-[10px] font-mono text-slate-400">
-            Drag to orbit · Scroll to zoom · Right-drag to pan
+            {tx('Drag to orbit · Scroll to zoom · Right-drag to pan', '左键拖动旋转 · 滚轮缩放 · 右键拖动平移')}
           </div>
         )}
       </div>

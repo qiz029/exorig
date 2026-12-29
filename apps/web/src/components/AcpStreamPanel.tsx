@@ -30,6 +30,7 @@ import type {
   BoardStateResponse,
   WorkerRecord,
 } from '../types/exorig';
+import { useI18n } from '../i18n/I18nContext';
 
 interface AcpStreamPanelProps {
   events: ActivityEvent[];
@@ -68,19 +69,22 @@ function isActiveWorker(w: WorkerRecord): boolean {
   );
 }
 
-function roleBadgeInfo(role: string): { label: string; cls: string } {
+function roleBadgeInfo(
+  role: string,
+  tx: (en: string, zh: string) => string,
+): { label: string; cls: string } {
   switch (role) {
     case 'owner':
     case 'human':
-      return { label: 'You', cls: 'bg-cyan-400/15 text-cyan-200 border-cyan-400/35' };
+      return { label: tx('You', '你'), cls: 'bg-cyan-400/15 text-cyan-200 border-cyan-400/35' };
     case 'foreman':
-      return { label: 'Foreman', cls: 'bg-violet-500/15 text-violet-200 border-violet-500/35' };
+      return { label: tx('Foreman', '工头'), cls: 'bg-violet-500/15 text-violet-200 border-violet-500/35' };
     case 'worker':
-      return { label: 'Worker', cls: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35' };
+      return { label: tx('Worker', '云机器'), cls: 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35' };
     case 'system':
-      return { label: 'System', cls: 'bg-amber-500/15 text-amber-200 border-amber-500/35' };
+      return { label: tx('System', '系统'), cls: 'bg-amber-500/15 text-amber-200 border-amber-500/35' };
     default:
-      return { label: role || 'Event', cls: 'bg-white/[0.06] text-slate-300 border-white/[0.12]' };
+      return { label: role || tx('Event', '事件'), cls: 'bg-white/[0.06] text-slate-300 border-white/[0.12]' };
   }
 }
 
@@ -90,32 +94,48 @@ function formatUtcShort(ts?: string): string {
   return ts;
 }
 
-function formatBoardEventHeadline(ev: BoardEvent): string {
+function formatBoardEventHeadline(ev: BoardEvent, tx: (en: string, zh: string) => string): string {
   switch (ev.type) {
     case 'note':
-      return ev.actor_role === 'owner' ? 'Operator directive to Foreman' : 'Board note';
+      return ev.actor_role === 'owner'
+        ? tx('Operator directive to Foreman', '操作员下达给工头的指令')
+        : tx('Board note', '看板备注');
     case 'task.created':
-      return ev.task_id ? `Task created · ${ev.task_id}` : 'Task created';
+      return ev.task_id
+        ? tx(`Task created · ${ev.task_id}`, `任务已创建 · ${ev.task_id}`)
+        : tx('Task created', '任务已创建');
     case 'task.claimed':
-      return ev.task_id ? `Task claimed · ${ev.task_id}` : 'Task claimed';
+      return ev.task_id
+        ? tx(`Task claimed · ${ev.task_id}`, `任务已认领 · ${ev.task_id}`)
+        : tx('Task claimed', '任务已认领');
     case 'task.submitted':
-      return ev.task_id ? `Submitted for review · ${ev.task_id}` : 'Task submitted';
+      return ev.task_id
+        ? tx(`Submitted for review · ${ev.task_id}`, `已提交审查 · ${ev.task_id}`)
+        : tx('Task submitted', '任务已提交');
     case 'task.approved':
-      return ev.task_id ? `Approved · ${ev.task_id}` : 'Task approved';
+      return ev.task_id
+        ? tx(`Approved · ${ev.task_id}`, `已批准 · ${ev.task_id}`)
+        : tx('Task approved', '任务已批准');
     case 'task.rejected':
-      return ev.task_id ? `Changes requested · ${ev.task_id}` : 'Task rejected';
+      return ev.task_id
+        ? tx(`Changes requested · ${ev.task_id}`, `请求修改 · ${ev.task_id}`)
+        : tx('Task rejected', '任务已驳回');
     case 'task.lease_expired':
-      return ev.task_id ? `Lease expired · ${ev.task_id}` : 'Task lease expired';
+      return ev.task_id
+        ? tx(`Lease expired · ${ev.task_id}`, `租约已过期 · ${ev.task_id}`)
+        : tx('Task lease expired', '任务租约已过期');
     case 'system.worker_started':
-      return 'Cloud worker online';
+      return tx('Cloud worker online', '云机器已上线');
     case 'system.worker_stopped':
-      return 'Cloud worker stopped';
+      return tx('Cloud worker stopped', '云机器已停止');
     case 'system.worker_pushed':
-      return ev.branch ? `Branch pushed · ${ev.branch}` : 'Branch pushed';
+      return ev.branch
+        ? tx(`Branch pushed · ${ev.branch}`, `分支已推送 · ${ev.branch}`)
+        : tx('Branch pushed', '分支已推送');
     case 'system.ttl_warning':
-      return '15m TTL wind-down warning';
+      return tx('15m TTL wind-down warning', '剩余时长不足 15 分钟预警');
     case 'system.ttl_extended':
-      return 'Worker TTL extended';
+      return tx('Worker TTL extended', '云机器时长已延长');
     default:
       return ev.type.replace(/[._]/g, ' ');
   }
@@ -138,6 +158,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
   onResolveApproval,
   disabled,
 }) => {
+  const { tx } = useI18n();
   const foremanAvailable = Boolean(onMessageForeman && projectId);
   const [prompt, setPrompt] = useState('');
   const [targetId, setTargetId] = useState<string>(foremanAvailable ? 'foreman' : workers[0]?.worker_id ?? 'foreman');
@@ -232,16 +253,19 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-semibold text-white tracking-tight">
-                Foreman Command Center
+                {tx('Foreman Command Center', '工头指挥中心')}
               </h2>
               {pendingApprovals.length > 0 && (
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                  {pendingApprovals.length} awaiting approval
+                  {tx(`${pendingApprovals.length} awaiting approval`, `${pendingApprovals.length} 项待审批`)}
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-500">
-              Direct Foreman messaging, live task board stream &amp; in-context approvals
+              {tx(
+                'Direct Foreman messaging, live task board stream & in-context approvals',
+                '工头直连指令、实时任务看板流与上下文内审批',
+              )}
             </p>
           </div>
         </div>
@@ -275,8 +299,8 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
           {/* Node 1: Operator */}
           <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-cyan-400/30 bg-cyan-400/[0.06] text-cyan-100">
             <User className="w-3.5 h-3.5 text-cyan-300" />
-            <span className="font-medium">You</span>
-            <span className="text-[10px] font-mono text-cyan-300/80">Operator</span>
+            <span className="font-medium">{tx('You', '你')}</span>
+            <span className="text-[10px] font-mono text-cyan-300/80">{tx('Operator', '操作员')}</span>
           </div>
 
           <div className="hidden sm:flex items-center gap-1" aria-hidden="true">
@@ -302,7 +326,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
             }`}
           >
             <Bot className="w-3.5 h-3.5 text-violet-300" />
-            <span className="font-medium">Foreman</span>
+            <span className="font-medium">{tx('Foreman', '工头')}</span>
             <span className="text-[10px] font-mono text-violet-300">{selectedAgentLabel}</span>
             {boardState && (
               <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono text-slate-300">
@@ -336,7 +360,10 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                 }`}
               />
               <Cpu className="w-3 h-3" />
-              {activeWorkers.length} Active {activeWorkers.length === 1 ? 'Worker' : 'Workers'}
+              {tx(
+                `${activeWorkers.length} Active ${activeWorkers.length === 1 ? 'Worker' : 'Workers'}`,
+                `${activeWorkers.length} 台运行中机器`,
+              )}
             </span>
 
             {boardState && (
@@ -348,8 +375,10 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
               >
                 <ClipboardList className="w-3 h-3 text-cyan-400" />
                 <span>
-                  Open {boardState.counts.open} · Active {boardState.counts.in_progress} · Review{' '}
-                  {boardState.counts.pending_review}
+                  {tx(
+                    `Open ${boardState.counts.open} · Active ${boardState.counts.in_progress} · Review ${boardState.counts.pending_review}`,
+                    `待认领 ${boardState.counts.open} · 进行中 ${boardState.counts.in_progress} · 待审查 ${boardState.counts.pending_review}`,
+                  )}
                 </span>
               </button>
             )}
@@ -369,7 +398,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
           className="flex flex-wrap items-center justify-between gap-2"
         >
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="font-mono text-slate-500 mr-0.5">To:</span>
+            <span className="font-mono text-slate-500 mr-0.5">{tx('To:', '发送至：')}</span>
             {foremanAvailable && (
               <button
                 type="button"
@@ -383,7 +412,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                 }`}
               >
                 <Sparkles className="w-3 h-3 text-cyan-400" />
-                Foreman (Project Board)
+                {tx('Foreman (Project Board)', '工头（项目看板）')}
               </button>
             )}
             {runningWorkers.map((w) => {
@@ -421,7 +450,9 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
               }`}
             >
               <ClipboardList className="w-3 h-3" />
-              {dispatchAsTask ? 'Dispatch as Task ON' : 'Dispatch as Task'}
+              {dispatchAsTask
+                ? tx('Dispatch as Task ON', '作为任务派发：开启')
+                : tx('Dispatch as Task', '作为任务派发')}
             </button>
           )}
         </div>
@@ -431,18 +462,30 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
           <input
             ref={inputRef}
             type="text"
-            aria-label="Message Foreman or active worker"
+            aria-label={tx('Message Foreman or active worker', '向工头或运行中机器发送消息')}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             disabled={disabled || sending}
             placeholder={
               disabled
-                ? 'Monthly spend cap reached — messaging paused until limit is raised'
+                ? tx(
+                    'Monthly spend cap reached — messaging paused until limit is raised',
+                    '已达月度消费上限 — 提高限额前已暂停发送指令',
+                  )
                 : effectiveTarget === 'foreman'
                   ? dispatchAsTask
-                    ? `Create an open Board task for ${projectName || 'this project'}...`
-                    : `Message Foreman on ${projectName || 'this project'} (received live via board stream)...`
-                  : `Send direct instruction to ${effectiveWorker?.name || 'selected agent'}...`
+                    ? tx(
+                        `Create an open Board task for ${projectName || 'this project'}...`,
+                        `为 ${projectName || '当前项目'} 创建一个待认领看板任务…`,
+                      )
+                    : tx(
+                        `Message Foreman on ${projectName || 'this project'} (received live via board stream)...`,
+                        `向 ${projectName || '当前项目'} 的工头发送指令（通过看板流实时送达）…`,
+                      )
+                  : tx(
+                      `Send direct instruction to ${effectiveWorker?.name || 'selected agent'}...`,
+                      `向 ${effectiveWorker?.name || '所选 Agent'} 发送直接指令…`,
+                    )
             }
             className="flex-1 px-3.5 py-2.5 rounded-md bg-[#080A0F] border border-cyan-400/25 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400/80 focus:ring-1 focus:ring-cyan-400/35 disabled:opacity-50"
           />
@@ -452,14 +495,16 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold text-xs shadow-[0_0_18px_rgba(34,211,238,0.2)] transition cursor-pointer shrink-0"
           >
             {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-            {effectiveTarget === 'foreman' && dispatchAsTask ? 'Create Task' : 'Send'}
+            {effectiveTarget === 'foreman' && dispatchAsTask
+              ? tx('Create Task', '创建任务')
+              : tx('Send', '发送')}
           </button>
         </div>
 
         {/* 1-Click Quick Command Chips */}
         {foremanAvailable && (
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="font-mono text-[10px] text-slate-500 mr-0.5">Quick:</span>
+            <span className="font-mono text-[10px] text-slate-500 mr-0.5">{tx('Quick:', '快捷指令：')}</span>
             <button
               type="button"
               disabled={disabled || sending}
@@ -469,7 +514,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
               }}
               className="px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] hover:border-cyan-400/40 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-40"
             >
-              Ask Foreman for status
+              {tx('Ask Foreman for status', '询问工头当前进度')}
             </button>
             <button
               type="button"
@@ -480,7 +525,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
               }}
               className="px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] hover:border-cyan-400/40 text-slate-300 hover:text-white transition cursor-pointer disabled:opacity-40"
             >
-              Wrap up &amp; push all branches
+              {tx('Wrap up & push all branches', '收尾并推送所有分支')}
             </button>
             <button
               type="button"
@@ -495,7 +540,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
               }}
               className="px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-amber-500/10 hover:border-amber-400/40 text-slate-300 hover:text-amber-200 transition cursor-pointer disabled:opacity-40"
             >
-              Pause round
+              {tx('Pause round', '暂停当前轮次')}
             </button>
             <button
               type="button"
@@ -507,7 +552,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
               }}
               className="px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-violet-500/12 hover:border-violet-400/40 text-slate-300 hover:text-violet-200 transition cursor-pointer disabled:opacity-40"
             >
-              New Board Task
+              {tx('New Board Task', '新建看板任务')}
             </button>
           </div>
         )}
@@ -516,18 +561,21 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
       {/* 3. Live Mission Feed Header + Filter */}
       <div className="px-4 py-2 border-b border-white/[0.06] bg-[#0B0E14] flex items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-slate-200">Live Mission Feed</span>
+          <span className="font-semibold text-slate-200">{tx('Live Mission Feed', '实时任务动态')}</span>
           <span className="font-mono tabular-nums text-[10px] text-slate-500">
-            {totalFeedItems} {totalFeedItems === 1 ? 'event' : 'events'}
+            {tx(
+              `${totalFeedItems} ${totalFeedItems === 1 ? 'event' : 'events'}`,
+              `${totalFeedItems} 条动态`,
+            )}
           </span>
         </div>
 
         <div className="inline-flex exorig-well rounded-md p-0.5 font-mono text-[10px]">
           {(
             [
-              { id: 'all', label: 'All' },
-              { id: 'board', label: `Board (${boardEvents.length})` },
-              { id: 'activity', label: `Activity (${events.length})` },
+              { id: 'all', label: tx('All', '全部') },
+              { id: 'board', label: tx(`Board (${boardEvents.length})`, `看板 (${boardEvents.length})`) },
+              { id: 'activity', label: tx(`Activity (${events.length})`, `活动 (${events.length})`) },
             ] as Array<{ id: FeedFilter; label: string }>
           ).map((tab) => (
             <button
@@ -564,7 +612,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-white">{req.title}</span>
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30">
-                      Approval Required
+                      {tx('Approval Required', '需要审批')}
                     </span>
                   </div>
                   <div className="text-[11px] font-mono tabular-nums text-slate-400 mt-0.5">
@@ -575,7 +623,10 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
 
               <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
                 <PauseCircle className="w-3.5 h-3.5" />
-                GPU Paused · Saving ${req.saved_hourly_usd.toFixed(2)}/h
+                {tx(
+                  `GPU Paused · Saving $${req.saved_hourly_usd.toFixed(2)}/h`,
+                  `GPU 已暂停 · 节省 $${req.saved_hourly_usd.toFixed(2)}/小时`,
+                )}
               </span>
             </div>
 
@@ -592,7 +643,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-rose-500/30 bg-rose-500/[0.08] hover:bg-rose-500/[0.16] text-rose-200 text-xs font-medium transition cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
-                Reject
+                {tx('Reject', '拒绝')}
               </button>
               <button
                 type="button"
@@ -600,7 +651,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                 className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-medium transition cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" />
-                Approve &amp; Resume
+                {tx('Approve & Resume', '批准并继续')}
               </button>
             </div>
           </div>
@@ -610,7 +661,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
         {showBoardFeed &&
           orderedBoardEvents.map((ev) => {
             const key = `board-${ev.seq}`;
-            const role = roleBadgeInfo(ev.actor_role);
+            const role = roleBadgeInfo(ev.actor_role, tx);
             const body = ev.message || ev.summary || '';
             const isLong = body.length > 160 || body.includes('\n');
             const expanded = Boolean(expandedItems[key]);
@@ -627,7 +678,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                       {role.label}
                     </span>
                     <span className="text-xs font-semibold text-slate-100 truncate">
-                      {formatBoardEventHeadline(ev)}
+                      {formatBoardEventHeadline(ev, tx)}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5 font-mono tabular-nums text-[10px] text-slate-500 shrink-0">
@@ -654,11 +705,11 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                       >
                         {expanded ? (
                           <>
-                            <ChevronUp className="w-3 h-3" /> Show less
+                            <ChevronUp className="w-3 h-3" /> {tx('Show less', '收起')}
                           </>
                         ) : (
                           <>
-                            <ChevronDown className="w-3 h-3" /> Expand message
+                            <ChevronDown className="w-3 h-3" /> {tx('Expand message', '展开消息')}
                           </>
                         )}
                       </button>
@@ -716,7 +767,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                         onClick={() => toggleExpand(key)}
                         className="inline-flex items-center gap-1 text-[10px] font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
                       >
-                        {expanded ? 'Show less' : 'Expand'}
+                        {expanded ? tx('Show less', '收起') : tx('Expand', '展开')}
                       </button>
                     )}
                   </div>
@@ -752,7 +803,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                     <div className="flex items-center justify-between">
                       <span className="text-violet-300">{evt.tool_name}</span>
                       <span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/12 text-emerald-300">
-                        {evt.tool_status ?? 'completed'}
+                        {evt.tool_status ?? tx('completed', '已完成')}
                       </span>
                     </div>
                     {evt.tool_args && (
@@ -765,7 +816,7 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
                   <div className="exorig-well rounded-md overflow-hidden font-mono text-[11px]">
                     <div className="px-2.5 py-1.5 bg-[#0E1218] border-b border-white/[0.06] text-slate-300 flex items-center justify-between">
                       <span>{evt.diff_file}</span>
-                      <span className="text-[10px] text-slate-500">Patch preview</span>
+                      <span className="text-[10px] text-slate-500">{tx('Patch preview', '补丁预览')}</span>
                     </div>
                     <div className="p-2 space-y-0.5 overflow-x-auto">
                       {evt.diff_lines.map((line, i) => (
@@ -793,9 +844,14 @@ export const AcpStreamPanel: React.FC<AcpStreamPanelProps> = ({
         {totalFeedItems === 0 && pendingApprovals.length === 0 && (
           <div className="rounded-lg border border-dashed border-white/[0.1] bg-[#080A0F]/60 p-8 text-center space-y-2">
             <Sparkles className="w-6 h-6 text-cyan-400/70 mx-auto" />
-            <div className="text-xs font-medium text-slate-300">Ready for your directive</div>
+            <div className="text-xs font-medium text-slate-300">
+              {tx('Ready for your directive', '已就绪，等待你的指令')}
+            </div>
             <p className="text-xs text-slate-500 max-w-sm mx-auto">
-              Send a message to your Foreman above or launch a cloud agent on the right — live board events, commits, and approvals stream here automatically.
+              {tx(
+                'Send a message to your Foreman above or launch a cloud agent on the right — live board events, commits, and approvals stream here automatically.',
+                '在上方给工头发送消息，或在右侧启动云端 Agent —— 实时看板事件、代码提交与审批请求将自动汇总于此。',
+              )}
             </p>
           </div>
         )}
