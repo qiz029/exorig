@@ -8,11 +8,24 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import {
   ShowcaseError,
+  type AgentPublishMode,
   type ProjectShowcaseRecord,
   type ShowcaseMediaItem,
+  type ShowcasePost,
   type ShowcaseReleaseItem,
   type TenantShowcaseProfile,
 } from './types.js';
+
+function stripTransientMediaUrls(
+  record: ProjectShowcaseRecord,
+): ProjectShowcaseRecord {
+  const copy = structuredClone(record);
+  copy.media = (copy.media ?? []).map((m) => {
+    const { url: _ignored, ...rest } = m;
+    return rest;
+  });
+  return copy;
+}
 
 export function showcaseProfilePk(tenantId: string): string {
   return `SHOWCASE_SITE#${tenantId}`;
@@ -110,7 +123,7 @@ export class InMemoryShowcaseStore implements ShowcaseStore {
   async putProjectShowcase(record: ProjectShowcaseRecord): Promise<void> {
     this.projects.set(
       showcaseProjectPk(record.tenant_id, record.project_id),
-      structuredClone(record),
+      stripTransientMediaUrls(record),
     );
   }
 
@@ -292,13 +305,14 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
   }
 
   async putProjectShowcase(record: ProjectShowcaseRecord): Promise<void> {
+    const clean = stripTransientMediaUrls(record);
     await this.doc.send(
       new PutCommand({
         TableName: this.tableName,
         Item: {
-          ...record,
-          tenant_id: showcaseProjectPk(record.tenant_id, record.project_id),
-          owner_tenant_id: record.tenant_id,
+          ...clean,
+          tenant_id: showcaseProjectPk(clean.tenant_id, clean.project_id),
+          owner_tenant_id: clean.tenant_id,
           item_type: 'showcase_project',
         },
       }),
@@ -329,6 +343,15 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
       ...(typeof raw.avatar_url === 'string' && raw.avatar_url
         ? { avatar_url: raw.avatar_url }
         : {}),
+      ...(typeof raw.avatar_s3_key === 'string' && raw.avatar_s3_key
+        ? { avatar_s3_key: raw.avatar_s3_key }
+        : {}),
+      ...(typeof raw.banner_url === 'string' && raw.banner_url
+        ? { banner_url: raw.banner_url }
+        : {}),
+      ...(typeof raw.banner_s3_key === 'string' && raw.banner_s3_key
+        ? { banner_s3_key: raw.banner_s3_key }
+        : {}),
       ...(typeof raw.website_url === 'string' && raw.website_url
         ? { website_url: raw.website_url }
         : {}),
@@ -343,11 +366,17 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
   private toProjectShowcase(
     raw: Record<string, unknown>,
   ): ProjectShowcaseRecord {
+    const mode = raw.agent_publish_mode;
+    const validMode: AgentPublishMode | undefined =
+      mode === 'disabled' || mode === 'draft_only' || mode === 'publish'
+        ? mode
+        : undefined;
     return {
       tenant_id: String(raw.owner_tenant_id ?? ''),
       project_id: String(raw.project_id ?? ''),
       slug: String(raw.slug ?? ''),
       published: Boolean(raw.published),
+      ...(validMode ? { agent_publish_mode: validMode } : {}),
       title: String(raw.title ?? ''),
       ...(typeof raw.tagline === 'string' && raw.tagline
         ? { tagline: raw.tagline }
@@ -365,6 +394,9 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
         : [],
       releases: Array.isArray(raw.releases)
         ? (structuredClone(raw.releases) as ShowcaseReleaseItem[])
+        : [],
+      posts: Array.isArray(raw.posts)
+        ? (structuredClone(raw.posts) as ShowcasePost[])
         : [],
       ...(typeof raw.published_at === 'string' && raw.published_at
         ? { published_at: raw.published_at }

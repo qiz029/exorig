@@ -230,7 +230,7 @@ Commands:
   tool call <name> <METHOD> <path>     Call an external API through the zero-leak tool proxy (auto-auths inside workers)
   tool run <name> <endpoint> [flags]   Submit async tool job, auto-poll via proxy, and optionally download media (--save-dir)
   account overview [--json]            Read-only global machine cap & cross-project board rollups
-  showcase status|profile|project|media|release  Manage per-tenant public project showcase (https://<handle>.exorig.dev)
+  showcase status|profile|project|media|release|post  Manage per-tenant public project showcase CMS (https://<handle>.exorig.dev)
   skill install [flags]                Install/sync embedded exorig-setup Skill to agent directories
   skill status                         Check embedded Skill sync status across agent directories
   upgrade [--check] [--version <v>]    Self-upgrade CLI binary (SHA256 verified) and sync Skill

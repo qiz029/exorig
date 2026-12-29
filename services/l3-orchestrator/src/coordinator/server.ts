@@ -43,11 +43,19 @@ import {
 import {
   ShowcaseError,
   ShowcaseService,
+  type CreateShowcasePostInput,
+  type PresignProfileAssetInput,
   type PresignShowcaseMediaInput,
   type PresignShowcaseReleaseInput,
+  type RegisterProfileAssetInput,
   type RegisterShowcaseMediaInput,
   type RegisterShowcaseReleaseInput,
+  type ReorderShowcaseMediaInput,
+  type ShowcaseCallerContext,
+  type UpdateShowcaseMediaInput,
+  type UpdateShowcasePostInput,
   type UpdateShowcaseProfileInput,
+  type UpdateShowcaseReleaseInput,
   type UpsertProjectShowcaseInput,
 } from '../showcase/index.js';
 import {
@@ -905,6 +913,22 @@ export class ControlPlaneServer {
         return;
       }
 
+      const publicPostMatch = path.match(
+        /^\/api\/v1\/public\/sites\/([^/]+)\/projects\/([^/]+)\/posts\/([^/]+)$/,
+      );
+      if (method === 'GET' && publicPostMatch) {
+        const handle = decodeURIComponent(publicPostMatch[1]);
+        const slug = decodeURIComponent(publicPostMatch[2]);
+        const postSlug = decodeURIComponent(publicPostMatch[3]);
+        const detail = await this.showcaseService.getPublicPost(
+          handle,
+          slug,
+          postSlug,
+        );
+        sendJson(res, 200, detail, cors);
+        return;
+      }
+
       const publicProjectMatch = path.match(
         /^\/api\/v1\/public\/sites\/([^/]+)\/projects\/([^/]+)$/,
       );
@@ -970,12 +994,178 @@ export class ControlPlaneServer {
         };
 
         if (path === '/api/v1/showcase' || path.startsWith('/api/v1/showcase/')) {
+          const agentCaller: ShowcaseCallerContext = {
+            role: isForeman ? 'foreman' : 'worker',
+            actorId: `worker:${bound.workerId}`,
+            workerId: bound.workerId,
+            projectId: bound.projectId,
+          };
+
+          const agentMediaPresign = path.match(
+            /^\/api\/v1\/showcase\/projects\/([^/]+)\/media\/presign$/,
+          );
+          if (method === 'POST' && agentMediaPresign) {
+            const projectId = decodeURIComponent(agentMediaPresign[1]);
+            const body = await readJsonBody<PresignShowcaseMediaInput>(req);
+            const presigned = await this.showcaseService.presignMediaUpload(
+              bound.tenantId,
+              projectId,
+              body,
+              agentCaller,
+            );
+            sendJson(res, 200, presigned, cors);
+            return;
+          }
+
+          const agentMediaRegister = path.match(
+            /^\/api\/v1\/showcase\/projects\/([^/]+)\/media$/,
+          );
+          if (method === 'POST' && agentMediaRegister) {
+            const projectId = decodeURIComponent(agentMediaRegister[1]);
+            const proj = this.projectService
+              ? await this.projectService
+                  .getProject(bound.tenantId, projectId)
+                  .catch(() => undefined)
+              : undefined;
+            const body = await readJsonBody<RegisterShowcaseMediaInput>(req);
+            const result = await this.showcaseService.registerMedia(
+              bound.tenantId,
+              projectId,
+              body,
+              proj?.name,
+              agentCaller,
+            );
+            sendJson(res, 201, result, cors);
+            return;
+          }
+
+          const agentReleasePresign = path.match(
+            /^\/api\/v1\/showcase\/projects\/([^/]+)\/releases\/presign$/,
+          );
+          if (method === 'POST' && agentReleasePresign) {
+            const projectId = decodeURIComponent(agentReleasePresign[1]);
+            const body = await readJsonBody<PresignShowcaseReleaseInput>(req);
+            const presigned = await this.showcaseService.presignReleaseUpload(
+              bound.tenantId,
+              projectId,
+              body,
+              agentCaller,
+            );
+            sendJson(res, 200, presigned, cors);
+            return;
+          }
+
+          const agentReleaseRegister = path.match(
+            /^\/api\/v1\/showcase\/projects\/([^/]+)\/releases$/,
+          );
+          if (method === 'POST' && agentReleaseRegister) {
+            const projectId = decodeURIComponent(agentReleaseRegister[1]);
+            const proj = this.projectService
+              ? await this.projectService
+                  .getProject(bound.tenantId, projectId)
+                  .catch(() => undefined)
+              : undefined;
+            const body = await readJsonBody<RegisterShowcaseReleaseInput>(req);
+            const result = await this.showcaseService.registerRelease(
+              bound.tenantId,
+              projectId,
+              body,
+              proj?.name,
+              agentCaller,
+            );
+            sendJson(res, 201, result, cors);
+            return;
+          }
+
+          const agentPostsMatch = path.match(
+            /^\/api\/v1\/showcase\/projects\/([^/]+)\/posts$/,
+          );
+          if (agentPostsMatch) {
+            const projectId = decodeURIComponent(agentPostsMatch[1]);
+            if (bound.projectId !== projectId) {
+              sendJson(
+                res,
+                403,
+                {
+                  error: `Agent bound to project "${bound.projectId}" cannot access showcase for project "${projectId}"`,
+                  code: 'project_scope_mismatch',
+                },
+                cors,
+              );
+              return;
+            }
+            if (method === 'GET') {
+              const posts = await this.showcaseService.listPosts(
+                bound.tenantId,
+                projectId,
+              );
+              sendJson(res, 200, { project_id: projectId, posts }, cors);
+              return;
+            }
+            if (method === 'POST') {
+              const proj = this.projectService
+                ? await this.projectService
+                    .getProject(bound.tenantId, projectId)
+                    .catch(() => undefined)
+                : undefined;
+              const body = await readJsonBody<CreateShowcasePostInput>(req);
+              const result = await this.showcaseService.createPost(
+                bound.tenantId,
+                projectId,
+                body,
+                proj?.name,
+                agentCaller,
+              );
+              sendJson(res, 201, result, cors);
+              return;
+            }
+          }
+
+          const agentProjectGet = path.match(
+            /^\/api\/v1\/showcase\/projects\/([^/]+)$/,
+          );
+          if (method === 'GET' && agentProjectGet) {
+            const projectId = decodeURIComponent(agentProjectGet[1]);
+            if (bound.projectId !== projectId) {
+              sendJson(
+                res,
+                403,
+                {
+                  error: `Agent bound to project "${bound.projectId}" cannot access showcase for project "${projectId}"`,
+                  code: 'project_scope_mismatch',
+                },
+                cors,
+              );
+              return;
+            }
+            const proj = this.projectService
+              ? await this.projectService
+                  .getProject(bound.tenantId, projectId)
+                  .catch(() => undefined)
+              : undefined;
+            const showcase = await this.showcaseService.getProjectShowcase(
+              bound.tenantId,
+              projectId,
+            );
+            sendJson(
+              res,
+              200,
+              {
+                project_id: projectId,
+                ...(proj ? { project_name: proj.name } : {}),
+                showcase: showcase ?? null,
+              },
+              cors,
+            );
+            return;
+          }
+
           sendJson(
             res,
             403,
             {
               error: 'Showcase management requires owner authentication',
-              code: 'forbidden',
+              code: 'owner_required',
             },
             cors,
           );
@@ -1562,6 +1752,60 @@ export class ControlPlaneServer {
         return;
       }
 
+      if (path === '/api/v1/showcase/profile/assets/presign' && method === 'POST') {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const body = await readJsonBody<PresignProfileAssetInput>(req);
+        const presigned = await this.showcaseService.presignProfileAsset(
+          tenantId,
+          body,
+        );
+        sendJson(res, 200, presigned, cors);
+        return;
+      }
+
+      if (path === '/api/v1/showcase/profile/assets' && method === 'POST') {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const body = await readJsonBody<RegisterProfileAssetInput>(req);
+        const profile = await this.showcaseService.registerProfileAsset(
+          tenantId,
+          body,
+          claims.email,
+        );
+        sendJson(
+          res,
+          200,
+          {
+            profile,
+            public_url: this.showcaseService.buildPublicUrl(profile.handle),
+          },
+          cors,
+        );
+        return;
+      }
+
+      const showcaseProfileAssetDeleteMatch = path.match(
+        /^\/api\/v1\/showcase\/profile\/assets\/([^/]+)$/,
+      );
+      if (method === 'DELETE' && showcaseProfileAssetDeleteMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const slot = decodeURIComponent(showcaseProfileAssetDeleteMatch[1]);
+        const profile = await this.showcaseService.deleteProfileAsset(
+          tenantId,
+          slot,
+          claims.email,
+        );
+        sendJson(
+          res,
+          200,
+          {
+            profile,
+            public_url: this.showcaseService.buildPublicUrl(profile.handle),
+          },
+          cors,
+        );
+        return;
+      }
+
       if (path === '/api/v1/showcase/profile' && method === 'PATCH') {
         await this.assertOwnerForShowcase(claims, tenantId);
         const body = await readJsonBody<UpdateShowcaseProfileInput>(req);
@@ -1579,6 +1823,22 @@ export class ControlPlaneServer {
           },
           cors,
         );
+        return;
+      }
+
+      const showcaseMediaOrderMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/media\/order$/,
+      );
+      if (method === 'PUT' && showcaseMediaOrderMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseMediaOrderMatch[1]);
+        const body = await readJsonBody<ReorderShowcaseMediaInput>(req);
+        const showcase = await this.showcaseService.reorderMedia(
+          tenantId,
+          projectId,
+          body.media_ids,
+        );
+        sendJson(res, 200, { showcase }, cors);
         return;
       }
 
@@ -1601,20 +1861,33 @@ export class ControlPlaneServer {
         return;
       }
 
-      const showcaseMediaDeleteMatch = path.match(
+      const showcaseMediaItemMatch = path.match(
         /^\/api\/v1\/showcase\/projects\/([^/]+)\/media\/([^/]+)$/,
       );
-      if (method === 'DELETE' && showcaseMediaDeleteMatch) {
+      if (showcaseMediaItemMatch) {
         await this.assertOwnerForShowcase(claims, tenantId);
-        const projectId = decodeURIComponent(showcaseMediaDeleteMatch[1]);
-        const mediaId = decodeURIComponent(showcaseMediaDeleteMatch[2]);
-        const showcase = await this.showcaseService.deleteMedia(
-          tenantId,
-          projectId,
-          mediaId,
-        );
-        sendJson(res, 200, { showcase }, cors);
-        return;
+        const projectId = decodeURIComponent(showcaseMediaItemMatch[1]);
+        const mediaId = decodeURIComponent(showcaseMediaItemMatch[2]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody<UpdateShowcaseMediaInput>(req);
+          const result = await this.showcaseService.updateMediaStatus(
+            tenantId,
+            projectId,
+            mediaId,
+            body,
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          const showcase = await this.showcaseService.deleteMedia(
+            tenantId,
+            projectId,
+            mediaId,
+          );
+          sendJson(res, 200, { showcase }, cors);
+          return;
+        }
       }
 
       const showcaseMediaRegisterMatch = path.match(
@@ -1656,20 +1929,33 @@ export class ControlPlaneServer {
         return;
       }
 
-      const showcaseReleaseDeleteMatch = path.match(
+      const showcaseReleaseItemMatch = path.match(
         /^\/api\/v1\/showcase\/projects\/([^/]+)\/releases\/([^/]+)$/,
       );
-      if (method === 'DELETE' && showcaseReleaseDeleteMatch) {
+      if (showcaseReleaseItemMatch) {
         await this.assertOwnerForShowcase(claims, tenantId);
-        const projectId = decodeURIComponent(showcaseReleaseDeleteMatch[1]);
-        const releaseId = decodeURIComponent(showcaseReleaseDeleteMatch[2]);
-        const showcase = await this.showcaseService.deleteRelease(
-          tenantId,
-          projectId,
-          releaseId,
-        );
-        sendJson(res, 200, { showcase }, cors);
-        return;
+        const projectId = decodeURIComponent(showcaseReleaseItemMatch[1]);
+        const releaseId = decodeURIComponent(showcaseReleaseItemMatch[2]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody<UpdateShowcaseReleaseInput>(req);
+          const result = await this.showcaseService.updateReleaseStatus(
+            tenantId,
+            projectId,
+            releaseId,
+            body,
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          const showcase = await this.showcaseService.deleteRelease(
+            tenantId,
+            projectId,
+            releaseId,
+          );
+          sendJson(res, 200, { showcase }, cors);
+          return;
+        }
       }
 
       const showcaseReleaseRegisterMatch = path.match(
@@ -1690,6 +1976,65 @@ export class ControlPlaneServer {
         );
         sendJson(res, 201, result, cors);
         return;
+      }
+
+      const showcasePostItemMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/posts\/([^/]+)$/,
+      );
+      if (showcasePostItemMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcasePostItemMatch[1]);
+        const postId = decodeURIComponent(showcasePostItemMatch[2]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody<UpdateShowcasePostInput>(req);
+          const result = await this.showcaseService.updatePost(
+            tenantId,
+            projectId,
+            postId,
+            body,
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          const showcase = await this.showcaseService.deletePost(
+            tenantId,
+            projectId,
+            postId,
+          );
+          sendJson(res, 200, { showcase }, cors);
+          return;
+        }
+      }
+
+      const showcasePostsMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/posts$/,
+      );
+      if (showcasePostsMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcasePostsMatch[1]);
+        const proj = this.projectService
+          ? await this.projectService.getProject(tenantId, projectId)
+          : undefined;
+        if (method === 'GET') {
+          const posts = await this.showcaseService.listPosts(
+            tenantId,
+            projectId,
+          );
+          sendJson(res, 200, { project_id: projectId, posts }, cors);
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody<CreateShowcasePostInput>(req);
+          const result = await this.showcaseService.createPost(
+            tenantId,
+            projectId,
+            body,
+            proj?.name,
+          );
+          sendJson(res, 201, result, cors);
+          return;
+        }
       }
 
       const showcaseProjectMatch = path.match(

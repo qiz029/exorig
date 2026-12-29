@@ -274,13 +274,26 @@ exorig tool call fal GET "/v1/models/pricing?endpoint_id=fal-ai/flux/schnell" --
 exorig tool run fal fal-ai/flux/schnell --data '{"prompt":"Studio product photo"}' --save-dir /tmp/fal-out [--upload-artifact] --json
 ```
 
-### Per-Tenant Public Project Showcase (`https://<handle>.exorig.dev`)
+### Per-Tenant Public Project Showcase CMS (`https://<handle>.exorig.dev`)
 
-Publish curated media galleries (images, MP4 videos, 3D GLB models) and downloadable client builds per project on your own public subdomain (owner-only mutations; public pages expose ONLY explicitly published projects):
+Publish curated media galleries (images, MP4 videos, 3D GLB models), downloadable client builds, creator avatar/banner branding, and project devlog/changelog updates on your own public subdomain. Per-project `agent_publish_mode` (`disabled` default, `draft_only`, or `publish`) controls whether cloud workers/foremen can stage drafts via `EXORIG_BOARD_TOKEN` or MCP tools (`exorig_showcase_*`) for 1-click owner approval:
 ```bash
-exorig showcase status --json
+exorig showcase status [--project <project-id>] --json
 exorig showcase profile --handle "<handle>" --name "<display-name>" --bio "..." --website "https://..." --json
-exorig showcase project <project-id> --publish --slug "<slug>" --title "..." --tagline "..." --tags "cli,desktop" --json
+exorig showcase profile upload-avatar ./avatar.png --json
+exorig showcase profile upload-banner ./banner.jpg --json
+exorig showcase project <project-id> --publish --agent-publish draft_only --slug "<slug>" --title "..." --tagline "..." --tags "cli,desktop" --json
+exorig showcase media list <project-id> --json
 exorig showcase media upload <project-id> ./preview.png --cover --title "Hero shot" --json
+exorig showcase media reorder <project-id> <media-id-1> <media-id-2> --json
+exorig showcase media approve <project-id> <media-id> --json
+exorig showcase media delete <project-id> <media-id> --json
+exorig showcase release list <project-id> --json
 exorig showcase release upload <project-id> ./build.dmg --version 0.1.0 --platform macos --label "Apple Silicon" --notes "Initial build" --json
+exorig showcase release approve <project-id> <release-id> --json
+exorig showcase release delete <project-id> <release-id> --json
+exorig showcase post list <project-id> --json
+exorig showcase post create <project-id> --title "v0.1.0 Release Notes" --body-file ./CHANGELOG.md --tags "release" [--publish] --json
+exorig showcase post update <project-id> <post-id> --publish --json
+exorig showcase post delete <project-id> <post-id> --json
 ```

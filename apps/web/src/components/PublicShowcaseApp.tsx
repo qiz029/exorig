@@ -2,8 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Box,
+  Calendar,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
+  FileText,
   Film,
   Globe,
   Image as ImageIcon,
@@ -101,6 +105,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [activeMediaId, setActiveMediaId] = useState<string | null>(null);
   const [lightboxMedia, setLightboxMedia] = useState<ShowcaseMediaItem | null>(null);
+  const [expandedPostId, setExpandedPostId] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -184,6 +189,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
     setActiveSlug(slug);
     setActiveMediaId(null);
     setLightboxMedia(null);
+    setExpandedPostId(null);
     if (typeof window !== 'undefined' && window.history?.pushState) {
       const nextUrl = slug
         ? `${basePath}/${encodeURIComponent(slug)}`
@@ -196,6 +202,9 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
   const project = projectDetail?.project;
   const orderedMedia = project
     ? [...project.media].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    : [];
+  const publishedPosts = project?.posts
+    ? [...project.posts].filter((p) => p.status !== 'draft')
     : [];
   const selectedMedia =
     orderedMedia.find((m) => m.media_id === activeMediaId) ??
@@ -214,12 +223,29 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
         aria-hidden="true"
       />
 
-      {/* Editorial Creator Header */}
+      {/* Editorial Creator Header with optional Banner Hero */}
       <header className="border-b border-white/[0.07] bg-[#0B0E14]/90 backdrop-blur-md">
+        {activeProfile?.banner_url && (
+          <div
+            data-testid="public-creator-banner"
+            className="relative h-40 sm:h-52 w-full overflow-hidden border-b border-white/[0.07] bg-[#05070B]"
+          >
+            <img
+              src={activeProfile.banner_url}
+              alt={`${activeProfile.display_name || handle} banner`}
+              className="w-full h-full object-cover"
+            />
+            <div
+              className="absolute inset-0 bg-gradient-to-t from-[#0B0E14] via-[#0B0E14]/25 to-transparent"
+              aria-hidden="true"
+            />
+          </div>
+        )}
         <div className="max-w-6xl mx-auto px-5 py-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
             {activeProfile?.avatar_url ? (
               <img
+                data-testid="public-creator-avatar"
                 src={activeProfile.avatar_url}
                 alt={activeProfile.display_name}
                 className="h-12 w-12 rounded-lg object-cover border border-white/[0.12] shrink-0"
@@ -531,6 +557,102 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 </div>
               </section>
             </div>
+
+            {/* Updates / Changelog Timeline */}
+            {publishedPosts.length > 0 && (
+              <section
+                data-testid="public-updates-section"
+                className="exorig-panel rounded-lg overflow-hidden"
+              >
+                <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-cyan-400" />
+                    <h2 className="text-xs font-semibold text-white">Updates & Changelog</h2>
+                  </div>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                    {publishedPosts.length}{' '}
+                    {publishedPosts.length === 1 ? 'update' : 'updates'}
+                  </span>
+                </div>
+
+                <div className="p-4 space-y-3">
+                  {publishedPosts.map((post, idx) => {
+                    const isExpanded =
+                      expandedPostId === post.post_id ||
+                      (expandedPostId === null && idx === 0);
+                    const dateStr = post.published_at || post.updated_at || post.created_at;
+                    const formattedDate = dateStr ? dateStr.slice(0, 10) : '';
+                    return (
+                      <article
+                        key={post.post_id}
+                        data-testid={`public-post-${post.slug}`}
+                        className="exorig-well rounded-md overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          data-testid={`public-post-toggle-${post.slug}`}
+                          onClick={() =>
+                            setExpandedPostId(isExpanded ? '__none__' : post.post_id)
+                          }
+                          className="w-full px-4 py-3 flex items-start justify-between gap-3 text-left hover:bg-white/[0.02] transition cursor-pointer"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <h3 className="text-sm font-semibold text-white">
+                              {post.title}
+                            </h3>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
+                              {formattedDate && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Calendar className="w-3 h-3 text-cyan-400" />
+                                  {formattedDate}
+                                </span>
+                              )}
+                              {post.author_label && (
+                                <span className="text-slate-300">by {post.author_label}</span>
+                              )}
+                              {post.tags.map((t) => (
+                                <span
+                                  key={t}
+                                  className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[10px] text-slate-300"
+                                >
+                                  #{t}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <span className="text-slate-400 shrink-0 mt-0.5">
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4" />
+                            )}
+                          </span>
+                        </button>
+
+                        {isExpanded && (
+                          <div
+                            data-testid={`public-post-body-${post.slug}`}
+                            className="px-4 pb-4 pt-2 border-t border-white/[0.06] space-y-3"
+                          >
+                            {post.cover_url && (
+                              <img
+                                src={post.cover_url}
+                                alt={post.title}
+                                className="w-full max-h-72 object-cover rounded-md border border-white/[0.08]"
+                              />
+                            )}
+                            <div className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                              {post.body_markdown}
+                            </div>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </div>
         ) : (
           /* Album Grid Home */

@@ -978,17 +978,23 @@ export interface ExtendWorkerTTLResponse extends WorkerTTLResponse {
   worker?: WorkerRecord;
 }
 
-// --- Wave 32: Per-Tenant Public Project Showcase ---
+// --- Wave 32 & 33: Per-Tenant Public Project Showcase & Full CMS ---
 
 export type ShowcaseMediaKind = 'image' | 'video' | 'model';
 export type ShowcaseReleasePlatform = 'macos' | 'windows' | 'linux' | 'web' | 'other';
+export type ShowcaseItemStatus = 'draft' | 'published';
+export type AgentPublishMode = 'disabled' | 'draft_only' | 'publish';
+export type ShowcaseProfileAssetSlot = 'avatar' | 'banner';
 
 export interface TenantShowcaseProfile {
   tenant_id?: string;
   handle: string;
   display_name: string;
   bio?: string;
+  avatar_s3_key?: string;
   avatar_url?: string;
+  banner_s3_key?: string;
+  banner_url?: string;
   website_url?: string;
   accent_color?: string;
   public_url?: string;
@@ -1006,6 +1012,8 @@ export interface ShowcaseMediaItem {
   content_type: string;
   size_bytes: number;
   order: number;
+  status?: ShowcaseItemStatus;
+  uploaded_by?: string;
   created_at?: string;
 }
 
@@ -1022,7 +1030,25 @@ export interface ShowcaseReleaseItem {
   sha256?: string;
   release_notes?: string;
   download_count: number;
+  status?: ShowcaseItemStatus;
+  uploaded_by?: string;
   created_at?: string;
+}
+
+export interface ShowcasePost {
+  post_id: string;
+  slug: string;
+  title: string;
+  body_markdown: string;
+  status: ShowcaseItemStatus;
+  cover_media_id?: string;
+  cover_url?: string;
+  tags: string[];
+  author_label?: string;
+  uploaded_by?: string;
+  published_at?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface ProjectShowcaseRecord {
@@ -1031,6 +1057,7 @@ export interface ProjectShowcaseRecord {
   project_name?: string;
   slug: string;
   published: boolean;
+  agent_publish_mode?: AgentPublishMode;
   title: string;
   tagline?: string;
   description_markdown?: string;
@@ -1039,6 +1066,7 @@ export interface ProjectShowcaseRecord {
   cover_url?: string;
   media: ShowcaseMediaItem[];
   releases: ShowcaseReleaseItem[];
+  posts?: ShowcasePost[];
   published_at?: string;
   created_at?: string;
   updated_at?: string;
@@ -1060,6 +1088,7 @@ export interface PublicProjectCard {
   latest_version?: string;
   media_count: number;
   release_count: number;
+  post_count?: number;
   published_at?: string;
   updated_at?: string;
 }
@@ -1070,6 +1099,7 @@ export interface PublicSiteResponse {
     display_name: string;
     bio?: string;
     avatar_url?: string;
+    banner_url?: string;
     website_url?: string;
     accent_color?: string;
     public_url: string;
@@ -1089,9 +1119,19 @@ export interface PublicProjectDetailResponse {
     cover_url?: string;
     media: ShowcaseMediaItem[];
     releases: ShowcaseReleaseItem[];
+    posts?: ShowcasePost[];
     published_at?: string;
     updated_at?: string;
   };
+}
+
+export interface PublicPostDetailResponse {
+  profile: PublicSiteResponse['profile'];
+  project?: {
+    slug: string;
+    title: string;
+  };
+  post: ShowcasePost;
 }
 
 export interface ShowcasePresignResponse {
@@ -1099,6 +1139,7 @@ export interface ShowcasePresignResponse {
   s3_key: string;
   media_id?: string;
   release_id?: string;
+  slot?: ShowcaseProfileAssetSlot;
   content_type?: string;
   expires_in_seconds?: number;
   expires_in_sec?: number;

@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 
 export type ShowcaseMediaKind = 'image' | 'video' | 'model';
 
+export type ShowcaseItemStatus = 'draft' | 'published';
+
+export type ShowcaseProfileAssetSlot = 'avatar' | 'banner';
+
+export type AgentPublishMode = 'disabled' | 'draft_only' | 'publish';
+
 export type ShowcaseReleasePlatform =
   | 'macos'
   | 'windows'
@@ -15,6 +21,9 @@ export interface TenantShowcaseProfile {
   display_name: string;
   bio?: string;
   avatar_url?: string;
+  avatar_s3_key?: string;
+  banner_url?: string;
+  banner_s3_key?: string;
   website_url?: string;
   accent_color?: string;
   created_at: string;
@@ -27,9 +36,13 @@ export interface ShowcaseMediaItem {
   title?: string;
   caption?: string;
   s3_key: string;
+  /** Short-lived presigned GET preview URL attached dynamically on owner CMS reads (never persisted). */
+  url?: string;
   content_type: string;
   size_bytes: number;
   order: number;
+  status?: ShowcaseItemStatus;
+  uploaded_by?: string;
   created_at: string;
 }
 
@@ -45,7 +58,24 @@ export interface ShowcaseReleaseItem {
   sha256?: string;
   release_notes?: string;
   download_count: number;
+  status?: ShowcaseItemStatus;
+  uploaded_by?: string;
   created_at: string;
+}
+
+export interface ShowcasePost {
+  post_id: string;
+  slug: string;
+  title: string;
+  body_markdown: string;
+  status: ShowcaseItemStatus;
+  cover_media_id?: string;
+  tags: string[];
+  author_label?: string;
+  uploaded_by?: string;
+  published_at?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ProjectShowcaseRecord {
@@ -53,6 +83,7 @@ export interface ProjectShowcaseRecord {
   project_id: string;
   slug: string;
   published: boolean;
+  agent_publish_mode?: AgentPublishMode;
   title: string;
   tagline?: string;
   description_markdown?: string;
@@ -60,6 +91,7 @@ export interface ProjectShowcaseRecord {
   cover_media_id?: string;
   media: ShowcaseMediaItem[];
   releases: ShowcaseReleaseItem[];
+  posts?: ShowcasePost[];
   published_at?: string;
   created_at: string;
   updated_at: string;
@@ -70,6 +102,7 @@ export interface PublicShowcaseProfile {
   display_name: string;
   bio?: string;
   avatar_url?: string;
+  banner_url?: string;
   website_url?: string;
   accent_color?: string;
   public_url: string;
@@ -116,6 +149,20 @@ export interface PublicReleaseItem {
   created_at: string;
 }
 
+export interface PublicPostItem {
+  post_id: string;
+  slug: string;
+  title: string;
+  body_markdown: string;
+  cover_media_id?: string;
+  cover_url?: string;
+  tags: string[];
+  author_label?: string;
+  published_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PublicProjectDetail {
   slug: string;
   title: string;
@@ -126,6 +173,7 @@ export interface PublicProjectDetail {
   cover_url?: string;
   media: PublicMediaItem[];
   releases: PublicReleaseItem[];
+  posts: PublicPostItem[];
   published_at?: string;
   updated_at: string;
 }
@@ -140,18 +188,41 @@ export interface PublicProjectResponse {
   project: PublicProjectDetail;
 }
 
+export interface PublicPostResponse {
+  profile: PublicShowcaseProfile;
+  project_slug: string;
+  project_title: string;
+  post: PublicPostItem;
+}
+
 export interface UpdateShowcaseProfileInput {
   handle?: string;
   display_name?: string;
   bio?: string;
   avatar_url?: string;
+  banner_url?: string;
   website_url?: string;
   accent_color?: string;
+}
+
+export interface PresignProfileAssetInput {
+  slot: ShowcaseProfileAssetSlot;
+  filename: string;
+  content_type?: string;
+  size_bytes?: number;
+}
+
+export interface RegisterProfileAssetInput {
+  slot: ShowcaseProfileAssetSlot;
+  s3_key: string;
+  content_type?: string;
+  size_bytes?: number;
 }
 
 export interface UpsertProjectShowcaseInput {
   slug?: string;
   published?: boolean;
+  agent_publish_mode?: AgentPublishMode;
   title?: string;
   tagline?: string;
   description_markdown?: string;
@@ -174,6 +245,18 @@ export interface RegisterShowcaseMediaInput {
   content_type?: string;
   size_bytes?: number;
   order?: number;
+  status?: ShowcaseItemStatus;
+  set_as_cover?: boolean;
+}
+
+export interface ReorderShowcaseMediaInput {
+  media_ids: string[];
+}
+
+export interface UpdateShowcaseMediaInput {
+  status?: ShowcaseItemStatus;
+  title?: string;
+  caption?: string;
   set_as_cover?: boolean;
 }
 
@@ -193,6 +276,40 @@ export interface RegisterShowcaseReleaseInput {
   size_bytes?: number;
   sha256?: string;
   release_notes?: string;
+  status?: ShowcaseItemStatus;
+}
+
+export interface UpdateShowcaseReleaseInput {
+  status?: ShowcaseItemStatus;
+  label?: string;
+  release_notes?: string;
+}
+
+export interface CreateShowcasePostInput {
+  slug?: string;
+  title: string;
+  body_markdown: string;
+  status?: ShowcaseItemStatus;
+  cover_media_id?: string | null;
+  tags?: string[];
+  author_label?: string;
+}
+
+export interface UpdateShowcasePostInput {
+  slug?: string;
+  title?: string;
+  body_markdown?: string;
+  status?: ShowcaseItemStatus;
+  cover_media_id?: string | null;
+  tags?: string[];
+  author_label?: string;
+}
+
+export interface ShowcaseCallerContext {
+  role: 'owner' | 'foreman' | 'worker';
+  actorId: string;
+  workerId?: string;
+  projectId?: string;
 }
 
 export class ShowcaseError extends Error {

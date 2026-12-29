@@ -217,7 +217,7 @@ func (s *Server) handleRequest(ctx context.Context, req *rpcRequest) (rpcRespons
 }
 
 func (s *Server) listTools() []toolDefinition {
-	return []toolDefinition{
+	tools := []toolDefinition{
 		{
 			Name:        "exorig_status",
 			Description: "Inspect current ExoRig identity, workspace onboarding state, budget usage, projects, and active workers.",
@@ -857,6 +857,7 @@ func (s *Server) listTools() []toolDefinition {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 	}
+	return append(tools, showcaseToolDefinitions()...)
 }
 
 func (s *Server) loadClient(ctx context.Context) (*api.Client, *config.Session, error) {
@@ -983,6 +984,9 @@ func strSliceArg(m map[string]any, key string) []string {
 func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) (any, error) {
 	if strings.HasPrefix(name, "exorig_board_") {
 		return s.dispatchBoardTool(ctx, name, args)
+	}
+	if strings.HasPrefix(name, "exorig_showcase_") {
+		return s.dispatchShowcaseTool(ctx, name, args)
 	}
 	if name == "exorig_tool_list" || name == "exorig_tool_guide" || name == "exorig_tool_call" || name == "exorig_tool_run" {
 		return s.dispatchProxyTool(ctx, name, args)

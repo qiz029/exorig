@@ -192,12 +192,16 @@ exorig tool guide fal
 exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.ai --json
 exorig tool run fal fal-ai/flux/schnell --data '{"prompt":"Studio photo"}' --save-dir /tmp/fal-out --json
 
-# Per-tenant public project showcase (https://<handle>.exorig.dev)
-exorig showcase status --json
+# Per-tenant public project showcase CMS (https://<handle>.exorig.dev)
+exorig showcase status [--project <project-id>] --json
 exorig showcase profile --handle "<handle>" --name "<display-name>" --bio "..." --website "https://..." --json
-exorig showcase project <project-id> --publish --slug "<slug>" --title "..." --tagline "..." --tags "cli,desktop" --json
-exorig showcase media upload <project-id> ./preview.png --cover --title "Hero shot" --json
-exorig showcase release upload <project-id> ./build.dmg --version 0.1.0 --platform macos --label "Apple Silicon" --json
+exorig showcase profile upload-avatar ./avatar.png --json
+exorig showcase profile upload-banner ./banner.jpg --json
+exorig showcase project <project-id> --publish --agent-publish draft_only --slug "<slug>" --title "..." --tagline "..." --tags "cli,desktop" --json
+exorig showcase media list|upload|reorder|approve|delete <project-id> ...
+exorig showcase release list|upload|approve|delete <project-id> ...
+exorig showcase post list|create|update|delete <project-id> ...
+# MCP showcase tools: exorig_showcase_status, exorig_showcase_upload_media, exorig_showcase_upload_release, exorig_showcase_create_post, exorig_showcase_approve_draft
 
 # Self-upgrade & embedded skill management
 exorig version --json

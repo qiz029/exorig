@@ -2085,13 +2085,46 @@ export const ConsoleShell: React.FC = () => {
                   public_url: `https://${h}.exorig.dev`,
                 };
               }}
+              onUploadProfileAsset={async (slot, file) => {
+                if (!apiClient) {
+                  throw new Error('Profile image upload requires a live ExoRig workspace connection.');
+                }
+                const ct = file.type || 'image/png';
+                const presigned = await apiClient.presignShowcaseProfileAsset({
+                  slot,
+                  filename: file.name,
+                  content_type: ct,
+                  size_bytes: file.size,
+                });
+                await apiClient.uploadToPresignedS3(
+                  presigned.upload_url,
+                  file,
+                  presigned.content_type || ct,
+                );
+                const updated = await apiClient.registerShowcaseProfileAsset({
+                  slot,
+                  s3_key: presigned.s3_key,
+                  content_type: presigned.content_type || ct,
+                  size_bytes: file.size,
+                });
+                notify(`Updated showcase ${slot}.`);
+                return updated;
+              }}
+              onDeleteProfileAsset={async (slot) => {
+                if (!apiClient) {
+                  throw new Error('Profile image removal requires a live ExoRig workspace connection.');
+                }
+                const updated = await apiClient.deleteShowcaseProfileAsset(slot);
+                notify(`Removed showcase ${slot}.`);
+                return updated;
+              }}
               onSaveProjectShowcase={async (pid, patch) => {
                 if (apiClient) {
                   const saved = await apiClient.upsertProjectShowcase(pid, patch);
                   notify(
                     saved.published
                       ? `Published ${saved.title} to your public showcase.`
-                      : `Saved showcase draft for ${saved.title}.`,
+                      : `Saved showcase settings for ${saved.title}.`,
                   );
                   return saved;
                 }
@@ -2100,6 +2133,7 @@ export const ConsoleShell: React.FC = () => {
                   project_id: pid,
                   slug: patch.slug || meta?.slug || pid,
                   published: Boolean(patch.published),
+                  agent_publish_mode: patch.agent_publish_mode ?? 'disabled',
                   title: patch.title || meta?.name || pid,
                   tagline: patch.tagline,
                   description_markdown: patch.description_markdown,
@@ -2107,6 +2141,7 @@ export const ConsoleShell: React.FC = () => {
                   cover_media_id: patch.cover_media_id,
                   media: [],
                   releases: [],
+                  posts: [],
                 };
               }}
               onUploadMedia={async (pid, file, opts) => {
@@ -2132,10 +2167,28 @@ export const ConsoleShell: React.FC = () => {
                   size_bytes: file.size,
                   title: opts.title,
                   caption: opts.caption,
-                  set_cover: opts.set_cover,
+                  set_as_cover: opts.set_cover,
                 });
                 notify(`Uploaded showcase media ${file.name}.`);
                 return reg.showcase ?? (await apiClient.getProjectShowcase(pid));
+              }}
+              onReorderMedia={async (pid, mediaIds) => {
+                if (!apiClient) {
+                  throw new Error('Reordering media requires a live ExoRig workspace connection.');
+                }
+                const saved = await apiClient.reorderShowcaseMedia(pid, mediaIds);
+                notify('Updated media gallery order.');
+                return saved;
+              }}
+              onApproveMedia={async (pid, mediaId) => {
+                if (!apiClient) {
+                  throw new Error('Approving drafts requires a live ExoRig workspace connection.');
+                }
+                const res = await apiClient.updateShowcaseMedia(pid, mediaId, {
+                  status: 'published',
+                });
+                notify('Approved and published showcase media.');
+                return res.showcase ?? (await apiClient.getProjectShowcase(pid));
               }}
               onDeleteMedia={async (pid, mediaId) => {
                 if (apiClient) {
@@ -2173,10 +2226,42 @@ export const ConsoleShell: React.FC = () => {
                 notify(`Published release v${opts.version} (${opts.platform}).`);
                 return reg.showcase ?? (await apiClient.getProjectShowcase(pid));
               }}
+              onApproveRelease={async (pid, releaseId) => {
+                if (!apiClient) {
+                  throw new Error('Approving drafts requires a live ExoRig workspace connection.');
+                }
+                const res = await apiClient.updateShowcaseRelease(pid, releaseId, {
+                  status: 'published',
+                });
+                notify('Approved and published showcase release.');
+                return res.showcase ?? (await apiClient.getProjectShowcase(pid));
+              }}
               onDeleteRelease={async (pid, releaseId) => {
                 if (apiClient) {
                   await apiClient.deleteShowcaseRelease(pid, releaseId);
                   notify('Removed showcase release.');
+                }
+              }}
+              onCreatePost={async (pid, input) => {
+                if (!apiClient) {
+                  throw new Error('Creating updates requires a live ExoRig workspace connection.');
+                }
+                const res = await apiClient.createShowcasePost(pid, input);
+                notify(`Saved update "${res.post.title}".`);
+                return res;
+              }}
+              onUpdatePost={async (pid, postId, patch) => {
+                if (!apiClient) {
+                  throw new Error('Updating posts requires a live ExoRig workspace connection.');
+                }
+                const res = await apiClient.updateShowcasePost(pid, postId, patch);
+                notify(`Updated "${res.post.title}".`);
+                return res;
+              }}
+              onDeletePost={async (pid, postId) => {
+                if (apiClient) {
+                  await apiClient.deleteShowcasePost(pid, postId);
+                  notify('Removed update post.');
                 }
               }}
             />
