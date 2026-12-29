@@ -110,6 +110,7 @@ type Worker struct {
 	Name            string      `json:"name"`
 	TenantID        string      `json:"tenant_id"`
 	Agent           string      `json:"agent"`
+	Role            string      `json:"role,omitempty"`
 	CredentialID    string      `json:"credential_id,omitempty"`
 	CredentialLabel string      `json:"credential_label,omitempty"`
 	ActualProvider  string      `json:"actual_provider,omitempty"`
@@ -368,6 +369,7 @@ type SpawnWorkerRequest struct {
 	ProjectID      string `json:"project_id,omitempty"`
 	Name           string `json:"name,omitempty"`
 	Agent                 string `json:"agent"`
+	Role                  string `json:"role,omitempty"`
 	CredentialID          string `json:"credential_id,omitempty"`
 	Provider              string `json:"provider,omitempty"`
 	Objective             string `json:"objective,omitempty"`
@@ -948,6 +950,8 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		WorkerID        string `json:"workerId"`
 		TenantID        string `json:"tenantId"`
 		AgentProfile    string `json:"agentProfile"`
+		Role            string `json:"role"`
+		WorkerRole      string `json:"workerRole"`
 		CredentialID    string `json:"credentialId"`
 		CredentialLabel string `json:"credentialLabel"`
 		ActualProvider  string `json:"actualProvider"`
@@ -1018,6 +1022,13 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.Agent == "" && camel.AgentProfile != "" {
 			w.Agent = camel.AgentProfile
+		}
+		if w.Role == "" {
+			if camel.Role != "" {
+				w.Role = camel.Role
+			} else if camel.WorkerRole != "" {
+				w.Role = camel.WorkerRole
+			}
 		}
 		if w.CredentialID == "" && camel.CredentialID != "" {
 			w.CredentialID = camel.CredentialID
@@ -1256,6 +1267,9 @@ func (c *Client) SpawnWorker(ctx context.Context, req SpawnWorkerRequest) (*Work
 	}
 	if req.Name != "" {
 		payload["name"] = req.Name
+	}
+	if role := strings.TrimSpace(req.Role); role != "" {
+		payload["role"] = role
 	}
 	if req.CredentialID != "" {
 		payload["credential_id"] = req.CredentialID

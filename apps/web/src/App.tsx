@@ -334,7 +334,10 @@ export const ConsoleShell: React.FC = () => {
     const unsubscribe = apiClient.subscribeEvents((ev) => {
       if (disposed) return;
       scheduleRefresh();
-      if (ev.type === 'turn_completed' && ev.worker_id) {
+      if (ev.type === 'foreman_alert') {
+        const detail = ev.message || ev.summary || 'Cloud Foreman requires operator attention.';
+        notify(`Foreman Alert${ev.worker_id ? ` (${ev.worker_id})` : ''}: ${detail}`);
+      } else if (ev.type === 'turn_completed' && ev.worker_id) {
         notify(`Turn finished on ${ev.worker_id}${ev.summary ? `: ${ev.summary}` : '.'}`);
       } else if (ev.type === 'turn_interrupted' && ev.worker_id) {
         notify(`Interrupted active turn on ${ev.worker_id}.`);

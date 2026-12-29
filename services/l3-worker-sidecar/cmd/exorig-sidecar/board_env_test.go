@@ -39,6 +39,7 @@ func TestSidecarCredentialsBoardEnvInjectionAndSecretProtection(t *testing.T) {
 			"EXORIG_BOARD_TOKEN":   "exb_0123456789abcdef0123456789abcdef",
 			"EXORIG_PROJECT_ID":    "prj-w28-test",
 			"EXORIG_WORKER_ID":     "wrk-w28-test",
+			"EXORIG_WORKER_ROLE":   "foreman",
 			"MALICIOUS_ENV_KEY":    "should_be_ignored",
 		},
 	}
@@ -68,8 +69,8 @@ func TestSidecarCredentialsBoardEnvInjectionAndSecretProtection(t *testing.T) {
 	if envMap["EXORIG_BOARD_TOKEN"] != "exb_0123456789abcdef0123456789abcdef" {
 		t.Fatalf("missing EXORIG_BOARD_TOKEN in env")
 	}
-	if envMap["EXORIG_PROJECT_ID"] != "prj-w28-test" || envMap["EXORIG_WORKER_ID"] != "wrk-w28-test" {
-		t.Fatalf("missing project/worker id in env: %v", envMap)
+	if envMap["EXORIG_PROJECT_ID"] != "prj-w28-test" || envMap["EXORIG_WORKER_ID"] != "wrk-w28-test" || envMap["EXORIG_WORKER_ROLE"] != "foreman" {
+		t.Fatalf("missing project/worker id/role in env: %v", envMap)
 	}
 	if _, leaked := envMap["MALICIOUS_ENV_KEY"]; leaked {
 		t.Fatalf("unexpected non-whitelisted env key injected")

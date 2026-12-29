@@ -335,6 +335,7 @@ func (s *Server) listTools() []toolDefinition {
 					"project_id":    map[string]any{"type": "string"},
 					"name":          map[string]any{"type": "string"},
 					"agent":         map[string]any{"type": "string", "enum": []string{"claude-code", "codex", "antigravity"}},
+					"role":          map[string]any{"type": "string", "enum": []string{"worker", "foreman"}, "description": "Worker execution role: worker (default) or foreman (owner-only cloud coordinator with project-scoped RBAC, auto-resume, and event wakeups)"},
 					"preset":        map[string]any{"type": "string", "enum": presets.ValidNames(), "description": "Named machine preset: 4c8g, 8c16g, 16c32g, gpu-4c16g, gpu-8c32g, win-gpu-8c32g (legacy aliases: code-cpu, gpu-render, desktop-gpu)"},
 					"spot":          map[string]any{"type": "boolean", "description": "Shorthand for pricing='spot' (~60% cheaper on Linux presets)"},
 					"os":            map[string]any{"type": "string", "enum": []string{"linux", "windows"}},
@@ -896,14 +897,14 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 }
 
-func (s *Server) loadBoardClient(ctx context.Context) (*api.Client, error) {
+func (s *Server) loadWorkerClient(ctx context.Context) (*api.Client, bool, error) {
 	if client, _, err := s.loadClient(ctx); err == nil {
-		return client, nil
+		return client, false, nil
 	}
 	boardToken := strings.TrimSpace(s.opts.Getenv("EXORIG_BOARD_TOKEN"))
 	if boardToken == "" {
 		_, _, err := s.loadClient(ctx)
-		return nil, err
+		return nil, false, err
 	}
 	baseURL := strings.TrimSpace(s.opts.Getenv("EXORIG_BOARD_API_URL"))
 	if baseURL == "" {
@@ -916,7 +917,37 @@ func (s *Server) loadBoardClient(ctx context.Context) (*api.Client, error) {
 	if s.opts.HTTPClient != nil {
 		client.HTTPClient = s.opts.HTTPClient
 	}
-	return client, nil
+	return client, true, nil
+}
+
+func (s *Server) loadBoardClient(ctx context.Context) (*api.Client, error) {
+	client, _, err := s.loadWorkerClient(ctx)
+	return client, err
+}
+
+func isWorkerManagementTool(name string) bool {
+	switch name {
+	case "exorig_list_workers",
+		"exorig_spawn_worker",
+		"exorig_prompt_worker",
+		"exorig_worker_extend",
+		"exorig_worker_interrupt",
+		"exorig_worker_steer",
+		"exorig_worker_wait",
+		"exorig_queue_prompts",
+		"exorig_push_worker",
+		"exorig_worker_sync",
+		"exorig_worker_logs",
+		"exorig_stop_worker",
+		"exorig_resume_worker",
+		"exorig_delete_worker",
+		"exorig_list_artifacts",
+		"exorig_pull_artifact",
+		"exorig_pull_artifacts_dir":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) resolveBoardProjectID(args map[string]any) (string, error) {
@@ -965,7 +996,17 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		}
 		return client.GetWorkerTTL(ctx, wid)
 	}
-	client, sess, err := s.loadClient(ctx)
+	var (
+		client         *api.Client
+		sess           *config.Session
+		usedBoardToken bool
+		err            error
+	)
+	if isWorkerManagementTool(name) {
+		client, usedBoardToken, err = s.loadWorkerClient(ctx)
+	} else {
+		client, sess, err = s.loadClient(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1126,13 +1167,25 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 		})
 
 	case "exorig_list_workers":
-		workers, err := client.ListWorkersByProject(ctx, strArg(args, "project_id", ""))
+		pid := strings.TrimSpace(strArg(args, "project_id", ""))
+		if pid == "" && usedBoardToken {
+			pid = strings.TrimSpace(s.opts.Getenv("EXORIG_PROJECT_ID"))
+		}
+		workers, err := client.ListWorkersByProject(ctx, pid)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"workers": workers}, nil
 
 	case "exorig_spawn_worker":
+		role := strings.ToLower(strings.TrimSpace(strArg(args, "role", "")))
+		if role != "" && role != "worker" && role != "foreman" {
+			return nil, fmt.Errorf("invalid role %q (allowed: worker, foreman)", role)
+		}
+		pid := strings.TrimSpace(strArg(args, "project_id", ""))
+		if pid == "" && usedBoardToken {
+			pid = strings.TrimSpace(s.opts.Getenv("EXORIG_PROJECT_ID"))
+		}
 		osName := strArg(args, "os", "")
 		compute := strArg(args, "compute", "")
 		display := strArg(args, "display", "")
@@ -1189,9 +1242,10 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 			ttlMax = 240
 		}
 		worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
-			ProjectID:               strArg(args, "project_id", ""),
+			ProjectID:               pid,
 			Name:                    strArg(args, "name", ""),
 			Agent:                   strArg(args, "agent", "claude-code"),
+			Role:                    role,
 			CredentialID:            strArg(args, "credential_id", "auto"),
 			Provider:                strArg(args, "provider", "auto"),
 			Objective:               strArg(args, "objective", ""),

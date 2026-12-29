@@ -196,6 +196,21 @@ exorig worker ttl [<worker-id>] --json                                      # In
 exorig worker extend <worker-id> --add-minutes 120 --json                   # Extend running worker max TTL deadline without restart (owner/foreman)
 ```
 
+### Autonomous Cloud Foreman (`--role foreman`)
+
+For unattended cloud coordination without keeping your laptop open, the workspace owner can spawn a dedicated project-scoped **Cloud Foreman** agent:
+```bash
+exorig worker spawn \
+  --project "<project-id>" \
+  --agent "<claude-code|codex|antigravity>" \
+  --role foreman \
+  --preset 4c8g \
+  --objective "Coordinate round tasks, review worker PRs, and report blockers on the Project Board." \
+  --json
+```
+- **Owner-only grant & strict RBAC**: only the authenticated workspace owner can spawn `--role foreman`. Inside the Cloud Foreman container, `exorig` CLI and MCP worker/board/tool commands automatically authenticate with `EXORIG_BOARD_TOKEN` + `EXORIG_BOARD_API_URL` + `EXORIG_PROJECT_ID` (zero manual login) and are strictly scoped to that single project (cannot touch tenant settings, secrets/connectors, cross-project workers, or push to protected branches like `main`).
+- **Auto-resume, event wakeups & stall watchdog**: Cloud Foremen automatically recover across TTL/crash boundaries (preserving session + workspace), receive coalesced Hub wakeups on task submissions, board notes, expired leases, or idle workers (zero token-burning polling), and auto-restart with an operator `foreman_alert` if stalled.
+
 ### Worker TTL Awareness & Graceful Wind-Down
 
 Cloud workers automatically receive `EXORIG_DEADLINE_AT`, `EXORIG_TTL_MAX_MINUTES`, and `/state/ttl.json` (plus `$HOME/.exorig-ttl.json`). At 15 minutes remaining, ExoRig sends a graceful wind-down warning so agents can commit, push, and save artifacts cleanly:

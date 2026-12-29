@@ -558,6 +558,12 @@ export class ExoRigApiClient {
       active_prompt: this.normalizeActivePrompt(raw.active_prompt ?? raw.activePrompt),
       model: raw.model ? String(raw.model) : undefined,
       effort: raw.effort ? String(raw.effort) : undefined,
+      role:
+        raw.role === 'foreman' || raw.workerRole === 'foreman'
+          ? 'foreman'
+          : raw.role === 'worker' || raw.workerRole === 'worker'
+            ? 'worker'
+            : undefined,
       auto_push_branch: raw.auto_push_branch
         ? String(raw.auto_push_branch)
         : raw.autoPushBranch
@@ -627,6 +633,7 @@ export class ExoRigApiClient {
         name: input.name,
         agentProfile: input.agent,
         agent: input.agent,
+        ...(input.role ? { role: input.role } : {}),
         ...(input.model?.trim() ? { model: input.model.trim() } : {}),
         ...(input.effort?.trim() ? { effort: input.effort.trim() } : {}),
         ...(input.auto_push_branch?.trim()

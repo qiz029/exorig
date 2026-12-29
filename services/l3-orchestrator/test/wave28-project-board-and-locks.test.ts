@@ -1346,6 +1346,7 @@ describe('Wave 28 + Addendum #12: Per-Project Event Board, Atomic Task Leases, E
         tenantId,
         projectId: projectA,
         workerId: 'wrk-a',
+        role: 'worker',
       });
     } finally {
       await coordinator.emergencyStopAll(tenantId).catch(() => undefined);

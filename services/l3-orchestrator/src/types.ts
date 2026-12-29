@@ -93,6 +93,7 @@ export interface RealtimeUsage {
 }
 
 export type AgentProfileId = 'claude-code' | 'codex' | 'antigravity';
+export type WorkerRole = 'worker' | 'foreman';
 
 export type WorkerState =
   | 'idle'
@@ -187,6 +188,7 @@ export type WorkerEventType =
   | 'worker_stopped'
   | 'worker_ttl_warning'
   | 'worker_ttl_extended'
+  | 'foreman_alert'
   | 'queue_updated';
 
 export interface WorkerLifecycleEvent {
@@ -206,6 +208,7 @@ export interface WorkerRecord {
   tenantId: string;
   projectId?: string;
   project_id?: string;
+  role?: WorkerRole;
   round?: number;
   credentialId?: string;
   credential_id?: string;
@@ -265,6 +268,8 @@ export interface WorkerRecord {
   deadline_at?: string;
   ttlWarningSentAt?: string;
   ttl_warning_sent_at?: string;
+  lastActivityAt?: string;
+  last_activity_at?: string;
   pendingApprovals: PendingApproval[];
   objective: string;
   createdAt: string;

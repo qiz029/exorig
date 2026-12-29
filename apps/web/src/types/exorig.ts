@@ -161,12 +161,15 @@ export interface WorkspaceStreamEvent {
   [key: string]: unknown;
 }
 
+export type WorkerRole = 'worker' | 'foreman';
+
 export interface WorkerRecord {
   worker_id: string;
   project_id?: string;
   name: string;
   tenant_id: string;
   agent: AgentType;
+  role?: WorkerRole;
   model?: string;
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;
@@ -487,6 +490,7 @@ export interface SpawnWorkerInput {
   project_id?: string;
   name: string;
   agent: AgentType;
+  role?: WorkerRole;
   model?: string;
   effort?: ReasoningEffort | string;
   auto_push_branch?: string;

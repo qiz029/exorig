@@ -152,6 +152,7 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
   const deadlineAt = record.deadlineAt ?? record.deadline_at;
   const ttlWarningSentAt =
     record.ttlWarningSentAt ?? record.ttl_warning_sent_at;
+  const lastActivityAt = record.lastActivityAt ?? record.last_activity_at;
   const autoPushBranch = record.autoPushBranch ?? record.auto_push_branch;
   const autoPushCommittedOnly =
     record.autoPushCommittedOnly ?? record.auto_push_committed_only;
@@ -176,6 +177,7 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     tenantId: record.tenantId,
     ...(record.projectId ? { projectId: record.projectId } : {}),
     ...(record.project_id ? { project_id: record.project_id } : {}),
+    ...(record.role ? { role: record.role } : {}),
     ...(typeof record.round === 'number' && Number.isFinite(record.round)
       ? { round: record.round }
       : {}),
@@ -313,6 +315,12 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           ttlWarningSentAt,
           ttl_warning_sent_at: ttlWarningSentAt,
+        }
+      : {}),
+    ...(lastActivityAt
+      ? {
+          lastActivityAt,
+          last_activity_at: lastActivityAt,
         }
       : {}),
     pendingApprovals: structuredClone(record.pendingApprovals ?? []),

@@ -56,6 +56,7 @@ import type {
   MachineProviderKind,
   MachineSpec,
   WorkerLifecycleEvent,
+  WorkerRole,
 } from '../types.js';
 import {
   AuthError,
@@ -69,6 +70,7 @@ import type {
   ApprovalEvent,
   CoordinatorEngine,
   CredentialFailoverEvent,
+  WorkerBoardAuthContext,
 } from './coordinator.js';
 import type { StateTransitionEvent } from './state-machine.js';
 
@@ -121,7 +123,30 @@ interface SseClientRecord {
   res: ServerResponse;
   tenantId: string;
   workerIdFilter?: string;
+  projectIdFilter?: string;
   heartbeat: NodeJS.Timeout;
+}
+
+function isProtectedBranchName(
+  branch: string,
+  defaultBranch?: string,
+): boolean {
+  const clean = branch
+    .trim()
+    .replace(/^refs\/heads\//i, '')
+    .toLowerCase();
+  if (!clean) return false;
+  if (
+    clean === 'main' ||
+    clean === 'master' ||
+    clean.startsWith('release/')
+  ) {
+    return true;
+  }
+  if (defaultBranch && clean === defaultBranch.trim().toLowerCase()) {
+    return true;
+  }
+  return false;
 }
 
 interface BoardSseClientRecord {
@@ -464,6 +489,12 @@ export class ControlPlaneServer {
       if (client.workerIdFilter && client.workerIdFilter !== evt.workerId) {
         continue;
       }
+      if (
+        client.projectIdFilter &&
+        evt.project_id !== client.projectIdFilter
+      ) {
+        continue;
+      }
       if (client.res.writableEnded || client.res.destroyed) {
         clearInterval(client.heartbeat);
         this.sseClients.delete(client);
@@ -628,18 +659,19 @@ export class ControlPlaneServer {
         return;
       }
 
-      // --- Worker-scoped opaque board token authentication (`Authorization: Bearer exb_...`) ---
+      // --- Worker / Cloud Foreman scoped opaque board token authentication (`Authorization: Bearer exb_...`) ---
       const rawBearer = extractBearerToken(req);
       if (rawBearer && rawBearer.startsWith('exb_')) {
         const bound = this.coordinator.resolveBoardToken(rawBearer);
         if (!bound) {
           throw new AuthError('Invalid or revoked worker board token', 401);
         }
+        const isForeman = bound.role === 'foreman';
 
         const workerCaller: ToolProxyCaller = {
           tenantId: bound.tenantId,
           actorId: `worker:${bound.workerId}`,
-          actorRole: 'worker',
+          actorRole: isForeman ? 'foreman' : 'worker',
           workerId: bound.workerId,
           projectId: bound.projectId,
         };
@@ -686,63 +718,145 @@ export class ControlPlaneServer {
           return;
         }
 
-        const workerTtlMatch = path.match(
-          /^\/api\/v1\/workers\/([^/]+)\/ttl$/,
-        );
-        if (method === 'GET' && workerTtlMatch) {
-          const reqWorkerId = decodeURIComponent(workerTtlMatch[1]);
-          if (reqWorkerId !== bound.workerId) {
-            sendJson(
+        // Cloud Foreman project-scoped SSE stream & worker management
+        if (isForeman) {
+          if (method === 'GET' && path === '/api/v1/events') {
+            const workerIdFilter =
+              (
+                url.searchParams.get('worker_id') ??
+                url.searchParams.get('workerId') ??
+                ''
+              ).trim() || undefined;
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+              'X-Accel-Buffering': 'no',
+              ...cors,
+            });
+            res.write(': connected\n\n');
+            const heartbeat = setInterval(() => {
+              if (!res.writableEnded && !res.destroyed) {
+                res.write(': ping\n\n');
+              }
+            }, 20_000);
+            heartbeat.unref?.();
+            const client: SseClientRecord = {
               res,
-              403,
-              {
-                error:
-                  'Worker board tokens may only inspect TTL for their own worker_id',
-                code: 'forbidden',
-              },
-              cors,
-            );
+              tenantId: bound.tenantId,
+              workerIdFilter,
+              projectIdFilter: bound.projectId,
+              heartbeat,
+            };
+            this.sseClients.add(client);
+            req.on('close', () => {
+              clearInterval(heartbeat);
+              this.sseClients.delete(client);
+            });
             return;
           }
-          const ttlInfo = await this.coordinator.getWorkerTtl(
-            bound.tenantId,
-            bound.workerId,
-          );
-          sendJson(res, 200, ttlInfo, cors);
-          return;
-        }
 
-        const workerArtifactPresignMatch = path.match(
-          /^\/api\/v1\/workers\/([^/]+)\/artifacts\/presign$/,
-        );
-        if (method === 'POST' && workerArtifactPresignMatch) {
-          const reqWorkerId = decodeURIComponent(workerArtifactPresignMatch[1]);
-          if (reqWorkerId !== bound.workerId) {
+          if (method === 'GET' && path === '/api/v1/workers') {
             sendJson(
               res,
-              403,
+              200,
               {
-                error:
-                  'Worker board tokens may only presign artifacts for their own worker_id',
-                code: 'forbidden',
+                tenantId: bound.tenantId,
+                workers: this.coordinator.listWorkers(
+                  bound.tenantId,
+                  bound.projectId,
+                ),
               },
               cors,
             );
             return;
           }
-          const body = await readJsonBody<{
-            filename?: string;
-            content_type?: string;
-            contentType?: string;
-          }>(req);
-          const presigned = await this.artifactService.presignUpload(
-            bound.tenantId,
-            bound.workerId,
-            body.filename ?? '',
-            body.content_type ?? body.contentType,
+
+          if (method === 'POST' && path === '/api/v1/workers') {
+            await this.handleForemanSpawnWorker(req, res, url, bound, cors);
+            return;
+          }
+
+          const foremanWorkerMatch = path.match(
+            /^\/api\/v1\/workers\/([^/]+)(\/.*)?$/,
           );
-          sendJson(res, 200, presigned, cors);
-          return;
+          if (foremanWorkerMatch) {
+            const targetWorkerId = decodeURIComponent(foremanWorkerMatch[1]);
+            const subPath = foremanWorkerMatch[2] ?? '';
+            await this.handleForemanWorkerRoute(
+              req,
+              res,
+              url,
+              method,
+              bound,
+              targetWorkerId,
+              subPath,
+              cors,
+            );
+            return;
+          }
+        } else {
+          // Regular worker: strictly self-scoped GET /ttl and POST /artifacts/presign ONLY
+          const workerTtlMatch = path.match(
+            /^\/api\/v1\/workers\/([^/]+)\/ttl$/,
+          );
+          if (method === 'GET' && workerTtlMatch) {
+            const reqWorkerId = decodeURIComponent(workerTtlMatch[1]);
+            if (reqWorkerId !== bound.workerId) {
+              sendJson(
+                res,
+                403,
+                {
+                  error:
+                    'Worker board tokens may only inspect TTL for their own worker_id',
+                  code: 'forbidden',
+                },
+                cors,
+              );
+              return;
+            }
+            const ttlInfo = await this.coordinator.getWorkerTtl(
+              bound.tenantId,
+              bound.workerId,
+            );
+            sendJson(res, 200, ttlInfo, cors);
+            return;
+          }
+
+          const workerArtifactPresignMatch = path.match(
+            /^\/api\/v1\/workers\/([^/]+)\/artifacts\/presign$/,
+          );
+          if (method === 'POST' && workerArtifactPresignMatch) {
+            const reqWorkerId = decodeURIComponent(
+              workerArtifactPresignMatch[1],
+            );
+            if (reqWorkerId !== bound.workerId) {
+              sendJson(
+                res,
+                403,
+                {
+                  error:
+                    'Worker board tokens may only presign artifacts for their own worker_id',
+                  code: 'forbidden',
+                },
+                cors,
+              );
+              return;
+            }
+            const body = await readJsonBody<{
+              filename?: string;
+              content_type?: string;
+              contentType?: string;
+            }>(req);
+            const presigned = await this.artifactService.presignUpload(
+              bound.tenantId,
+              bound.workerId,
+              body.filename ?? '',
+              body.content_type ?? body.contentType,
+            );
+            sendJson(res, 200, presigned, cors);
+            return;
+          }
         }
 
         const workerBoardMatch = path.match(
@@ -753,8 +867,9 @@ export class ControlPlaneServer {
             res,
             403,
             {
-              error:
-                'Worker board tokens may only access their bound project board and authorized tools',
+              error: isForeman
+                ? 'Foreman tokens may only access their bound project board, project workers, and authorized tools'
+                : 'Worker board tokens may only access their bound project board and authorized tools',
               code: 'forbidden',
             },
             cors,
@@ -765,7 +880,7 @@ export class ControlPlaneServer {
         const boardSubPath = workerBoardMatch[2] ?? '';
         const workerActor: BoardActor = {
           actorId: `worker:${bound.workerId}`,
-          actorRole: 'worker',
+          actorRole: isForeman ? 'foreman' : 'worker',
           tenantId: bound.tenantId,
           boundProjectId: bound.projectId,
           workerId: bound.workerId,
@@ -1402,6 +1517,7 @@ export class ControlPlaneServer {
           idempotency_key?: string;
           projectId?: string;
           project_id?: string;
+          role?: WorkerRole;
           round?: number;
           credentialId?: string;
           credential_id?: string;
@@ -1471,6 +1587,44 @@ export class ControlPlaneServer {
         }
 
         const resolvedProjectId = body.project_id ?? body.projectId;
+        const requestedRoleRaw = (body.role ?? 'worker').trim().toLowerCase();
+        if (requestedRoleRaw !== 'worker' && requestedRoleRaw !== 'foreman') {
+          sendJson(
+            res,
+            400,
+            { error: `Invalid worker role "${String(body.role)}" (expected worker or foreman)` },
+            cors,
+          );
+          return;
+        }
+        const resolvedRole: WorkerRole = requestedRoleRaw;
+        if (resolvedRole === 'foreman') {
+          const jwtRole = (claims.role ?? 'owner').trim().toLowerCase();
+          if (jwtRole !== 'admin' && jwtRole !== 'owner') {
+            sendJson(
+              res,
+              403,
+              {
+                error: 'Only workspace owners may spawn role="foreman" workers',
+                code: 'cannot_grant_foreman_role',
+              },
+              cors,
+            );
+            return;
+          }
+          if (!resolvedProjectId) {
+            sendJson(
+              res,
+              400,
+              {
+                error: 'project_id is required when spawning a foreman worker',
+                code: 'project_required',
+              },
+              cors,
+            );
+            return;
+          }
+        }
         let resolvedImageId = (
           body.image_id ??
           body.imageId ??
@@ -1503,6 +1657,7 @@ export class ControlPlaneServer {
           workerId: requestedWorkerId || undefined,
           tenantId,
           projectId: resolvedProjectId,
+          role: resolvedRole,
           round: body.round,
           credentialId: selectedCredId,
           credentialLabel: selectedCredLabel,
@@ -2117,6 +2272,693 @@ export class ControlPlaneServer {
     }
   }
 
+  private async handleForemanSpawnWorker(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    bound: WorkerBoardAuthContext,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const body = await readJsonBody<{
+      workerId?: string;
+      worker_id?: string;
+      idempotency_key?: string;
+      projectId?: string;
+      project_id?: string;
+      role?: WorkerRole;
+      round?: number;
+      credentialId?: string;
+      credential_id?: string;
+      provider?: MachineProviderKind;
+      imageId?: string;
+      image_id?: string;
+      model?: string;
+      effort?: string;
+      autoPushBranch?: string;
+      auto_push_branch?: string;
+      autoPushCommittedOnly?: boolean;
+      auto_push_committed_only?: boolean;
+      autoPushIntervalMinutes?: number;
+      auto_push_interval_minutes?: number;
+      autoCollectArtifactsDir?: string;
+      auto_collect_artifacts_dir?: string;
+      async?: boolean;
+      agentProfile: AgentProfileId;
+      machineSpec: RawMachineSpecInput;
+      objective: string;
+      cwd?: string;
+    }>(req);
+
+    // Cloud Foreman can NEVER grant role="foreman"
+    if (body.role && body.role.trim().toLowerCase() === 'foreman') {
+      sendJson(
+        res,
+        403,
+        {
+          error: 'Cloud Foreman cannot grant role="foreman" to spawned workers',
+          code: 'cannot_grant_foreman_role',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const requestedProject = (body.project_id ?? body.projectId)?.trim();
+    if (requestedProject && requestedProject !== bound.projectId) {
+      sendJson(
+        res,
+        403,
+        {
+          error: `Foreman is bound to project "${bound.projectId}" and cannot spawn workers in "${requestedProject}"`,
+          code: 'cross_project_forbidden',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const autoPushBranch = (
+      body.auto_push_branch ?? body.autoPushBranch
+    )?.trim();
+    if (
+      autoPushBranch &&
+      (await this.isProtectedBranchForProject(
+        bound.tenantId,
+        bound.projectId,
+        autoPushBranch,
+      ))
+    ) {
+      sendJson(
+        res,
+        403,
+        {
+          error: `Cloud Foreman cannot configure auto_push_branch on protected branch "${autoPushBranch}"`,
+          code: 'protected_branch_forbidden',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const requestedWorkerId = (
+      body.workerId ??
+      body.worker_id ??
+      body.idempotency_key
+    )?.trim();
+    if (requestedWorkerId) {
+      const existing = this.coordinator.getWorker(
+        bound.tenantId,
+        requestedWorkerId,
+      );
+      if (existing) {
+        const existingProject = existing.projectId ?? existing.project_id;
+        if (existingProject !== bound.projectId) {
+          sendJson(
+            res,
+            403,
+            {
+              error: 'Worker belongs to another project',
+              code: 'cross_project_forbidden',
+            },
+            cors,
+          );
+          return;
+        }
+        sendJson(res, 200, { worker: existing }, cors);
+        return;
+      }
+    }
+
+    const isAsync =
+      body.async === true ||
+      url.searchParams.get('async') === '1' ||
+      url.searchParams.get('async') === 'true';
+
+    // Always enforce tenant budget & concurrency hard-stops for Foreman-spawned workers
+    const syntheticClaims: AuthClaims = {
+      sub: `worker:${bound.workerId}`,
+      tenantId: bound.tenantId,
+      role: 'admin',
+    };
+    await this.assertTenantCanLaunchWorker(syntheticClaims, bound.tenantId);
+
+    let selectedCredId = body.credential_id ?? body.credentialId;
+    let selectedCredLabel: string | undefined;
+    if (this.tenantService) {
+      const activeCounts = this.coordinator.countActiveWorkersByCredential(
+        bound.tenantId,
+      );
+      const selected = await this.tenantService.selectCredentialForWorker(
+        bound.tenantId,
+        body.agentProfile,
+        selectedCredId,
+        activeCounts,
+      );
+      selectedCredId = selected?.credential_id;
+      selectedCredLabel = selected?.label;
+    } else if (selectedCredId === 'auto') {
+      selectedCredId = undefined;
+    }
+
+    let resolvedImageId = (
+      body.image_id ??
+      body.imageId ??
+      body.machineSpec?.imageId ??
+      body.machineSpec?.image_id ??
+      ''
+    ).trim();
+    if (!resolvedImageId && this.projectService) {
+      try {
+        const proj = await this.projectService.getProject(
+          bound.tenantId,
+          bound.projectId,
+        );
+        if (proj.default_image_id?.trim()) {
+          resolvedImageId = proj.default_image_id.trim();
+        }
+      } catch {
+        // Ignore unseeded test project
+      }
+    }
+
+    const mergedSpec = normalizeMachineSpec(body.machineSpec, {
+      provider: body.provider,
+      imageId: resolvedImageId || undefined,
+    });
+
+    const worker = await this.coordinator.createWorker({
+      workerId: requestedWorkerId || undefined,
+      tenantId: bound.tenantId,
+      projectId: bound.projectId,
+      role: 'worker',
+      round: body.round,
+      credentialId: selectedCredId,
+      credentialLabel: selectedCredLabel,
+      agentProfile: body.agentProfile,
+      model: body.model,
+      effort: body.effort,
+      autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
+      autoPushCommittedOnly:
+        body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+      autoPushIntervalMinutes:
+        body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
+      autoCollectArtifactsDir:
+        body.auto_collect_artifacts_dir ?? body.autoCollectArtifactsDir,
+      machineSpec: mergedSpec,
+      objective: body.objective ?? '',
+      cwd: body.cwd,
+      async: isAsync,
+    });
+    sendJson(res, isAsync ? 202 : 201, { worker }, cors);
+  }
+
+  private async handleForemanWorkerRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: string,
+    bound: WorkerBoardAuthContext,
+    workerId: string,
+    subPath: string,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const target = this.coordinator.getWorker(bound.tenantId, workerId);
+    if (!target) {
+      sendJson(res, 404, { error: 'Worker not found' }, cors);
+      return;
+    }
+    const targetProject = target.projectId ?? target.project_id;
+    if (targetProject !== bound.projectId) {
+      sendJson(
+        res,
+        403,
+        {
+          error: `Foreman bound to project "${bound.projectId}" cannot access worker "${workerId}" in project "${targetProject ?? 'none'}"`,
+          code: 'cross_project_forbidden',
+        },
+        cors,
+      );
+      return;
+    }
+
+    if (method === 'GET' && subPath === '') {
+      sendJson(res, 200, { worker: target }, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/logs') {
+      const sinceRaw = Number(url.searchParams.get('since') ?? '0');
+      const tailRaw = Number(url.searchParams.get('tail') ?? '200');
+      const logs = await this.coordinator.getWorkerLogs(
+        bound.tenantId,
+        workerId,
+        {
+          since: Number.isFinite(sinceRaw) ? sinceRaw : 0,
+          tail: Number.isFinite(tailRaw) ? tailRaw : 200,
+        },
+      );
+      sendJson(res, 200, logs, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/ttl') {
+      const ttlInfo = await this.coordinator.getWorkerTtl(
+        bound.tenantId,
+        workerId,
+      );
+      sendJson(res, 200, ttlInfo, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/wait') {
+      const timeoutRaw = Number(
+        url.searchParams.get('timeout_sec') ??
+          url.searchParams.get('timeoutSec') ??
+          '45',
+      );
+      const includeQueueRaw = (
+        url.searchParams.get('include_queue') ??
+        url.searchParams.get('includeQueue') ??
+        'false'
+      )
+        .trim()
+        .toLowerCase();
+      const result = await this.coordinator.waitForWorker(
+        bound.tenantId,
+        workerId,
+        {
+          timeoutSec: Number.isFinite(timeoutRaw) ? timeoutRaw : 45,
+          includeQueue:
+            includeQueueRaw === 'true' || includeQueueRaw === '1',
+        },
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'GET' && subPath === '/artifacts') {
+      const listing = await this.artifactService.listArtifacts(
+        bound.tenantId,
+        workerId,
+      );
+      sendJson(res, 200, listing, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/artifacts/presign') {
+      const body = await readJsonBody<{
+        filename?: string;
+        content_type?: string;
+        contentType?: string;
+      }>(req);
+      const presigned = await this.artifactService.presignUpload(
+        bound.tenantId,
+        workerId,
+        body.filename ?? '',
+        body.content_type ?? body.contentType,
+      );
+      sendJson(res, 200, presigned, cors);
+      return;
+    }
+
+    if (subPath === '/queue') {
+      if (method === 'GET') {
+        sendJson(
+          res,
+          200,
+          this.coordinator.getPromptQueue(bound.tenantId, workerId),
+          cors,
+        );
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody<{
+          prompts?: Array<
+            string | { prompt: string; model?: string; effort?: string }
+          >;
+          prompt?: string;
+          model?: string;
+          effort?: string;
+        }>(req);
+        const items =
+          Array.isArray(body.prompts) && body.prompts.length > 0
+            ? body.prompts
+            : body.prompt
+              ? [
+                  {
+                    prompt: body.prompt,
+                    model: body.model,
+                    effort: body.effort,
+                  },
+                ]
+              : [];
+        const queued = await this.coordinator.enqueuePrompts(
+          bound.tenantId,
+          workerId,
+          items,
+        );
+        sendJson(res, 200, queued, cors);
+        return;
+      }
+      if (method === 'DELETE') {
+        const cleared = await this.coordinator.clearPromptQueue(
+          bound.tenantId,
+          workerId,
+        );
+        sendJson(res, 200, cleared, cors);
+        return;
+      }
+    }
+
+    if (method === 'POST' && subPath === '/prompt') {
+      const body = await readJsonBody<{
+        prompt: string;
+        model?: string;
+        effort?: string;
+      }>(req);
+      const result = await this.coordinator.promptWorker(
+        bound.tenantId,
+        workerId,
+        body.prompt,
+        { model: body.model, effort: body.effort },
+      );
+      sendJson(res, 200, { result }, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/steer') {
+      const body = await readJsonBody<{
+        prompt: string;
+        model?: string;
+        effort?: string;
+      }>(req);
+      const result = await this.coordinator.steerWorker(
+        bound.tenantId,
+        workerId,
+        { prompt: body.prompt, model: body.model, effort: body.effort },
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/interrupt') {
+      const result = await this.coordinator.interruptWorker(
+        bound.tenantId,
+        workerId,
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/sync') {
+      const body = await readJsonBody<{
+        repo?: string;
+        alias?: string;
+        mount_path?: string;
+        mountPath?: string;
+        remote?: string;
+        mode?: 'fetch' | 'merge' | 'rebase';
+        ref?: string;
+      }>(req);
+      const result = await this.coordinator.syncWorker(
+        bound.tenantId,
+        workerId,
+        {
+          repo: body.repo,
+          alias: body.alias,
+          mount_path: body.mount_path ?? body.mountPath,
+          remote: body.remote,
+          mode: body.mode,
+          ref: body.ref,
+        },
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/extend') {
+      const body = await readJsonBody<{
+        add_minutes?: number;
+        addMinutes?: number;
+        ttl_max_minutes?: number;
+        ttlMaxMinutes?: number;
+      }>(req);
+      const result = await this.coordinator.extendWorkerTtl(
+        bound.tenantId,
+        workerId,
+        body,
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/push') {
+      const body = await readJsonBody<{
+        alias?: string;
+        mount_path?: string;
+        mountPath?: string;
+        branch?: string;
+        commit_message?: string;
+        commitMessage?: string;
+        committed_only?: boolean;
+        committedOnly?: boolean;
+        create_pr?: boolean;
+        createPr?: boolean;
+        pr_title?: string;
+        prTitle?: string;
+        pr_body?: string;
+        prBody?: string;
+        base_branch?: string;
+        baseBranch?: string;
+      }>(req);
+      const targetBranch = (body.branch ?? '').trim() || `exorig/${workerId}`;
+      if (
+        await this.isProtectedBranchForProject(
+          bound.tenantId,
+          bound.projectId,
+          targetBranch,
+          body.alias,
+        )
+      ) {
+        sendJson(
+          res,
+          403,
+          {
+            error: `Cloud Foreman cannot push directly to protected branch "${targetBranch}"`,
+            code: 'protected_branch_forbidden',
+          },
+          cors,
+        );
+        return;
+      }
+      const result = await this.coordinator.pushWorker(
+        bound.tenantId,
+        workerId,
+        {
+          alias: body.alias,
+          mount_path: body.mount_path ?? body.mountPath,
+          branch: targetBranch,
+          commit_message: body.commit_message ?? body.commitMessage,
+          committed_only: body.committed_only ?? body.committedOnly,
+          create_pr: body.create_pr ?? body.createPr,
+          pr_title: body.pr_title ?? body.prTitle,
+          pr_body: body.pr_body ?? body.prBody,
+          base_branch: body.base_branch ?? body.baseBranch,
+        },
+      );
+      sendJson(res, 200, result, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/stop') {
+      if ((target.role ?? 'worker') === 'foreman') {
+        sendJson(
+          res,
+          403,
+          {
+            error: 'Cloud Foreman cannot stop a foreman worker',
+            code: 'cannot_stop_foreman',
+          },
+          cors,
+        );
+        return;
+      }
+      const body = await readJsonBody<{ destroyMachine?: boolean }>(req);
+      const worker = await this.coordinator.stopWorker(
+        bound.tenantId,
+        workerId,
+        { destroyMachine: body.destroyMachine },
+      );
+      const snapshotSaved =
+        worker.last_snapshot_saved ?? !worker.last_snapshot_error;
+      sendJson(
+        res,
+        200,
+        {
+          worker,
+          snapshot_saved: snapshotSaved,
+          snapshot_seq: worker.latestSnapshotSeq,
+          ...(worker.last_snapshot_error
+            ? { snapshot_error: worker.last_snapshot_error }
+            : {}),
+        },
+        cors,
+      );
+      return;
+    }
+
+    if (method === 'DELETE' && subPath === '') {
+      if ((target.role ?? 'worker') === 'foreman') {
+        sendJson(
+          res,
+          403,
+          {
+            error: 'Cloud Foreman cannot delete a foreman worker',
+            code: 'cannot_stop_foreman',
+          },
+          cors,
+        );
+        return;
+      }
+      await this.coordinator.destroyWorker(bound.tenantId, workerId);
+      sendJson(res, 200, { destroyed: true, workerId }, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/resume') {
+      const body = await readJsonBody<{
+        agentProfile?: AgentProfileId;
+        agent_profile?: AgentProfileId;
+        credentialId?: string;
+        credential_id?: string;
+        model?: string;
+        effort?: string;
+        autoPushBranch?: string;
+        auto_push_branch?: string;
+        autoPushCommittedOnly?: boolean;
+        auto_push_committed_only?: boolean;
+        autoPushIntervalMinutes?: number;
+        auto_push_interval_minutes?: number;
+        autoCollectArtifactsDir?: string;
+        auto_collect_artifacts_dir?: string;
+        machineSpec?: RawMachineSpecInput;
+        async?: boolean;
+      }>(req);
+      const resumeAutoPush = (
+        body.auto_push_branch ?? body.autoPushBranch
+      )?.trim();
+      if (
+        resumeAutoPush &&
+        (await this.isProtectedBranchForProject(
+          bound.tenantId,
+          bound.projectId,
+          resumeAutoPush,
+        ))
+      ) {
+        sendJson(
+          res,
+          403,
+          {
+            error: `Cloud Foreman cannot configure auto_push_branch on protected branch "${resumeAutoPush}"`,
+            code: 'protected_branch_forbidden',
+          },
+          cors,
+        );
+        return;
+      }
+      const isAsync =
+        body.async === true ||
+        url.searchParams.get('async') === '1' ||
+        url.searchParams.get('async') === 'true';
+      const syntheticClaims: AuthClaims = {
+        sub: `worker:${bound.workerId}`,
+        tenantId: bound.tenantId,
+        role: 'admin',
+      };
+      await this.assertTenantCanLaunchWorker(syntheticClaims, bound.tenantId);
+
+      const requestedAgent = body.agentProfile ?? body.agent_profile;
+      const nextAgentProfile = requestedAgent ?? target.agentProfile;
+      const explicitCredId = body.credential_id ?? body.credentialId;
+      const existingCredId = target.credential_id ?? target.credentialId;
+      const needsCredReselect =
+        nextAgentProfile !== target.agentProfile ||
+        Boolean(explicitCredId) ||
+        !existingCredId;
+
+      let resolvedCredId: string | undefined;
+      let resolvedCredLabel: string | undefined;
+      if (needsCredReselect && this.tenantService) {
+        const activeCounts = this.coordinator.countActiveWorkersByCredential(
+          bound.tenantId,
+        );
+        const selected = await this.tenantService.selectCredentialForWorker(
+          bound.tenantId,
+          nextAgentProfile,
+          explicitCredId ?? 'auto',
+          activeCounts,
+        );
+        resolvedCredId = selected?.credential_id ?? '';
+        resolvedCredLabel = selected?.label;
+      } else if (explicitCredId && explicitCredId !== 'auto') {
+        resolvedCredId = explicitCredId;
+      }
+
+      const worker = await this.coordinator.resumeWorker({
+        tenantId: bound.tenantId,
+        workerId,
+        agentProfile: requestedAgent,
+        credentialId: resolvedCredId,
+        credentialLabel: resolvedCredLabel,
+        model: body.model,
+        effort: body.effort,
+        autoPushBranch: body.auto_push_branch ?? body.autoPushBranch,
+        autoPushCommittedOnly:
+          body.auto_push_committed_only ?? body.autoPushCommittedOnly,
+        autoPushIntervalMinutes:
+          body.auto_push_interval_minutes ?? body.autoPushIntervalMinutes,
+        autoCollectArtifactsDir:
+          body.auto_collect_artifacts_dir ?? body.autoCollectArtifactsDir,
+        machineSpec: body.machineSpec
+          ? normalizeMachineSpec(body.machineSpec)
+          : undefined,
+        async: isAsync,
+      });
+      sendJson(res, isAsync ? 202 : 200, { worker }, cors);
+      return;
+    }
+
+    sendJson(
+      res,
+      403,
+      {
+        error: 'Foreman token is not authorized for this worker endpoint',
+        code: 'forbidden',
+      },
+      cors,
+    );
+  }
+
+  private async isProtectedBranchForProject(
+    tenantId: string,
+    projectId: string,
+    branch: string,
+    alias?: string,
+  ): Promise<boolean> {
+    if (isProtectedBranchName(branch)) return true;
+    if (!this.projectService) return false;
+    try {
+      const proj = await this.projectService.getProject(tenantId, projectId);
+      const reposToCheck = alias
+        ? proj.repos.filter((r) => r.alias === alias)
+        : proj.repos;
+      const list = reposToCheck.length > 0 ? reposToCheck : proj.repos;
+      return list.some((r) => isProtectedBranchName(branch, r.default_branch));
+    } catch {
+      return false;
+    }
+  }
+
   private async handleToolProxyRoute(
     req: IncomingMessage,
     res: ServerResponse,
@@ -2427,6 +3269,39 @@ export class ControlPlaneServer {
         note?: string;
         idempotency_key?: string;
       }>(req);
+      // Enforce tenant monthly budget cap on Cloud Foreman round budget mutations
+      if (
+        actor.boundProjectId &&
+        actor.actorRole === 'foreman' &&
+        typeof body.budget_usd === 'number' &&
+        Number.isFinite(body.budget_usd) &&
+        this.tenantService
+      ) {
+        try {
+          const tenant = await this.tenantService.getTenant({
+            sub: 'system:exorig',
+            tenantId: actor.tenantId,
+            role: 'admin',
+          });
+          if (
+            tenant.budget_usd_monthly > 0 &&
+            body.budget_usd > tenant.budget_usd_monthly
+          ) {
+            sendJson(
+              res,
+              403,
+              {
+                error: `Foreman round budget ($${body.budget_usd}) cannot exceed tenant monthly cap ($${tenant.budget_usd_monthly})`,
+                code: 'budget_exceeds_tenant_cap',
+              },
+              cors,
+            );
+            return;
+          }
+        } catch {
+          // Ignore unseeded test tenant
+        }
+      }
       const result = await this.boardService.manageRound(actor, projectId, {
         action: body.action as 'start' | 'pause' | 'resume' | 'set_budget',
         round: body.round,

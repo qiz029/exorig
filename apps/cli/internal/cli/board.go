@@ -16,17 +16,17 @@ import (
 
 var validReviewDecisions = []string{"approved", "rejected", "cancelled"}
 
-// loadBoardClient authenticates board commands via normal WorkOS session when logged in,
-// or automatically falls back to worker-scoped EXORIG_BOARD_TOKEN + EXORIG_BOARD_API_URL
-// inside cloud worker containers with zero manual login required.
-func loadBoardClient(ctx context.Context, deps Dependencies) (*api.Client, error) {
+// loadWorkerClient authenticates worker & board commands via normal WorkOS session when logged in,
+// or automatically falls back to worker/foreman-scoped EXORIG_BOARD_TOKEN + EXORIG_BOARD_API_URL
+// inside cloud containers with zero manual login required.
+func loadWorkerClient(ctx context.Context, deps Dependencies) (*api.Client, bool, error) {
 	client, _, err := loadAuthenticatedClient(ctx, deps)
 	if err == nil {
-		return client, nil
+		return client, false, nil
 	}
 	boardToken := strings.TrimSpace(deps.Getenv("EXORIG_BOARD_TOKEN"))
 	if boardToken == "" {
-		return nil, err
+		return nil, false, err
 	}
 	baseURL := firstNonEmptyStr(
 		deps.Getenv("EXORIG_BOARD_API_URL"),
@@ -37,7 +37,15 @@ func loadBoardClient(ctx context.Context, deps Dependencies) (*api.Client, error
 	if deps.HTTPClient != nil {
 		c.HTTPClient = deps.HTTPClient
 	}
-	return c, nil
+	return c, true, nil
+}
+
+// loadBoardClient authenticates board commands via normal WorkOS session when logged in,
+// or automatically falls back to worker-scoped EXORIG_BOARD_TOKEN + EXORIG_BOARD_API_URL
+// inside cloud worker containers with zero manual login required.
+func loadBoardClient(ctx context.Context, deps Dependencies) (*api.Client, error) {
+	c, _, err := loadWorkerClient(ctx, deps)
+	return c, err
 }
 
 func resolveBoardProjectID(flagVal string, deps Dependencies) (string, error) {

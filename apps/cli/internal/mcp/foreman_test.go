@@ -1,0 +1,137 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMCPCloudForemanRoleAndBoardTokenFallback(t *testing.T) {
+	var spawnBody map[string]any
+	var listProjectQuery string
+	var authHeader string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/workers":
+			listProjectQuery = r.URL.Query().Get("project_id")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"workers": []map[string]any{
+					{"workerId": "wrk-f1", "name": "foreman-1", "role": "foreman", "state": "running"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers":
+			_ = json.NewDecoder(r.Body).Decode(&spawnBody)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker": map[string]any{
+					"workerId": "wrk-f2",
+					"name":     spawnBody["name"],
+					"role":     spawnBody["role"],
+					"state":    "running",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/workers/wrk-f2/prompt":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"worker_id":   "wrk-f2",
+				"stop_reason": "end_turn",
+				"output":      "done",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	env := map[string]string{
+		"EXORIG_BOARD_TOKEN":   "exb_mcp_foreman_tok",
+		"EXORIG_BOARD_API_URL": srv.URL,
+		"EXORIG_PROJECT_ID":    "prj-mcp-foreman",
+	}
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing-session.json"),
+		HTTPClient:    srv.Client(),
+		Getenv:        func(k string) string { return env[k] },
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	send := func(payload map[string]any) string {
+		b, _ := json.Marshal(payload)
+		_, _ = inW.Write(append(b, '\n'))
+		if !sc.Scan() {
+			t.Fatalf("missing response for %+v", payload)
+		}
+		return sc.Text()
+	}
+
+	// Verify schema exposes role on exorig_spawn_worker
+	toolsResp := send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+	if !strings.Contains(toolsResp, `"foreman"`) {
+		t.Fatalf("expected foreman role enum in tools/list, got: %s", toolsResp)
+	}
+
+	// exorig_list_workers works with EXORIG_BOARD_TOKEN fallback and auto-scopes project_id
+	listResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "exorig_list_workers", "arguments": map[string]any{}},
+	})
+	if strings.Contains(listResp, `"isError":true`) || listProjectQuery != "prj-mcp-foreman" {
+		t.Fatalf("unexpected exorig_list_workers response: resp=%s query=%q", listResp, listProjectQuery)
+	}
+
+	// exorig_spawn_worker passes role and auto-scopes project_id
+	spawnResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_spawn_worker",
+			"arguments": map[string]any{
+				"name":   "sub-worker",
+				"agent":  "claude-code",
+				"role":   "foreman",
+				"preset": "4c8g",
+				"wait":   false,
+			},
+		},
+	})
+	if strings.Contains(spawnResp, `"isError":true`) || spawnBody["role"] != "foreman" || spawnBody["project_id"] != "prj-mcp-foreman" {
+		t.Fatalf("unexpected exorig_spawn_worker response: resp=%s body=%+v", spawnResp, spawnBody)
+	}
+
+	// exorig_prompt_worker works with EXORIG_BOARD_TOKEN fallback
+	promptResp := send(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      4,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name": "exorig_prompt_worker",
+			"arguments": map[string]any{
+				"worker_id": "wrk-f2",
+				"prompt":    "Run verification",
+			},
+		},
+	})
+	if strings.Contains(promptResp, `"isError":true`) || authHeader != "Bearer exb_mcp_foreman_tok" {
+		t.Fatalf("unexpected exorig_prompt_worker response: resp=%s auth=%q", promptResp, authHeader)
+	}
+
+	_ = inW.Close()
+}

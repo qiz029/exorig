@@ -15,6 +15,7 @@ import {
 import { ArtifactError, type ArtifactService } from '../artifacts/index.js';
 import type {
   BoardActiveWorkerSummary,
+  BoardEvent,
   BoardService,
 } from '../board/index.js';
 import {
@@ -47,6 +48,7 @@ import type {
   WorkerLogEntry,
   WorkerLogsResponse,
   WorkerRecord,
+  WorkerRole,
   WorkerState,
   WorkerTtlInfo,
 } from '../types.js';
@@ -61,10 +63,18 @@ import {
   type WorkerStore,
 } from './worker-store.js';
 
+export interface WorkerBoardAuthContext {
+  tenantId: string;
+  projectId: string;
+  workerId: string;
+  role: WorkerRole;
+}
+
 export interface CreateWorkerInput {
   workerId?: string;
   tenantId: string;
   projectId?: string;
+  role?: WorkerRole;
   round?: number;
   credentialId?: string;
   credentialLabel?: string;
@@ -278,6 +288,12 @@ export interface CoordinatorConfig {
   costMeterIntervalMs?: number;
   /** Lead time before deadlineAt to send graceful TTL wind-down warning (default 15 minutes). */
   ttlWarningLeadMinutes?: number;
+  /** Debounce window in ms for coalescing event-driven Foreman wakeups (default 5000ms). */
+  foremanWakeupDebounceMs?: number;
+  /** Max inactivity duration in ms while a Foreman has an active turn before stall watchdog restarts it (default 20m). */
+  foremanStallTimeoutMs?: number;
+  /** Max automatic Foreman restarts allowed in any rolling 1-hour window (default 3). */
+  foremanMaxAutoRestartsPerHour?: number;
   acpClientFactory?: (url: string, authToken?: string) => AcpClient;
   resolveCredentialPayload?: (
     tenantId: string,
@@ -538,6 +554,10 @@ const DEFAULT_TTL_WARNING_LEAD_MINUTES = 15;
 const MIN_EXTEND_TTL_MINUTES = 15;
 const MAX_EXTEND_TTL_MINUTES = 1440;
 const TTL_WARNING_PROMPT_PREFIX = '[TTL WARNING]';
+const FOREMAN_WAKEUP_PROMPT_PREFIX = '[ExoRig Foreman Wakeup]';
+const DEFAULT_FOREMAN_WAKEUP_DEBOUNCE_MS = 5_000;
+const DEFAULT_FOREMAN_STALL_TIMEOUT_MS = 20 * 60_000;
+const DEFAULT_FOREMAN_MAX_AUTO_RESTARTS_PER_HOUR = 3;
 
 function isActiveTurnConflictError(err: unknown): boolean {
   if (!err) return false;
@@ -595,6 +615,8 @@ interface WorkerRuntime {
   pushInFlight?: Promise<unknown>;
   consecutiveHealthFailures?: number;
   lastAutoPushAtMs?: number;
+  lastActivityAtMs?: number;
+  autoRestartTimestampsMs?: number[];
 }
 
 export interface SidecarProbeResult {
@@ -729,10 +751,7 @@ export class CoordinatorEngine extends EventEmitter {
   private artifactService?: ArtifactService;
   private boardService?: BoardService;
   private publicApiBaseUrl: string;
-  private readonly boardTokens = new Map<
-    string,
-    { tenantId: string; projectId: string; workerId: string }
-  >();
+  private readonly boardTokens = new Map<string, WorkerBoardAuthContext>();
   private readonly adapterRegistry: AdapterRegistry;
   private readonly snapshotBucket: string;
   private readonly stopGpuOnApproval: boolean;
@@ -741,6 +760,14 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly autoSnapshotIntervalMinutes: number;
   private readonly costMeterIntervalMs: number;
   private readonly ttlWarningLeadMinutes: number;
+  private readonly foremanWakeupDebounceMs: number;
+  private readonly foremanStallTimeoutMs: number;
+  private readonly foremanMaxAutoRestartsPerHour: number;
+  private readonly pendingForemanWakeups = new Map<
+    string,
+    { reasons: string[]; timer: NodeJS.Timeout }
+  >();
+  private boundBoardEventListener?: (evt: BoardEvent) => void;
   private readonly acpClientFactory: (
     url: string,
     authToken?: string,
@@ -788,6 +815,25 @@ export class CoordinatorEngine extends EventEmitter {
         config.ttlWarningLeadMinutes ?? DEFAULT_TTL_WARNING_LEAD_MINUTES,
       ),
     );
+    this.foremanWakeupDebounceMs = Math.max(
+      0,
+      Math.floor(
+        config.foremanWakeupDebounceMs ?? DEFAULT_FOREMAN_WAKEUP_DEBOUNCE_MS,
+      ),
+    );
+    this.foremanStallTimeoutMs = Math.max(
+      1_000,
+      Math.floor(
+        config.foremanStallTimeoutMs ?? DEFAULT_FOREMAN_STALL_TIMEOUT_MS,
+      ),
+    );
+    this.foremanMaxAutoRestartsPerHour = Math.max(
+      1,
+      Math.floor(
+        config.foremanMaxAutoRestartsPerHour ??
+          DEFAULT_FOREMAN_MAX_AUTO_RESTARTS_PER_HOUR,
+      ),
+    );
     this.acpClientFactory =
       config.acpClientFactory ??
       ((url, authToken) => new AcpClient({ url, authToken }));
@@ -799,6 +845,9 @@ export class CoordinatorEngine extends EventEmitter {
     this.markCredentialRateLimited = config.markCredentialRateLimited;
     this.selectFailoverCredential = config.selectFailoverCredential;
     this.fetchFn = config.fetchFn ?? fetch;
+    if (this.boardService) {
+      this.attachBoardWakeupListener(this.boardService);
+    }
   }
 
   setArtifactService(service: ArtifactService): void {
@@ -806,15 +855,26 @@ export class CoordinatorEngine extends EventEmitter {
   }
 
   setBoardService(service: BoardService, publicApiBaseUrl?: string): void {
+    if (this.boardService && this.boundBoardEventListener) {
+      this.boardService.off('board_event', this.boundBoardEventListener);
+      this.boundBoardEventListener = undefined;
+    }
     this.boardService = service;
+    this.attachBoardWakeupListener(service);
     if (publicApiBaseUrl && publicApiBaseUrl.trim().length > 0) {
       this.publicApiBaseUrl = publicApiBaseUrl.trim().replace(/\/+$/, '');
     }
   }
 
-  resolveBoardToken(
-    token: string,
-  ): { tenantId: string; projectId: string; workerId: string } | undefined {
+  private attachBoardWakeupListener(service: BoardService): void {
+    const listener = (evt: BoardEvent) => {
+      this.handleBoardEventForForeman(evt);
+    };
+    this.boundBoardEventListener = listener;
+    service.on('board_event', listener);
+  }
+
+  resolveBoardToken(token: string): WorkerBoardAuthContext | undefined {
     const entry = this.boardTokens.get(token);
     if (!entry) return undefined;
     const rt = this.workers.get(entry.workerId);
@@ -822,7 +882,10 @@ export class CoordinatorEngine extends EventEmitter {
       this.boardTokens.delete(token);
       return undefined;
     }
-    return entry;
+    return {
+      ...entry,
+      role: rt.record.role ?? 'worker',
+    };
   }
 
   listProjectActiveWorkersForBoard(
@@ -839,6 +902,7 @@ export class CoordinatorEngine extends EventEmitter {
         worker_id: rt.record.workerId,
         agent_profile: rt.record.agentProfile,
         agent: rt.record.agentProfile,
+        role: rt.record.role ?? 'worker',
         state: rt.record.state,
         active_turn: Boolean(rt.activeTurn),
         ...(rt.record.round !== undefined ? { round: rt.record.round } : {}),
@@ -907,6 +971,11 @@ export class CoordinatorEngine extends EventEmitter {
         logs: hydratedLogs,
         lastLogSeq,
         lastSidecarEventIndex: 0,
+        lastActivityAtMs:
+          Date.parse(
+            record.lastActivityAt ?? record.last_activity_at ?? record.updatedAt,
+          ) || Date.now(),
+        autoRestartTimestampsMs: [],
       };
       this.workers.set(record.workerId, rt);
       const hydratedProjectId = record.projectId ?? record.project_id;
@@ -915,6 +984,7 @@ export class CoordinatorEngine extends EventEmitter {
           tenantId: record.tenantId,
           projectId: hydratedProjectId,
           workerId: record.workerId,
+          role: record.role ?? 'worker',
         });
       }
       loaded++;
@@ -1021,6 +1091,7 @@ export class CoordinatorEngine extends EventEmitter {
         void this.runReconnectSweep().catch(() => undefined);
         void this.runPeriodicAutoPushSweep().catch(() => undefined);
         void this.runTtlSweep().catch(() => undefined);
+        void this.runForemanWatchdog().catch(() => undefined);
       }, intervalMs);
       this.costMeterTimer.unref?.();
     }
@@ -1035,6 +1106,10 @@ export class CoordinatorEngine extends EventEmitter {
       clearInterval(this.costMeterTimer);
       this.costMeterTimer = undefined;
     }
+    for (const pending of this.pendingForemanWakeups.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.pendingForemanWakeups.clear();
   }
 
   async runReconnectSweep(): Promise<number> {
@@ -1244,6 +1319,11 @@ export class CoordinatorEngine extends EventEmitter {
                 .catch(() => undefined);
             }
             await this.persistWorker(rt).catch(() => undefined);
+            if ((rt.record.role ?? 'worker') === 'foreman') {
+              await this.maybeAutoResumeForeman(rt, 'unreachable', nowMs).catch(
+                () => undefined,
+              );
+            }
           } else {
             this.appendLog(
               rt,
@@ -1529,6 +1609,13 @@ export class CoordinatorEngine extends EventEmitter {
           reason: 'ttl_max_exceeded',
         }).catch(() => undefined);
         stopped.push(rt.record.workerId);
+        if ((rt.record.role ?? 'worker') === 'foreman') {
+          await this.maybeAutoResumeForeman(
+            rt,
+            'ttl_max_exceeded',
+            nowMs,
+          ).catch(() => undefined);
+        }
         continue;
       }
 
@@ -1602,6 +1689,301 @@ export class CoordinatorEngine extends EventEmitter {
     }
 
     return { warned, stopped };
+  }
+
+  private touchWorkerActivity(rt: WorkerRuntime, nowMs = Date.now()): void {
+    rt.lastActivityAtMs = nowMs;
+    const iso = new Date(nowMs).toISOString();
+    rt.record.lastActivityAt = iso;
+    rt.record.last_activity_at = iso;
+  }
+
+  /**
+   * Test/diagnostic helper to inspect or set a worker's lastActivityAt timestamp.
+   */
+  setWorkerLastActivityForTest(
+    tenantId: string,
+    workerId: string,
+    timestampMs: number,
+  ): void {
+    const rt = this.requireWorker(tenantId, workerId);
+    this.touchWorkerActivity(rt, timestampMs);
+  }
+
+  private async maybeAutoResumeForeman(
+    rt: WorkerRuntime,
+    cause: 'ttl_max_exceeded' | 'unreachable' | 'stalled',
+    nowMs = Date.now(),
+  ): Promise<boolean> {
+    if ((rt.record.role ?? 'worker') !== 'foreman') return false;
+    const history = (rt.autoRestartTimestampsMs ?? []).filter(
+      (ts) => nowMs - ts < 3_600_000,
+    );
+    const projectId = rt.record.project_id ?? rt.record.projectId;
+
+    if (history.length >= this.foremanMaxAutoRestartsPerHour) {
+      rt.autoRestartTimestampsMs = history;
+      const alertMsg = `Foreman ${rt.record.workerId} reached max auto-restarts (${this.foremanMaxAutoRestartsPerHour}/hr) after ${cause}; manual owner intervention required.`;
+      this.appendLog(rt, 'system', 'error', alertMsg);
+      this.emitWorkerEvent(rt, 'foreman_alert', {
+        severity: 'error',
+        cause,
+        rate_limit_exceeded: true,
+        message: alertMsg,
+      });
+      if (this.boardService && projectId) {
+        await this.boardService
+          .emitSystemEvent(
+            rt.record.tenantId,
+            projectId,
+            'system.foreman_alert',
+            alertMsg,
+            {
+              round: rt.record.round,
+              data: {
+                worker_id: rt.record.workerId,
+                cause,
+                rate_limit_exceeded: true,
+              },
+            },
+          )
+          .catch(() => undefined);
+      }
+      return false;
+    }
+
+    history.push(nowMs);
+    rt.autoRestartTimestampsMs = history;
+
+    try {
+      await this.resumeWorker({
+        tenantId: rt.record.tenantId,
+        workerId: rt.record.workerId,
+        async: false,
+      });
+      this.touchWorkerActivity(rt, nowMs);
+      const evtType =
+        cause === 'stalled'
+          ? 'system.foreman_stalled_restarted'
+          : 'system.foreman_auto_resumed';
+      const msg =
+        cause === 'stalled'
+          ? `Foreman ${rt.record.workerId} stalled and was automatically restarted (restart ${history.length}/${this.foremanMaxAutoRestartsPerHour} this hour).`
+          : `Foreman ${rt.record.workerId} automatically resumed after ${cause} (restart ${history.length}/${this.foremanMaxAutoRestartsPerHour} this hour).`;
+      this.appendLog(rt, 'system', 'warn', msg);
+      this.emitWorkerEvent(rt, 'foreman_alert', {
+        severity: 'warn',
+        cause,
+        auto_resumed: true,
+        restart_count_1h: history.length,
+        message: msg,
+      });
+      if (this.boardService && projectId) {
+        await this.boardService
+          .emitSystemEvent(rt.record.tenantId, projectId, evtType, msg, {
+            round: rt.record.round,
+            data: {
+              worker_id: rt.record.workerId,
+              cause,
+              restart_count_1h: history.length,
+            },
+          })
+          .catch(() => undefined);
+      }
+      return true;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const alertMsg = `Foreman ${rt.record.workerId} auto-resume failed after ${cause}: ${errMsg}`;
+      this.appendLog(rt, 'system', 'error', alertMsg);
+      this.emitWorkerEvent(rt, 'foreman_alert', {
+        severity: 'error',
+        cause,
+        auto_resumed: false,
+        error: errMsg,
+        message: alertMsg,
+      });
+      if (this.boardService && projectId) {
+        await this.boardService
+          .emitSystemEvent(
+            rt.record.tenantId,
+            projectId,
+            'system.foreman_alert',
+            alertMsg,
+            {
+              round: rt.record.round,
+              data: {
+                worker_id: rt.record.workerId,
+                cause,
+                error: errMsg,
+              },
+            },
+          )
+          .catch(() => undefined);
+      }
+      return false;
+    }
+  }
+
+  async runForemanWatchdog(
+    nowMs = Date.now(),
+  ): Promise<{ restarted: string[]; alerted: string[] }> {
+    const restarted: string[] = [];
+    const alerted: string[] = [];
+
+    for (const rt of Array.from(this.workers.values())) {
+      if ((rt.record.role ?? 'worker') !== 'foreman') continue;
+
+      if (rt.record.state === 'unreachable') {
+        const ok = await this.maybeAutoResumeForeman(rt, 'stalled', nowMs);
+        if (ok) restarted.push(rt.record.workerId);
+        else alerted.push(rt.record.workerId);
+        continue;
+      }
+
+      if (rt.record.state === 'running' && rt.activeTurn) {
+        const lastMs = rt.lastActivityAtMs ?? Date.parse(rt.record.updatedAt) ?? nowMs;
+        if (nowMs - lastMs >= this.foremanStallTimeoutMs) {
+          this.appendLog(
+            rt,
+            'system',
+            'warn',
+            `Foreman stall watchdog triggered after ${Math.round((nowMs - lastMs) / 60_000)}m without activity`,
+          );
+          await this.interruptWorker(
+            rt.record.tenantId,
+            rt.record.workerId,
+          ).catch(() => undefined);
+          await this.stopWorker(rt.record.tenantId, rt.record.workerId, {
+            reason: 'foreman_stalled',
+          }).catch(() => undefined);
+          const ok = await this.maybeAutoResumeForeman(rt, 'stalled', nowMs);
+          if (ok) restarted.push(rt.record.workerId);
+          else alerted.push(rt.record.workerId);
+        }
+      }
+    }
+
+    return { restarted, alerted };
+  }
+
+  private handleBoardEventForForeman(evt: BoardEvent): void {
+    // Track board activity for any worker that posted the event
+    if (evt.actor_id.startsWith('worker:')) {
+      const actorWid = evt.actor_id.slice('worker:'.length);
+      const actorRt = this.workers.get(actorWid);
+      if (actorRt && actorRt.record.tenantId === evt.tenant_id) {
+        this.touchWorkerActivity(actorRt);
+      }
+    }
+
+    const shouldWake =
+      evt.type === 'task.submitted' ||
+      evt.type === 'note' ||
+      evt.type === 'task.lease_expired' ||
+      evt.type === 'system.budget_exceeded' ||
+      evt.type === 'system.ttl_warning';
+    if (!shouldWake) return;
+
+    const summary = `[seq #${evt.seq} ${evt.type} by ${evt.actor_id}] ${evt.message ?? ''}`.trim();
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== evt.tenant_id) continue;
+      if ((rt.record.role ?? 'worker') !== 'foreman') continue;
+      if (rt.record.state !== 'running') continue;
+      const wProject = rt.record.projectId ?? rt.record.project_id;
+      if (wProject !== evt.project_id) continue;
+      // Never wake a Foreman on its own board notes!
+      if (evt.type === 'note' && evt.actor_id === `worker:${rt.record.workerId}`) {
+        continue;
+      }
+      this.scheduleForemanWakeup(rt.record.workerId, summary);
+    }
+  }
+
+  private notifyProjectForemanWorkerIdle(workerRt: WorkerRuntime): void {
+    if ((workerRt.record.role ?? 'worker') === 'foreman') return;
+    if ((workerRt.record.promptQueue?.length ?? 0) > 0) return;
+    const projectId = workerRt.record.project_id ?? workerRt.record.projectId;
+    if (!projectId) return;
+
+    const summary = `[worker_idle ${workerRt.record.workerId}] Finished turn (${workerRt.lastTurnStatus ?? 'completed'}) with empty queue`;
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== workerRt.record.tenantId) continue;
+      if ((rt.record.role ?? 'worker') !== 'foreman') continue;
+      if (rt.record.state !== 'running') continue;
+      const wProject = rt.record.projectId ?? rt.record.project_id;
+      if (wProject !== projectId) continue;
+      this.scheduleForemanWakeup(rt.record.workerId, summary);
+    }
+  }
+
+  private scheduleForemanWakeup(foremanWorkerId: string, reason: string): void {
+    const existing = this.pendingForemanWakeups.get(foremanWorkerId);
+    if (existing) {
+      if (!existing.reasons.includes(reason)) {
+        existing.reasons.push(reason);
+      }
+      return;
+    }
+    const reasons = [reason];
+    const timer = setTimeout(() => {
+      this.pendingForemanWakeups.delete(foremanWorkerId);
+      void this.flushForemanWakeup(foremanWorkerId, reasons).catch(
+        () => undefined,
+      );
+    }, this.foremanWakeupDebounceMs);
+    timer.unref?.();
+    this.pendingForemanWakeups.set(foremanWorkerId, { reasons, timer });
+  }
+
+  private async flushForemanWakeup(
+    foremanWorkerId: string,
+    reasons: string[],
+  ): Promise<void> {
+    const rt = this.workers.get(foremanWorkerId);
+    if (!rt || rt.record.state !== 'running') return;
+    if ((rt.record.role ?? 'worker') !== 'foreman') return;
+
+    const bulletLines = reasons.slice(0, 12).map((r) => `- ${r}`).join('\n');
+    const wakeupPrompt = `${FOREMAN_WAKEUP_PROMPT_PREFIX} New project activity:\n${bulletLines}\nInspect \`exorig board state\` / \`exorig board read\` and take action.`;
+
+    if (rt.activeTurn) {
+      // Queue at most 1 deduplicated wakeup when Foreman is currently mid-turn
+      const queue = rt.record.promptQueue ?? [];
+      const existingIdx = queue.findIndex((item) =>
+        item.prompt.startsWith(FOREMAN_WAKEUP_PROMPT_PREFIX),
+      );
+      const nowIso = new Date().toISOString();
+      if (existingIdx >= 0) {
+        queue[existingIdx] = {
+          ...queue[existingIdx],
+          prompt: `${queue[existingIdx].prompt}\n${bulletLines}`.slice(0, 4000),
+          queuedAt: nowIso,
+          queued_at: nowIso,
+        };
+      } else {
+        queue.push({
+          id: `wake-${crypto.randomBytes(4).toString('hex')}`,
+          prompt: wakeupPrompt,
+          queuedAt: nowIso,
+          queued_at: nowIso,
+        });
+      }
+      rt.record.promptQueue = queue;
+      rt.record.prompt_queue = queue;
+      await this.persistWorker(rt).catch(() => undefined);
+      this.emitWorkerEvent(rt, 'queue_updated', {
+        queue_depth: queue.length,
+      });
+      return;
+    }
+
+    if (rt.client?.isConnected && rt.record.acpSessionId) {
+      await this.promptWorker(
+        rt.record.tenantId,
+        rt.record.workerId,
+        wakeupPrompt,
+      ).catch(() => undefined);
+    }
   }
 
   listWorkers(tenantId: string, projectId?: string): WorkerRecord[] {
@@ -1779,6 +2161,7 @@ export class CoordinatorEngine extends EventEmitter {
       ...(input.projectId
         ? { projectId: input.projectId, project_id: input.projectId }
         : {}),
+      ...(input.role ? { role: input.role } : {}),
       ...(typeof input.round === 'number' &&
       Number.isInteger(input.round) &&
       input.round > 0
@@ -1840,6 +2223,8 @@ export class CoordinatorEngine extends EventEmitter {
       pendingApprovals: [],
       deadlineAt: initialDeadlineIso,
       deadline_at: initialDeadlineIso,
+      lastActivityAt: now,
+      last_activity_at: now,
       objective: input.objective,
       createdAt: now,
       updatedAt: now,
@@ -1865,6 +2250,8 @@ export class CoordinatorEngine extends EventEmitter {
       logs: [],
       lastLogSeq: 0,
       lastSidecarEventIndex: 0,
+      lastActivityAtMs: nowMs,
+      autoRestartTimestampsMs: [],
     };
     this.workers.set(workerId, rt);
     if (boardToken && input.projectId) {
@@ -1872,6 +2259,7 @@ export class CoordinatorEngine extends EventEmitter {
         tenantId: input.tenantId,
         projectId: input.projectId,
         workerId,
+        role: input.role ?? 'worker',
       });
     }
 
@@ -2055,6 +2443,7 @@ export class CoordinatorEngine extends EventEmitter {
 
     rt.activeTurn = true;
     rt.activePrompt = this.buildActivePromptState(text);
+    this.touchWorkerActivity(rt);
     this.emitWorkerEvent(rt, 'turn_started', {
       prompt_preview: rt.activePrompt.preview,
     });
@@ -2090,6 +2479,9 @@ export class CoordinatorEngine extends EventEmitter {
           summary: rt.lastResultSummary,
         },
       );
+      if (!cancelledTurn) {
+        this.notifyProjectForemanWorkerIdle(rt);
+      }
       return res;
     } catch (err) {
       rt.lastTurnStatus = 'failed';
@@ -2623,6 +3015,9 @@ export class CoordinatorEngine extends EventEmitter {
             summary: rt.lastResultSummary,
           },
         );
+        if (!cancelledTurn && (rt.record.promptQueue?.length ?? 0) === 0) {
+          this.notifyProjectForemanWorkerIdle(rt);
+        }
       }
     } finally {
       rt.drainingQueue = false;
@@ -3838,6 +4233,7 @@ export class CoordinatorEngine extends EventEmitter {
                 EXORIG_BOARD_TOKEN: rt.boardToken,
                 EXORIG_PROJECT_ID: boardProjectId,
                 EXORIG_WORKER_ID: rt.record.workerId,
+                EXORIG_WORKER_ROLE: rt.record.role ?? 'worker',
                 ...ttlEnv,
               }
             : ttlEnv;
@@ -4914,11 +5310,13 @@ export class CoordinatorEngine extends EventEmitter {
     type: WorkerEventType,
     extra: Record<string, unknown> = {},
   ): void {
+    const projectId = rt.record.project_id ?? rt.record.projectId;
     const evt: WorkerLifecycleEvent = {
       type,
       tenantId: rt.record.tenantId,
       workerId: rt.record.workerId,
       worker_id: rt.record.workerId,
+      ...(projectId ? { project_id: projectId } : {}),
       state: rt.record.state,
       active_turn: Boolean(rt.activeTurn),
       queue_depth: rt.record.promptQueue?.length ?? 0,
@@ -4975,6 +5373,7 @@ export class CoordinatorEngine extends EventEmitter {
     const trimmed = truncateUtf8(prefixed, MAX_IN_MEMORY_LOG_MESSAGE_BYTES);
     if (!trimmed) return;
     rt.lastLogSeq += 1;
+    this.touchWorkerActivity(rt);
     const resolvedTs =
       opts?.timestamp && Number.isFinite(Date.parse(opts.timestamp))
         ? opts.timestamp

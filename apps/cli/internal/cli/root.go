@@ -27,6 +27,7 @@ import (
 
 var (
 	validAgents        = []string{"claude-code", "codex", "antigravity"}
+	validWorkerRoles   = []string{"worker", "foreman"}
 	validEfforts       = []string{"low", "medium", "high", "max", "xhigh"}
 	validDataDiskTypes = []string{"st1", "sc1", "gp3"}
 	validOS            = []string{"windows", "linux"}
@@ -197,7 +198,7 @@ Commands:
   byok set <anthropic|openai|google>   Store/rotate a BYOK API key securely (stdin or --from-env)
   byok delete <anthropic|openai|google> Remove a BYOK API key from tenant Secrets Manager
   worker presets [--json]              List named machine presets, specs, and On-Demand/Spot hourly rates
-  worker spawn [flags]                 Provision a cloud worker (--preset 4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g, --spot)
+  worker spawn [flags]                 Provision a cloud worker (--preset 4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g, --spot, --role worker|foreman)
   worker list                          List tenant workers and their compute state
   worker prompt <worker-id> [flags]    Send a prompt instruction to a running worker (--prompt, --model, --effort)
   worker queue add|list|clear <id>     Manage server-side prompt queue for autonomous multi-turn execution
@@ -899,6 +900,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 
 	projectID := fs.String("project", "", "Optional project ID to associate this worker with")
 	agent := fs.String("agent", "claude-code", "Agent adapter: claude-code|codex|antigravity")
+	role := fs.String("role", "worker", "Worker role: worker|foreman (foreman is owner-only cloud coordinator)")
 	preset := fs.String("preset", "", "Machine preset: 4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g (aliases: code-cpu|gpu-render|desktop-gpu)")
 	credentialID := fs.String("credential", "auto", "Credential profile ID or 'auto' (load-balance across accounts)")
 	provider := fs.String("provider", "auto", "Compute provider: auto|aws-ec2|modal")
@@ -992,6 +994,13 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if err := validateEnum("--agent", *agent, validAgents); err != nil {
 		return err
 	}
+	resolvedRole := strings.ToLower(strings.TrimSpace(*role))
+	if resolvedRole == "" {
+		resolvedRole = "worker"
+	}
+	if err := validateEnum("--role", resolvedRole, validWorkerRoles); err != nil {
+		return err
+	}
 	if err := validateEnum("--os", resolvedOS, validOS); err != nil {
 		return err
 	}
@@ -1044,9 +1053,14 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		resolvedDataDiskType = ""
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, usedBoardToken, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
+	}
+
+	resolvedProjectID := strings.TrimSpace(*projectID)
+	if resolvedProjectID == "" && usedBoardToken {
+		resolvedProjectID = strings.TrimSpace(deps.Getenv("EXORIG_PROJECT_ID"))
 	}
 
 	resolvedImage := strings.TrimSpace(*imageRef)
@@ -1055,9 +1069,10 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	}
 
 	worker, err := client.SpawnWorker(ctx, api.SpawnWorkerRequest{
-		ProjectID:      strings.TrimSpace(*projectID),
+		ProjectID:      resolvedProjectID,
 		Name:           *name,
 		Agent:          *agent,
+		Role:           resolvedRole,
 		CredentialID:   strings.TrimSpace(*credentialID),
 		Provider:       *provider,
 		Objective:               strings.TrimSpace(*objective),
@@ -1123,8 +1138,8 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	if *asJSON {
 		return writeJSON(deps.Out, worker)
 	}
-	fmt.Fprintf(deps.Out, "Spawned worker %s (%s) agent=%s os=%s compute=%s display=%s state=%s\n",
-		worker.WorkerID, fallbackStr(worker.Name, worker.WorkerID), worker.Agent,
+	fmt.Fprintf(deps.Out, "Spawned worker %s (%s) role=%s agent=%s os=%s compute=%s display=%s state=%s\n",
+		worker.WorkerID, fallbackStr(worker.Name, worker.WorkerID), fallbackStr(worker.Role, resolvedRole), worker.Agent,
 		worker.Spec.OS, worker.Spec.Compute, worker.Spec.Display, worker.State)
 	return nil
 }
@@ -1138,11 +1153,15 @@ func runWorkerList(ctx context.Context, args []string, deps Dependencies) error 
 		return err
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, usedBoardToken, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
-	workers, err := client.ListWorkersByProject(ctx, strings.TrimSpace(*projectID))
+	resolvedProjectID := strings.TrimSpace(*projectID)
+	if resolvedProjectID == "" && usedBoardToken {
+		resolvedProjectID = strings.TrimSpace(deps.Getenv("EXORIG_PROJECT_ID"))
+	}
+	workers, err := client.ListWorkersByProject(ctx, resolvedProjectID)
 	if err != nil {
 		return err
 	}
@@ -1168,7 +1187,7 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 		return errors.New("usage: exorig worker inspect <worker-id> [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1184,6 +1203,7 @@ func runWorkerInspect(ctx context.Context, args []string, deps Dependencies) err
 		prov = fallbackStr(wk.Spec.Provider, "auto")
 	}
 	fmt.Fprintf(deps.Out, "Worker:      %s (%s)\n", wk.WorkerID, fallbackStr(wk.Name, wk.WorkerID))
+	fmt.Fprintf(deps.Out, "Role:        %s\n", fallbackStr(wk.Role, "worker"))
 	fmt.Fprintf(deps.Out, "State:       %s\n", formatWorkerStateLabel(wk.State))
 	fmt.Fprintf(deps.Out, "Provider:    %s (%s)\n", prov, fallbackStr(wk.InstanceType, wk.Spec.Compute))
 	fmt.Fprintf(deps.Out, "Rate:        %s\n", formatWorkerHourlyRate(*wk))
@@ -1288,7 +1308,7 @@ func runWorkerExtend(ctx context.Context, args []string, deps Dependencies) erro
 	if workerID == "" || (*addMinutes <= 0 && *ttlMax <= 0) {
 		return errors.New("usage: exorig worker extend <worker-id> --add-minutes <N> [--ttl-max <M>] [--json]")
 	}
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1339,7 +1359,7 @@ func runWorkerInterrupt(ctx context.Context, args []string, deps Dependencies) e
 		return errors.New("usage: exorig worker interrupt <worker-id> [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1398,7 +1418,7 @@ func runWorkerSteer(ctx context.Context, args []string, deps Dependencies) error
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1479,7 +1499,7 @@ func runWorkerWait(ctx context.Context, args []string, deps Dependencies) error 
 		}
 
 		// Refresh authenticated client per chunk so short-lived tokens rotate seamlessly.
-		client, _, err := loadAuthenticatedClient(ctx, deps)
+		client, _, err := loadWorkerClient(ctx, deps)
 		if err != nil {
 			return err
 		}
@@ -1538,7 +1558,7 @@ func runWorkerWatch(ctx context.Context, args []string, deps Dependencies) error
 		filterID = strings.TrimSpace(fs.Arg(0))
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1614,7 +1634,7 @@ func runWorkerSync(ctx context.Context, args []string, deps Dependencies) error 
 		targetRepo = strings.TrimSpace(*alias)
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1695,7 +1715,7 @@ func runWorkerPrompt(ctx context.Context, args []string, deps Dependencies) erro
 		}
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1785,7 +1805,7 @@ func runWorkerQueueAdd(ctx context.Context, args []string, deps Dependencies) er
 		return errors.New(`usage: exorig worker queue add <worker-id> --prompt "..." [--prompt "..."] [--model <id>] [--effort <level>] [--json]`)
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1816,7 +1836,7 @@ func runWorkerQueueList(ctx context.Context, args []string, deps Dependencies) e
 		return errors.New("usage: exorig worker queue list <worker-id> [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1871,7 +1891,7 @@ func runWorkerQueueClear(ctx context.Context, args []string, deps Dependencies) 
 		return errors.New("usage: exorig worker queue clear <worker-id> [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1908,7 +1928,7 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 		return errors.New(`usage: exorig worker push <worker-id> [--branch <name>] [--message "<msg>"] [--no-pr] [--base <branch>] [--json]`)
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -1972,7 +1992,7 @@ func runWorkerLogs(ctx context.Context, args []string, deps Dependencies) error 
 	for {
 		// Re-resolve authenticated client per iteration so 5-min WorkOS tokens auto-rotate
 		// seamlessly during long overnight --follow sessions!
-		client, _, err := loadAuthenticatedClient(ctx, deps)
+		client, _, err := loadWorkerClient(ctx, deps)
 		if err != nil {
 			return err
 		}
@@ -2039,7 +2059,7 @@ func runWorkerStop(ctx context.Context, args []string, deps Dependencies) error 
 		return errors.New("usage: exorig worker stop <worker-id>")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -2129,7 +2149,7 @@ func runWorkerResume(ctx context.Context, args []string, deps Dependencies) erro
 		resolvedAutoPushInterval = &v
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -2203,7 +2223,7 @@ func runWorkerDelete(ctx context.Context, args []string, deps Dependencies) erro
 		return errors.New("usage: exorig worker delete <worker-id> [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -2233,7 +2253,7 @@ func runWorkerArtifacts(ctx context.Context, args []string, deps Dependencies) e
 		return errors.New("usage: exorig worker artifacts <worker-id> [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -2275,7 +2295,7 @@ func runWorkerPullArtifact(ctx context.Context, args []string, deps Dependencies
 		return errors.New("usage: exorig worker pull-artifact <worker-id> --path <container-path> [--name <filename>] [--json]")
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -2405,7 +2425,7 @@ func runWorkerPullArtifacts(ctx context.Context, args []string, deps Dependencie
 		return fmt.Errorf("invalid value %d for --max-files (allowed range: 1..100)", *maxFiles)
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -3620,7 +3640,7 @@ func formatWorkerHourlyRate(wk api.Worker) string {
 
 func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tNAME\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tRATE\tTTL_LEFT\tDISPLAY\tGPU_PAUSED")
+	fmt.Fprintln(tw, "ID\tNAME\tROLE\tAGENT\tMODEL\tPROVIDER\tSTATE\tOS\tCOMPUTE\tRATE\tTTL_LEFT\tDISPLAY\tGPU_PAUSED")
 	now := time.Now().UTC()
 	for _, wk := range workers {
 		prov := wk.ActualProvider
@@ -3639,8 +3659,8 @@ func renderWorkersTable(w io.Writer, workers []api.Worker) error {
 		if wk.DeadlineAt != "" && wk.State == "running" {
 			ttlCol = formatRemainingTTL(wk.DeadlineAt, now)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
-			wk.WorkerID, wk.Name, wk.Agent, modelCol, prov, formatWorkerStateLabel(wk.State),
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\n",
+			wk.WorkerID, wk.Name, fallbackStr(wk.Role, "worker"), wk.Agent, modelCol, prov, formatWorkerStateLabel(wk.State),
 			wk.Spec.OS, wk.Spec.Compute, formatWorkerHourlyRate(wk), ttlCol, wk.Spec.Display, wk.GPUPaused)
 	}
 	return tw.Flush()

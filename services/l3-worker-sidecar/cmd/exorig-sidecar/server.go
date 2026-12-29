@@ -63,6 +63,7 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 		"EXORIG_BOARD_TOKEN":     true,
 		"EXORIG_PROJECT_ID":      true,
 		"EXORIG_WORKER_ID":       true,
+		"EXORIG_WORKER_ROLE":     true,
 		"EXORIG_DEADLINE_AT":     true,
 		"EXORIG_TTL_MAX_MINUTES": true,
 	}
@@ -83,6 +84,7 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 		"EXORIG_BOARD_TOKEN",
 		"EXORIG_PROJECT_ID",
 		"EXORIG_WORKER_ID",
+		"EXORIG_WORKER_ROLE",
 		"EXORIG_DEADLINE_AT",
 		"EXORIG_TTL_MAX_MINUTES",
 	} {

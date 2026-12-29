@@ -41,7 +41,10 @@ export type BoardEventType =
   | 'system.worker_pushed'
   | 'system.budget_exceeded'
   | 'system.ttl_warning'
-  | 'system.ttl_extended';
+  | 'system.ttl_extended'
+  | 'system.foreman_auto_resumed'
+  | 'system.foreman_stalled_restarted'
+  | 'system.foreman_alert';
 
 export interface BoardEvent {
   seq: number;
@@ -128,6 +131,7 @@ export interface BoardActiveWorkerSummary {
   state: string;
   agent_profile: string;
   agent?: string;
+  role?: 'worker' | 'foreman';
   round?: number;
   active_turn?: boolean;
   last_pushed_branch?: string;

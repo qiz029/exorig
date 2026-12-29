@@ -196,7 +196,7 @@ export class BoardService extends EventEmitter {
     if (!projectId || !projectId.trim()) {
       throw new BoardError('project_id is required', 400, 'invalid_project');
     }
-    if (actor.actorRole === 'worker' && actor.boundProjectId !== projectId) {
+    if (actor.boundProjectId && actor.boundProjectId !== projectId) {
       throw new BoardError(
         `Worker token is bound to project "${actor.boundProjectId}" and cannot access project "${projectId}"`,
         403,
@@ -1260,7 +1260,10 @@ export class BoardService extends EventEmitter {
       | 'system.worker_pushed'
       | 'system.budget_exceeded'
       | 'system.ttl_warning'
-      | 'system.ttl_extended',
+      | 'system.ttl_extended'
+      | 'system.foreman_auto_resumed'
+      | 'system.foreman_stalled_restarted'
+      | 'system.foreman_alert',
     message: string,
     opts?: {
       round?: number;

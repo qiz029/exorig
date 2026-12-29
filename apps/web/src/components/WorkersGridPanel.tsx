@@ -520,6 +520,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     project_id: activeProjectId,
     name: 'agent-01',
     agent: defaultAgent,
+    role: 'worker',
     model: '',
     effort: '',
     auto_push_branch: '',
@@ -1136,6 +1137,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       <span className="text-xs font-semibold tracking-tight text-white truncate max-w-[180px]">
                         {worker.name}
                       </span>
+                      {worker.role === 'foreman' && (
+                        <span
+                          data-testid={`worker-role-badge-${worker.worker_id}`}
+                          className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200"
+                        >
+                          Foreman
+                        </span>
+                      )}
                       <span className="text-[10px] font-mono text-slate-500">
                         {worker.worker_id}
                       </span>
@@ -2373,6 +2382,48 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Role Selector: Worker vs Cloud Foreman */}
+              <div className="space-y-1.5" data-testid="spawn-role-selector">
+                <span className="text-slate-300 font-medium block">Execution Role</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      {
+                        id: 'worker',
+                        label: 'Worker',
+                        desc: 'Executes assigned tasks & PRs on its own branch',
+                      },
+                      {
+                        id: 'foreman',
+                        label: 'Foreman',
+                        desc: 'Autonomous project coordinator (auto-resumes, event wakeups, project-scoped)',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (spawnForm.role ?? 'worker') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`spawn-role-${opt.id}`}
+                        onClick={() => setSpawnForm({ ...spawnForm, role: opt.id })}
+                        className={`text-left px-3 py-2 rounded-md border transition cursor-pointer ${
+                          active
+                            ? opt.id === 'foreman'
+                              ? 'bg-violet-500/15 border-violet-400/70 text-violet-100'
+                              : 'bg-cyan-400/[0.08] border-cyan-400/70 text-cyan-200'
+                            : 'bg-[#080A0F] border-white/[0.08] text-slate-400 hover:border-white/[0.16]'
+                        }`}
+                      >
+                        <div className="font-semibold text-xs">{opt.label}</div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
