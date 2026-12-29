@@ -977,3 +977,129 @@ export interface DestroyWorkerResult {
 export interface ExtendWorkerTTLResponse extends WorkerTTLResponse {
   worker?: WorkerRecord;
 }
+
+// --- Wave 32: Per-Tenant Public Project Showcase ---
+
+export type ShowcaseMediaKind = 'image' | 'video' | 'model';
+export type ShowcaseReleasePlatform = 'macos' | 'windows' | 'linux' | 'web' | 'other';
+
+export interface TenantShowcaseProfile {
+  tenant_id?: string;
+  handle: string;
+  display_name: string;
+  bio?: string;
+  avatar_url?: string;
+  website_url?: string;
+  accent_color?: string;
+  public_url?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ShowcaseMediaItem {
+  media_id: string;
+  kind: ShowcaseMediaKind;
+  title?: string;
+  caption?: string;
+  s3_key?: string;
+  url?: string;
+  content_type: string;
+  size_bytes: number;
+  order: number;
+  created_at?: string;
+}
+
+export interface ShowcaseReleaseItem {
+  release_id: string;
+  version: string;
+  platform: ShowcaseReleasePlatform;
+  label?: string;
+  filename: string;
+  s3_key?: string;
+  download_url?: string;
+  content_type: string;
+  size_bytes: number;
+  sha256?: string;
+  release_notes?: string;
+  download_count: number;
+  created_at?: string;
+}
+
+export interface ProjectShowcaseRecord {
+  tenant_id?: string;
+  project_id: string;
+  project_name?: string;
+  slug: string;
+  published: boolean;
+  title: string;
+  tagline?: string;
+  description_markdown?: string;
+  tags: string[];
+  cover_media_id?: string;
+  cover_url?: string;
+  media: ShowcaseMediaItem[];
+  releases: ShowcaseReleaseItem[];
+  published_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ShowcaseOverviewResponse {
+  profile: TenantShowcaseProfile;
+  public_url: string;
+  projects: ProjectShowcaseRecord[];
+}
+
+export interface PublicProjectCard {
+  slug: string;
+  title: string;
+  tagline?: string;
+  tags: string[];
+  cover_url?: string;
+  platforms: ShowcaseReleasePlatform[];
+  latest_version?: string;
+  media_count: number;
+  release_count: number;
+  published_at?: string;
+  updated_at?: string;
+}
+
+export interface PublicSiteResponse {
+  profile: {
+    handle: string;
+    display_name: string;
+    bio?: string;
+    avatar_url?: string;
+    website_url?: string;
+    accent_color?: string;
+    public_url: string;
+  };
+  projects: PublicProjectCard[];
+}
+
+export interface PublicProjectDetailResponse {
+  profile: PublicSiteResponse['profile'];
+  project: {
+    slug: string;
+    title: string;
+    tagline?: string;
+    description_markdown?: string;
+    tags: string[];
+    cover_media_id?: string;
+    cover_url?: string;
+    media: ShowcaseMediaItem[];
+    releases: ShowcaseReleaseItem[];
+    published_at?: string;
+    updated_at?: string;
+  };
+}
+
+export interface ShowcasePresignResponse {
+  upload_url: string;
+  s3_key: string;
+  media_id?: string;
+  release_id?: string;
+  content_type?: string;
+  expires_in_seconds?: number;
+  expires_in_sec?: number;
+}

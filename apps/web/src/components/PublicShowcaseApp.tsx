@@ -1,0 +1,685 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeft,
+  Box,
+  Download,
+  ExternalLink,
+  Film,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  Maximize2,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  fetchPublicShowcaseProject,
+  fetchPublicShowcaseSite,
+} from '../api/client';
+import type {
+  PublicProjectDetailResponse,
+  PublicSiteResponse,
+  ShowcaseMediaItem,
+  ShowcaseReleasePlatform,
+} from '../types/exorig';
+import { getPublicShowcaseApiBaseUrl } from '../utils/hostRouting';
+
+interface PublicShowcaseAppProps {
+  handle: string;
+  initialSlug?: string;
+  basePath?: string;
+  apiBaseUrl?: string;
+  initialSite?: PublicSiteResponse | null;
+  initialProjectDetail?: PublicProjectDetailResponse | null;
+  onFetchSite?: (handle: string) => Promise<PublicSiteResponse>;
+  onFetchProject?: (handle: string, slug: string) => Promise<PublicProjectDetailResponse>;
+}
+
+const PLATFORM_META: Record<
+  ShowcaseReleasePlatform,
+  { label: string; cls: string }
+> = {
+  macos: {
+    label: 'macOS',
+    cls: 'bg-sky-500/12 border-sky-400/35 text-sky-200',
+  },
+  windows: {
+    label: 'Windows',
+    cls: 'bg-indigo-500/12 border-indigo-400/35 text-indigo-200',
+  },
+  linux: {
+    label: 'Linux',
+    cls: 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200',
+  },
+  web: {
+    label: 'Web',
+    cls: 'bg-cyan-500/12 border-cyan-400/35 text-cyan-200',
+  },
+  other: {
+    label: 'Build',
+    cls: 'bg-white/[0.05] border-white/[0.12] text-slate-300',
+  },
+};
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function monogramFor(displayName: string, handle: string): string {
+  const src = (displayName || handle || 'EX').trim();
+  const parts = src.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return src.slice(0, 2).toUpperCase();
+}
+
+export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
+  handle,
+  initialSlug,
+  basePath = '',
+  apiBaseUrl,
+  initialSite = null,
+  initialProjectDetail = null,
+  onFetchSite,
+  onFetchProject,
+}) => {
+  const resolvedApiBase = apiBaseUrl ?? getPublicShowcaseApiBaseUrl();
+  const [activeSlug, setActiveSlug] = useState<string | undefined>(initialSlug);
+  const [site, setSite] = useState<PublicSiteResponse | null>(initialSite);
+  const [projectDetail, setProjectDetail] = useState<PublicProjectDetailResponse | null>(
+    initialProjectDetail,
+  );
+  const [loading, setLoading] = useState<boolean>(
+    initialSlug ? !initialProjectDetail : !initialSite,
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [activeMediaId, setActiveMediaId] = useState<string | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<ShowcaseMediaItem | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const p = window.location.pathname;
+      const stripped = basePath && p.startsWith(basePath) ? p.slice(basePath.length) : p;
+      const segs = stripped.split('/').filter(Boolean);
+      setActiveSlug(segs[0] ? decodeURIComponent(segs[0]) : undefined);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [basePath]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (activeSlug) {
+      if (initialProjectDetail && initialProjectDetail.project.slug === activeSlug) {
+        setProjectDetail(initialProjectDetail);
+        setLoading(false);
+        setError(null);
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      const loader = onFetchProject
+        ? onFetchProject(handle, activeSlug)
+        : fetchPublicShowcaseProject(handle, activeSlug, resolvedApiBase);
+      void loader
+        .then((res) => {
+          if (cancelled) return;
+          setProjectDetail(res);
+          setActiveMediaId(res.project.cover_media_id ?? res.project.media[0]?.media_id ?? null);
+          setLoading(false);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          setError(err instanceof Error ? err.message : 'Unable to load project showcase');
+          setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (initialSite && initialSite.profile.handle === handle) {
+      setSite(initialSite);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    const siteLoader = onFetchSite
+      ? onFetchSite(handle)
+      : fetchPublicShowcaseSite(handle, resolvedApiBase);
+    void siteLoader
+      .then((res) => {
+        if (cancelled) return;
+        setSite(res);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Showcase site not found');
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeSlug,
+    handle,
+    resolvedApiBase,
+    onFetchSite,
+    onFetchProject,
+    initialSite,
+    initialProjectDetail,
+  ]);
+
+  const navigateToSlug = (slug?: string) => {
+    setActiveSlug(slug);
+    setActiveMediaId(null);
+    setLightboxMedia(null);
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      const nextUrl = slug
+        ? `${basePath}/${encodeURIComponent(slug)}`
+        : basePath || '/';
+      window.history.pushState({}, '', nextUrl);
+    }
+  };
+
+  const activeProfile = projectDetail?.profile ?? site?.profile;
+  const project = projectDetail?.project;
+  const orderedMedia = project
+    ? [...project.media].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    : [];
+  const selectedMedia =
+    orderedMedia.find((m) => m.media_id === activeMediaId) ??
+    orderedMedia.find((m) => m.media_id === project?.cover_media_id) ??
+    orderedMedia[0] ??
+    null;
+
+  return (
+    <div
+      data-testid="public-showcase-app"
+      className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col"
+    >
+      {/* Top Ambient Accent Bar */}
+      <div
+        className="h-1 w-full bg-gradient-to-r from-cyan-400/70 via-emerald-400/60 to-violet-500/70"
+        aria-hidden="true"
+      />
+
+      {/* Editorial Creator Header */}
+      <header className="border-b border-white/[0.07] bg-[#0B0E14]/90 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-5 py-6 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            {activeProfile?.avatar_url ? (
+              <img
+                src={activeProfile.avatar_url}
+                alt={activeProfile.display_name}
+                className="h-12 w-12 rounded-lg object-cover border border-white/[0.12] shrink-0"
+              />
+            ) : (
+              <div className="h-12 w-12 rounded-lg bg-gradient-to-br from-cyan-400/20 via-slate-900 to-violet-500/25 border border-cyan-400/35 flex items-center justify-center font-mono text-sm font-bold text-cyan-200 shrink-0">
+                {monogramFor(activeProfile?.display_name ?? '', handle)}
+              </div>
+            )}
+
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigateToSlug(undefined)}
+                  className="text-lg font-semibold tracking-tight text-white hover:text-cyan-200 transition cursor-pointer text-left"
+                >
+                  {activeProfile?.display_name || `@${handle}`}
+                </button>
+                <span className="px-2 py-0.5 rounded bg-white/[0.05] border border-white/[0.09] font-mono text-[11px] text-cyan-300">
+                  @{activeProfile?.handle || handle}
+                </span>
+              </div>
+              {activeProfile?.bio && (
+                <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
+                  {activeProfile.bio}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 text-xs">
+            {activeProfile?.website_url && (
+              <a
+                href={activeProfile.website_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-slate-200 transition"
+              >
+                <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                Website
+                <ExternalLink className="w-3 h-3 text-slate-400" />
+              </a>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-8">
+        {loading ? (
+          <div className="exorig-panel rounded-lg p-12 flex flex-col items-center justify-center gap-3 text-xs font-mono text-slate-400">
+            <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
+            <span>Loading showcase...</span>
+          </div>
+        ) : error ? (
+          <div
+            data-testid="public-showcase-error"
+            className="exorig-panel rounded-lg p-10 text-center space-y-3"
+          >
+            <div className="text-sm font-semibold text-white">Showcase not found</div>
+            <p className="text-xs text-slate-400 max-w-md mx-auto">{error}</p>
+            {activeSlug && (
+              <button
+                type="button"
+                onClick={() => navigateToSlug(undefined)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 text-slate-950 font-medium text-xs cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to all projects
+              </button>
+            )}
+          </div>
+        ) : activeSlug && project ? (
+          /* Project Detail Page */
+          <div data-testid="public-project-detail" className="space-y-8">
+            <div className="space-y-3">
+              <button
+                type="button"
+                data-testid="public-back-to-album"
+                onClick={() => navigateToSlug(undefined)}
+                className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-400 hover:text-cyan-300 transition cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                All Projects
+              </button>
+
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="space-y-1.5">
+                  <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                    {project.title}
+                  </h1>
+                  {project.tagline && (
+                    <p className="text-sm text-slate-300 max-w-2xl">{project.tagline}</p>
+                  )}
+                </div>
+                {project.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {project.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/[0.09] font-mono text-[11px] text-slate-300"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Interactive Media Gallery */}
+            {orderedMedia.length > 0 && selectedMedia && (
+              <section
+                data-testid="public-media-gallery"
+                className="exorig-panel rounded-lg overflow-hidden"
+              >
+                <div className="relative bg-[#05070B] aspect-[16/9] max-h-[540px] w-full flex items-center justify-center overflow-hidden">
+                  {selectedMedia.kind === 'video' && selectedMedia.url ? (
+                    <video
+                      key={selectedMedia.media_id}
+                      src={selectedMedia.url}
+                      controls
+                      className="w-full h-full object-contain"
+                    />
+                  ) : selectedMedia.kind === 'model' ? (
+                    <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
+                      <div className="h-14 w-14 rounded-lg bg-violet-500/15 border border-violet-400/40 flex items-center justify-center text-violet-300">
+                        <Box className="w-7 h-7" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-white">
+                          {selectedMedia.title || 'Interactive 3D Asset'}
+                        </div>
+                        <div className="text-xs font-mono text-slate-400">
+                          {selectedMedia.content_type} · {formatFileSize(selectedMedia.size_bytes)}
+                        </div>
+                      </div>
+                      {selectedMedia.url && (
+                        <a
+                          href={selectedMedia.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-violet-100 text-xs font-medium"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download 3D Model
+                        </a>
+                      )}
+                    </div>
+                  ) : selectedMedia.url ? (
+                    <>
+                      <img
+                        src={selectedMedia.url}
+                        alt={selectedMedia.title || project.title}
+                        className="w-full h-full object-contain"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Open fullscreen preview"
+                        onClick={() => setLightboxMedia(selectedMedia)}
+                        className="absolute bottom-3 right-3 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-black/75 hover:bg-black/90 border border-white/[0.15] text-[11px] font-mono text-slate-200 cursor-pointer"
+                      >
+                        <Maximize2 className="w-3 h-3 text-cyan-400" />
+                        Fullscreen
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+
+                {(selectedMedia.title || selectedMedia.caption) && (
+                  <div className="px-4 py-2.5 border-t border-white/[0.06] bg-[#0B0E14] flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                    <span className="font-medium text-white">{selectedMedia.title}</span>
+                    {selectedMedia.caption && (
+                      <span className="text-slate-400">{selectedMedia.caption}</span>
+                    )}
+                  </div>
+                )}
+
+                {orderedMedia.length > 1 && (
+                  <div className="p-3 border-t border-white/[0.06] bg-[#080A0F] flex items-center gap-2 overflow-x-auto">
+                    {orderedMedia.map((m) => {
+                      const active = m.media_id === selectedMedia.media_id;
+                      return (
+                        <button
+                          key={m.media_id}
+                          type="button"
+                          aria-pressed={active}
+                          data-testid={`public-media-thumb-${m.media_id}`}
+                          onClick={() => setActiveMediaId(m.media_id)}
+                          className={`relative h-14 w-24 rounded-md overflow-hidden border shrink-0 transition cursor-pointer flex items-center justify-center bg-[#0B0E14] ${
+                            active
+                              ? 'border-cyan-400 ring-1 ring-cyan-400/50'
+                              : 'border-white/[0.09] opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          {m.kind === 'image' && m.url ? (
+                            <img
+                              src={m.url}
+                              alt={m.title || 'Media thumbnail'}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : m.kind === 'video' ? (
+                            <div className="flex flex-col items-center gap-0.5 text-[10px] font-mono text-cyan-300">
+                              <Film className="w-4 h-4" />
+                              Video
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-center gap-0.5 text-[10px] font-mono text-violet-300">
+                              <Box className="w-4 h-4" />
+                              3D
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Description & Downloads Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {project.description_markdown && (
+                <section className="lg:col-span-7 exorig-panel rounded-lg p-5 space-y-2">
+                  <h2 className="text-xs font-mono uppercase tracking-wider text-slate-400">
+                    Overview
+                  </h2>
+                  <div className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    {project.description_markdown}
+                  </div>
+                </section>
+              )}
+
+              <section
+                data-testid="public-downloads-section"
+                className={`${
+                  project.description_markdown ? 'lg:col-span-5' : 'lg:col-span-12'
+                } exorig-panel rounded-lg overflow-hidden`}
+              >
+                <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Download className="w-4 h-4 text-emerald-400" />
+                    <h2 className="text-xs font-semibold text-white">Downloads</h2>
+                  </div>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                    {project.releases.length}{' '}
+                    {project.releases.length === 1 ? 'build' : 'builds'}
+                  </span>
+                </div>
+
+                <div className="p-4 space-y-2.5">
+                  {project.releases.length === 0 ? (
+                    <div className="text-xs text-slate-500 text-center py-4">
+                      No downloadable builds published yet.
+                    </div>
+                  ) : (
+                    project.releases.map((rel) => {
+                      const pMeta = PLATFORM_META[rel.platform] ?? PLATFORM_META.other;
+                      return (
+                        <div
+                          key={rel.release_id}
+                          data-testid={`public-release-${rel.release_id}`}
+                          className="exorig-well rounded-md p-3 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${pMeta.cls}`}
+                                >
+                                  {pMeta.label}
+                                </span>
+                                <span className="font-mono text-xs font-semibold text-white">
+                                  v{rel.version.replace(/^v/i, '')}
+                                </span>
+                                {rel.label && (
+                                  <span className="text-xs text-slate-300 truncate">
+                                    {rel.label}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono tabular-nums text-slate-400 truncate">
+                                {rel.filename} · {formatFileSize(rel.size_bytes)} ·{' '}
+                                {rel.download_count} downloads
+                              </div>
+                            </div>
+
+                            {rel.download_url && (
+                              <a
+                                href={rel.download_url}
+                                data-testid={`public-download-link-${rel.release_id}`}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs shrink-0 transition"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Download
+                              </a>
+                            )}
+                          </div>
+                          {rel.release_notes && (
+                            <p className="text-[11px] text-slate-400 leading-relaxed whitespace-pre-wrap border-t border-white/[0.06] pt-2">
+                              {rel.release_notes}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            </div>
+          </div>
+        ) : (
+          /* Album Grid Home */
+          <div data-testid="public-album-grid" className="space-y-6">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-cyan-400" />
+                <h1 className="text-sm font-semibold tracking-tight text-white">
+                  Published Projects
+                </h1>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-500">
+                {site?.projects.length ?? 0}{' '}
+                {(site?.projects.length ?? 0) === 1 ? 'project' : 'projects'}
+              </span>
+            </div>
+
+            {!site || site.projects.length === 0 ? (
+              <div
+                data-testid="public-album-empty"
+                className="exorig-panel rounded-lg p-12 text-center space-y-2"
+              >
+                <Sparkles className="w-6 h-6 text-cyan-400/70 mx-auto" />
+                <div className="text-sm font-semibold text-white">No public projects yet</div>
+                <p className="text-xs text-slate-400">
+                  @{handle} hasn&apos;t published any showcase projects yet.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {site.projects.map((card) => (
+                  <button
+                    key={card.slug}
+                    type="button"
+                    data-testid={`public-album-card-${card.slug}`}
+                    onClick={() => navigateToSlug(card.slug)}
+                    className="group text-left exorig-panel rounded-lg overflow-hidden hover:border-cyan-400/50 transition flex flex-col cursor-pointer"
+                  >
+                    <div className="relative aspect-[16/10] w-full bg-[#090C12] overflow-hidden border-b border-white/[0.06]">
+                      {card.cover_url ? (
+                        <img
+                          src={card.cover_url}
+                          alt={card.title}
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-cyan-400/[0.06] via-[#090C12] to-violet-500/[0.08] text-slate-500">
+                          <ImageIcon className="w-6 h-6 text-slate-600" />
+                          <span className="font-mono text-[10px] uppercase tracking-wider">
+                            {card.slug}
+                          </span>
+                        </div>
+                      )}
+                      {card.latest_version && (
+                        <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-black/75 border border-white/[0.14] font-mono text-[10px] text-cyan-200 backdrop-blur-sm">
+                          v{card.latest_version.replace(/^v/i, '')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <h2 className="text-sm font-semibold text-white group-hover:text-cyan-200 transition">
+                          {card.title}
+                        </h2>
+                        {card.tagline && (
+                          <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
+                            {card.tagline}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-2 pt-2 border-t border-white/[0.06]">
+                        {card.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {card.tags.slice(0, 4).map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.07] font-mono text-[10px] text-slate-400"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {card.platforms.map((plat) => {
+                              const meta = PLATFORM_META[plat] ?? PLATFORM_META.other;
+                              return (
+                                <span
+                                  key={plat}
+                                  className={`px-1.5 py-0.5 rounded border ${meta.cls}`}
+                                >
+                                  {meta.label}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          <span className="text-slate-500">
+                            {card.media_count} media
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Lightbox for Fullscreen Image */}
+      {lightboxMedia && lightboxMedia.url && (
+        <div
+          data-testid="public-media-lightbox"
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <button
+            type="button"
+            aria-label="Close fullscreen preview"
+            onClick={() => setLightboxMedia(null)}
+            className="absolute top-4 right-4 p-2 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <img
+            src={lightboxMedia.url}
+            alt={lightboxMedia.title || 'Preview'}
+            className="max-h-[90vh] max-w-[92vw] object-contain rounded-lg"
+            onClick={(e) => e.stopPropagation()}
+          />
+        </div>
+      )}
+
+      {/* Subtle Footer */}
+      <footer className="border-t border-white/[0.06] py-5 px-5 text-center text-[11px] font-mono text-slate-500">
+        <a
+          href="https://exorig.dev"
+          target="_blank"
+          rel="noreferrer"
+          className="hover:text-cyan-300 transition"
+        >
+          Powered by ExoRig
+        </a>
+      </footer>
+    </div>
+  );
+};

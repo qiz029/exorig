@@ -31,6 +31,7 @@ export interface TenantUpdatePatch {
 
 export interface TenantStore {
   getTenant(tenantId: string): Promise<TenantRecord | undefined>;
+  listTenants?(): Promise<TenantRecord[]>;
   putTenant(tenant: TenantRecord): Promise<void>;
   updateTenant(
     tenantId: string,
@@ -109,6 +110,10 @@ export class InMemoryTenantStore implements TenantStore {
   async getTenant(tenantId: string): Promise<TenantRecord | undefined> {
     const t = this.tenants.get(tenantId);
     return t ? structuredClone(t) : undefined;
+  }
+
+  async listTenants(): Promise<TenantRecord[]> {
+    return Array.from(this.tenants.values()).map((t) => structuredClone(t));
   }
 
   async putTenant(tenant: TenantRecord): Promise<void> {
@@ -336,6 +341,33 @@ export class DynamoDbTenantStore implements TenantStore {
       return undefined;
     }
     return res.Item as TenantRecord;
+  }
+
+  async listTenants(): Promise<TenantRecord[]> {
+    const out: TenantRecord[] = [];
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const res = await this.doc.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          FilterExpression:
+            'attribute_not_exists(item_type) OR item_type = :tenantType',
+          ExpressionAttributeValues: {
+            ':tenantType': 'tenant',
+          },
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const raw of res.Items ?? []) {
+        const tid = String(raw.tenant_id ?? '');
+        if (!tid || tid.includes('#')) continue;
+        out.push(raw as TenantRecord);
+      }
+      exclusiveStartKey = res.LastEvaluatedKey as
+        | Record<string, unknown>
+        | undefined;
+    } while (exclusiveStartKey);
+    return out;
   }
 
   async putTenant(tenant: TenantRecord): Promise<void> {

@@ -8,6 +8,8 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Cpu,
+  Crown,
   Download,
   ExternalLink,
   FileJson,
@@ -70,6 +72,7 @@ import {
   normalizeIntegerDraftOnBlur,
   sanitizeIntegerDraft,
 } from '../utils/numericInput';
+import { AGENT_BRAND, AgentLogo, OsLogo } from './AgentLogo';
 import { ArtifactMediaLightbox } from './artifacts/ArtifactMediaLightbox';
 import { ImageCompareModal } from './artifacts/ImageCompareModal';
 import { artifactExtensionBadge, classifyArtifact } from './artifacts/mediaType';
@@ -394,10 +397,20 @@ const STATE_STYLES: Record<WorkerState, { label: string; badge: string; dot: str
   stopped: { label: 'Stopped', badge: 'bg-slate-900 text-slate-400 border-slate-700', dot: 'bg-slate-500' },
 };
 
-function presetLabelForWorker(worker: WorkerRecord): string {
-  if (worker.spec.display === 'virtual-gui') return 'Desktop GPU';
-  if (worker.spec.compute.startsWith('gpu-')) return 'GPU Render';
-  return 'Code CPU';
+function hardwareChipInfo(worker: WorkerRecord): { isGpu: boolean; label: string } {
+  if (worker.spec.compute === 'gpu-a10g') {
+    return { isGpu: true, label: 'NVIDIA A10G GPU' };
+  }
+  if (worker.spec.compute.startsWith('gpu-')) {
+    return { isGpu: true, label: 'NVIDIA L4 GPU' };
+  }
+  const vcpu =
+    worker.spec.vcpu ??
+    (worker.spec.compute === 'cpu-large' ? 8 : 4);
+  const mem =
+    worker.spec.memory_gb ??
+    (vcpu >= 16 ? 32 : vcpu >= 8 ? 16 : 8);
+  return { isGpu: false, label: `${vcpu}c/${mem}GB` };
 }
 
 function providerForAgent(agent: AgentType): CredentialProvider {
@@ -666,6 +679,16 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       : workerFilter === 'stopped'
         ? workers.filter((w) => !isWorkerActive(w))
         : workers;
+  const activeForemen =
+    workerFilter === 'active'
+      ? visibleWorkers.filter((w) => w.role === 'foreman')
+      : [];
+  const activeNonForemen =
+    workerFilter === 'active' && activeForemen.length > 0
+      ? visibleWorkers.filter((w) => w.role !== 'foreman')
+      : visibleWorkers;
+  const orderedVisibleWorkers =
+    activeForemen.length > 0 ? [...activeForemen, ...activeNonForemen] : visibleWorkers;
 
   const selectPreset = (presetId: MachinePreset) => {
     const p = findPresetCard(presetId);
@@ -1117,8 +1140,43 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
             </div>
           </div>
         ) : (
-          <div className="max-h-[720px] overflow-y-auto pr-1 space-y-2.5">
-          {visibleWorkers.map((worker) => {
+          <div className="max-h-[760px] overflow-y-auto pr-1 space-y-2.5">
+          {activeForemen.length > 0 && (
+            <div
+              data-testid="studio-foreman-topology"
+              className="rounded-lg border border-violet-400/35 bg-gradient-to-b from-violet-500/[0.08] to-transparent p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-violet-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Crown className="w-3 h-3 text-violet-300" />
+                  Cloud Foreman Command Node
+                </span>
+                <span className="text-slate-400">
+                  Orchestrating {activeNonForemen.length} active{' '}
+                  {activeNonForemen.length === 1 ? 'machine' : 'machines'}
+                </span>
+              </div>
+              {activeNonForemen.length > 0 && (
+                <svg
+                  data-testid="foreman-topology-lines"
+                  viewBox="0 0 320 26"
+                  className="w-full h-5 overflow-visible"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M160 0 V10 M160 10 C160 18 60 10 60 26 M160 10 V26 M160 10 C160 18 260 10 260 26"
+                    fill="none"
+                    stroke="rgba(167, 139, 250, 0.45)"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="160" cy="10" r="2.5" fill="#A78BFA" />
+                </svg>
+              )}
+            </div>
+          )}
+
+          {orderedVisibleWorkers.map((worker) => {
             const st = STATE_STYLES[worker.state];
             const runtimeStr = formatRuntimeDuration(worker.total_billed_seconds, worker.uptime_minutes);
             const rawLogs = logsByWorker[worker.worker_id] ?? [];
@@ -1144,6 +1202,14 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               worker.current_task ||
               '';
             const badge = providerBadgeInfo(worker.actual_provider);
+            const brand = AGENT_BRAND[worker.agent] ?? AGENT_BRAND['claude-code'];
+            const hwChip = hardwareChipInfo(worker);
+            const liveBeaconLabel =
+              worker.state === 'running'
+                ? worker.active_turn
+                  ? 'Working'
+                  : 'Idle'
+                : st.label;
             const rateChip =
               worker.state === 'unreachable'
                 ? '$0.00/h (billing stopped)'
@@ -1156,47 +1222,91 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 key={worker.worker_id}
                 data-testid={`worker-card-${worker.worker_id}`}
                 className={`exorig-worker-tile rounded-lg p-3 space-y-2.5 ${
-                  active ? 'exorig-worker-tile-active' : ''
+                  worker.role === 'foreman'
+                    ? 'border-violet-400/50 bg-violet-500/[0.04]'
+                    : active
+                      ? 'exorig-worker-tile-active'
+                      : ''
                 }`}
               >
-                {/* Row 1: Glowing Status Dot + Title + Preset/Provider/Rate Chip + State Badge */}
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                {/* Row 1: Agent Logo Medallion + Title + Role/State Beacon */}
+                <div className="flex flex-wrap items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    {/* Prominent Agent Logo Medallion */}
+                    <div
+                      data-testid={`worker-agent-medallion-${worker.worker_id}`}
+                      style={worker.active_turn ? { boxShadow: brand.glowStyle } : undefined}
+                      className={`relative h-9 w-9 rounded-lg border flex items-center justify-center shrink-0 transition ${brand.bgCls} ${brand.ringCls}`}
+                    >
+                      <AgentLogo agent={worker.agent} size={20} />
                       <span
-                        className={`h-2 w-2 rounded-full shrink-0 ${st.dot} ${
-                          worker.state === 'running' ? 'exorig-pulse-ring' : ''
+                        title={liveBeaconLabel}
+                        className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#0B0E14] ${st.dot} ${
+                          worker.state === 'running' && worker.active_turn ? 'exorig-pulse-ring' : ''
                         }`}
                       />
-                      <span className="text-xs font-semibold tracking-tight text-white truncate max-w-[180px]">
-                        {worker.name}
-                      </span>
-                      {worker.role === 'foreman' && (
-                        <span
-                          data-testid={`worker-role-badge-${worker.worker_id}`}
-                          className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200"
-                        >
-                          Foreman
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold tracking-tight text-white truncate max-w-[180px]">
+                          {worker.name}
                         </span>
-                      )}
-                      <span className="text-[10px] font-mono text-slate-500">
-                        {worker.worker_id}
-                      </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300">
-                        {badge ? `${badge.label} · ` : ''}
-                        {presetLabelForWorker(worker)} · {rateChip}
-                      </span>
+                        {worker.role === 'foreman' && (
+                          <span
+                            data-testid={`worker-role-badge-${worker.worker_id}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/50 text-violet-200"
+                          >
+                            <Crown className="w-2.5 h-2.5" />
+                            Foreman
+                          </span>
+                        )}
+                        <span className="text-[10px] font-mono text-slate-500">
+                          {worker.worker_id}
+                        </span>
+                      </div>
+
+                      {/* Visual Hardware Chassis Strip */}
+                      <div
+                        data-testid={`worker-chassis-${worker.worker_id}`}
+                        className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums"
+                      >
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-slate-300">
+                          <OsLogo os={worker.spec.os} size={11} className="text-slate-300" />
+                          <span className="capitalize">{worker.spec.os}</span>
+                        </span>
+                        <span
+                          data-testid={
+                            hwChip.isGpu
+                              ? `worker-gpu-chip-${worker.worker_id}`
+                              : `worker-cpu-chip-${worker.worker_id}`
+                          }
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                            hwChip.isGpu
+                              ? 'bg-emerald-500/12 border-emerald-400/40 text-emerald-200'
+                              : 'bg-white/[0.04] border-white/[0.09] text-slate-200'
+                          }`}
+                        >
+                          <Cpu className={`w-2.5 h-2.5 ${hwChip.isGpu ? 'text-emerald-400' : 'text-cyan-400'}`} />
+                          {hwChip.label}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
+                          {badge ? `${badge.label} · ` : ''}
+                          {worker.spec.pricing === 'spot' ? 'Spot' : 'On-Demand'} · {rateChip}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
                   <span
                     className={`inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border shrink-0 ${st.badge}`}
                   >
+                    <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                     {st.label}
                   </span>
                 </div>
 
-                {/* Row 2: Crisp Monospace Telemetry Strip */}
+                {/* Row 2: Crisp Monospace Telemetry Strip + Visual TTL Progress Gauge */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
                   <span className="text-slate-200">{worker.agent}</span>
                   {(worker.model || worker.effort) && (
@@ -1215,19 +1325,32 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     const ttl = formatRemainingTtlMinutes(worker.deadline_at);
                     if (!ttl) return null;
                     const isLow = ttl.minutes <= 15 || Boolean(worker.ttl_warning_sent_at);
+                    const maxMins = Math.max(30, worker.spec.ttl_max_minutes || 240);
+                    const pctRemaining = Math.max(4, Math.min(100, Math.round((ttl.minutes / maxMins) * 100)));
                     return (
                       <span className="inline-flex items-center gap-1">
                         <span
                           data-testid={`worker-ttl-badge-${worker.worker_id}`}
                           title={`Deadline: ${worker.deadline_at}`}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                          className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border ${
                             isLow
                               ? 'bg-amber-500/15 border-amber-500/45 text-amber-200'
                               : 'bg-white/[0.03] border-white/[0.08] text-slate-300'
                           }`}
                         >
                           <Clock className={`w-2.5 h-2.5 ${isLow ? 'text-amber-400' : 'text-cyan-400'}`} />
-                          {ttl.label}
+                          <span>{ttl.label}</span>
+                          <span
+                            data-testid={`worker-ttl-gauge-${worker.worker_id}`}
+                            className="inline-block w-10 h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                          >
+                            <span
+                              className={`block h-full rounded-full ${
+                                isLow ? 'bg-amber-400' : 'bg-cyan-400'
+                              }`}
+                              style={{ width: `${pctRemaining}%` }}
+                            />
+                          </span>
                         </span>
                         {onExtendWorkerTtl && (
                           <button
@@ -2334,6 +2457,17 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
               </div>
             );
           })}
+          {workerFilter === 'active' && stoppedCount > 0 && (
+            <button
+              type="button"
+              data-testid="archived-machines-toggle"
+              onClick={() => setWorkerFilter('stopped')}
+              className="w-full py-2 px-3 rounded-md border border-dashed border-white/[0.1] bg-[#080A0F]/60 hover:bg-white/[0.04] hover:border-white/[0.18] text-[11px] font-mono text-slate-400 hover:text-slate-200 flex items-center justify-between transition cursor-pointer"
+            >
+              <span>Archived Machines ({stoppedCount})</span>
+              <span>View ▸</span>
+            </button>
+          )}
           </div>
         )}
       </div>

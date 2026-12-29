@@ -8,6 +8,7 @@ import {
   ClipboardList,
   DollarSign,
   FolderGit2,
+  Globe,
   Layers,
   LogOut,
   OctagonAlert,
@@ -38,6 +39,7 @@ import { InviteRedeemView } from './components/InviteRedeemView';
 import { LoginScreen } from './components/LoginScreen';
 import { NewProjectModal } from './components/NewProjectModal';
 import { ReposPanel } from './components/ReposPanel';
+import { ShowcaseManagerPanel } from './components/ShowcaseManagerPanel';
 import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
 import { formatUsd } from './utils/numericInput';
@@ -86,7 +88,7 @@ import type {
   WorkspaceBudgetUsage,
 } from './types/exorig';
 
-type ConsoleTab = 'studio' | 'board' | 'connectors' | 'checkpoints' | 'repos' | 'settings';
+type ConsoleTab = 'studio' | 'board' | 'showcase' | 'connectors' | 'checkpoints' | 'repos' | 'settings';
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
@@ -1489,6 +1491,11 @@ export const ConsoleShell: React.FC = () => {
       icon: <ClipboardList className="w-4 h-4" />,
     },
     {
+      id: 'showcase',
+      label: 'Showcase',
+      icon: <Globe className="w-4 h-4" />,
+    },
+    {
       id: 'connectors',
       label: 'Tools / Connectors',
       icon: <Wrench className="w-4 h-4" />,
@@ -2026,6 +2033,151 @@ export const ConsoleShell: React.FC = () => {
                     head_seq: 0,
                   })),
                 };
+              }}
+            />
+          )}
+
+          {activeTab === 'showcase' && (
+            <ShowcaseManagerPanel
+              projects={projects}
+              activeProjectId={activeProject?.project_id}
+              onFetchOverview={async () => {
+                if (apiClient) return apiClient.getShowcaseOverview();
+                const fallbackHandle = (session?.user.email?.split('@')[0] || 'studio')
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, '-');
+                return {
+                  profile: {
+                    handle: fallbackHandle,
+                    display_name: session?.user.name || 'Workspace Showcase',
+                    bio: 'Public project showcase powered by ExoRig.',
+                    public_url: `https://${fallbackHandle}.exorig.dev`,
+                  },
+                  public_url: `https://${fallbackHandle}.exorig.dev`,
+                  projects: projects.map((p) => ({
+                    project_id: p.project_id,
+                    project_name: p.name,
+                    slug: p.slug || p.project_id,
+                    published: false,
+                    title: p.name,
+                    tagline: p.description || '',
+                    tags: [],
+                    media: [],
+                    releases: [],
+                  })),
+                };
+              }}
+              onUpdateProfile={async (patch) => {
+                if (apiClient) {
+                  const res = await apiClient.updateShowcaseProfile(patch);
+                  notify(`Saved showcase profile (@${res.profile.handle}).`);
+                  return res;
+                }
+                const h = patch.handle || 'studio';
+                return {
+                  profile: {
+                    handle: h,
+                    display_name: patch.display_name || h,
+                    bio: patch.bio,
+                    website_url: patch.website_url,
+                    public_url: `https://${h}.exorig.dev`,
+                  },
+                  public_url: `https://${h}.exorig.dev`,
+                };
+              }}
+              onSaveProjectShowcase={async (pid, patch) => {
+                if (apiClient) {
+                  const saved = await apiClient.upsertProjectShowcase(pid, patch);
+                  notify(
+                    saved.published
+                      ? `Published ${saved.title} to your public showcase.`
+                      : `Saved showcase draft for ${saved.title}.`,
+                  );
+                  return saved;
+                }
+                const meta = projects.find((p) => p.project_id === pid);
+                return {
+                  project_id: pid,
+                  slug: patch.slug || meta?.slug || pid,
+                  published: Boolean(patch.published),
+                  title: patch.title || meta?.name || pid,
+                  tagline: patch.tagline,
+                  description_markdown: patch.description_markdown,
+                  tags: patch.tags ?? [],
+                  cover_media_id: patch.cover_media_id,
+                  media: [],
+                  releases: [],
+                };
+              }}
+              onUploadMedia={async (pid, file, opts) => {
+                if (!apiClient) {
+                  throw new Error('Media upload requires a live ExoRig workspace connection.');
+                }
+                const ct = file.type || 'application/octet-stream';
+                const presigned = await apiClient.presignShowcaseMedia(pid, {
+                  filename: file.name,
+                  content_type: ct,
+                  kind: opts.kind,
+                });
+                await apiClient.uploadToPresignedS3(
+                  presigned.upload_url,
+                  file,
+                  presigned.content_type || ct,
+                );
+                const reg = await apiClient.registerShowcaseMedia(pid, {
+                  media_id: presigned.media_id,
+                  kind: opts.kind,
+                  s3_key: presigned.s3_key,
+                  content_type: presigned.content_type || ct,
+                  size_bytes: file.size,
+                  title: opts.title,
+                  caption: opts.caption,
+                  set_cover: opts.set_cover,
+                });
+                notify(`Uploaded showcase media ${file.name}.`);
+                return reg.showcase ?? (await apiClient.getProjectShowcase(pid));
+              }}
+              onDeleteMedia={async (pid, mediaId) => {
+                if (apiClient) {
+                  await apiClient.deleteShowcaseMedia(pid, mediaId);
+                  notify('Removed showcase media.');
+                }
+              }}
+              onUploadRelease={async (pid, file, opts) => {
+                if (!apiClient) {
+                  throw new Error('Release upload requires a live ExoRig workspace connection.');
+                }
+                const ct = file.type || 'application/octet-stream';
+                const presigned = await apiClient.presignShowcaseRelease(pid, {
+                  filename: file.name,
+                  content_type: ct,
+                  version: opts.version,
+                  platform: opts.platform,
+                });
+                await apiClient.uploadToPresignedS3(
+                  presigned.upload_url,
+                  file,
+                  presigned.content_type || ct,
+                );
+                const reg = await apiClient.registerShowcaseRelease(pid, {
+                  release_id: presigned.release_id,
+                  version: opts.version,
+                  platform: opts.platform,
+                  label: opts.label,
+                  filename: file.name,
+                  s3_key: presigned.s3_key,
+                  content_type: presigned.content_type || ct,
+                  size_bytes: file.size,
+                  release_notes: opts.release_notes,
+                });
+                notify(`Published release v${opts.version} (${opts.platform}).`);
+                return reg.showcase ?? (await apiClient.getProjectShowcase(pid));
+              }}
+              onDeleteRelease={async (pid, releaseId) => {
+                if (apiClient) {
+                  await apiClient.deleteShowcaseRelease(pid, releaseId);
+                  notify('Removed showcase release.');
+                }
               }}
             />
           )}

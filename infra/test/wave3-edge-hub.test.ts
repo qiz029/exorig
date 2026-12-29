@@ -104,11 +104,11 @@ function synthWave3Stacks(enableDomain: boolean) {
 describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev enabled)', () => {
   const { edgeCertsTemplate, l0Template, webEdgeTemplate, hubTemplate } = synthWave3Stacks(true);
 
-  it('provisions DNS-validated ACM certificate in us-east-1 covering apex, app, and auth subdomains', () => {
+  it('provisions DNS-validated ACM certificate in us-east-1 covering apex, app, auth, and wildcard subdomains', () => {
     expect(edgeCertsTemplate).toBeDefined();
     edgeCertsTemplate!.hasResourceProperties('AWS::CertificateManager::Certificate', {
       DomainName: 'exorig.dev',
-      SubjectAlternativeNames: ['app.exorig.dev', 'auth.exorig.dev'],
+      SubjectAlternativeNames: ['app.exorig.dev', 'auth.exorig.dev', '*.exorig.dev'],
       ValidationMethod: 'DNS',
     });
   });
@@ -163,11 +163,11 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
     // Modern Origin Access Control (OAC)
     webEdgeTemplate.resourceCountIs('AWS::CloudFront::OriginAccessControl', 1);
 
-    // CloudFront SPA fallback (403 & 404 -> /index.html) & custom aliases
+    // CloudFront SPA fallback (403 & 404 -> /index.html) & custom aliases (incl. wildcard showcase)
     webEdgeTemplate.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: Match.objectLike({
         DefaultRootObject: 'index.html',
-        Aliases: ['app.exorig.dev', 'exorig.dev'],
+        Aliases: ['app.exorig.dev', 'exorig.dev', '*.exorig.dev'],
         CustomErrorResponses: Match.arrayWith([
           Match.objectLike({
             ErrorCode: 403,
@@ -190,6 +190,16 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
     );
     expect(apexEntry).toBeDefined();
     const apexLogicalId = apexEntry![0];
+
+    // Wave 32: Wildcard A and AAAA alias records for *.exorig.dev -> CloudFront
+    webEdgeTemplate.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: '*.exorig.dev.',
+      Type: 'A',
+    });
+    webEdgeTemplate.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: '*.exorig.dev.',
+      Type: 'AAAA',
+    });
 
     const customDomains = webEdgeTemplate.findResources('AWS::Cognito::UserPoolDomain');
     const customDomainEntries = Object.entries(customDomains);
@@ -401,11 +411,19 @@ describe('Wave 3: Imported us-east-1 edgeCertificateArn mode (SCP-compatible us-
     const template = Template.fromStack(webEdge);
     template.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: Match.objectLike({
-        Aliases: ['app.exorig.dev', 'exorig.dev'],
+        Aliases: ['app.exorig.dev', 'exorig.dev', '*.exorig.dev'],
         ViewerCertificate: Match.objectLike({
           AcmCertificateArn: certArn,
         }),
       }),
+    });
+    template.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: '*.exorig.dev.',
+      Type: 'A',
+    });
+    template.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: '*.exorig.dev.',
+      Type: 'AAAA',
     });
     template.hasResourceProperties('AWS::Cognito::UserPoolDomain', {
       Domain: 'auth.exorig.dev',

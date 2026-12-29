@@ -50,6 +50,12 @@ import {
   ProjectService,
 } from './projects/index.js';
 import {
+  DynamoDbShowcaseStore,
+  InMemoryShowcaseStore,
+  ShowcaseService,
+  type ShowcaseStore,
+} from './showcase/index.js';
+import {
   InMemorySnapshotIndexStore,
   S3SnapshotIndexStore,
   type SnapshotIndexStore,
@@ -508,6 +514,18 @@ async function main(): Promise<void> {
     secretStore: toolSecretStore,
   });
 
+  const showcaseStore: ShowcaseStore = tenantsTable
+    ? new DynamoDbShowcaseStore({ tableName: tenantsTable, region })
+    : new InMemoryShowcaseStore();
+  const showcaseService = new ShowcaseService({
+    store: showcaseStore,
+    bucket: artifactsBucket,
+    region,
+    publicApiBaseUrl: process.env.EXORIG_PUBLIC_API_URL || 'https://api.exorig.dev',
+    listTenants: () => tenantService.listTenants(),
+    getTenant: (tid) => tenantService.getTenantRecordById(tid),
+  });
+
   coordinator.setArtifactService(artifactService);
   coordinator.setBoardService(
     boardService,
@@ -543,6 +561,7 @@ async function main(): Promise<void> {
     artifactService,
     boardService,
     connectorService,
+    showcaseService,
     authConfig: publicAuthConfig,
     l2GatewayUrl,
     publicApiBaseUrl: process.env.EXORIG_PUBLIC_API_URL,

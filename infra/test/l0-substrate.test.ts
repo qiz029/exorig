@@ -132,6 +132,7 @@ describe('ExorigL0SubstrateStack', () => {
             AllowedMethods: ['GET', 'HEAD', 'PUT'],
             AllowedOrigins: [
               'https://app.exorig.dev',
+              'https://*.exorig.dev',
               'http://localhost:5173',
               'http://127.0.0.1:5173',
             ],

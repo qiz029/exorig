@@ -516,6 +516,15 @@ export class TenantService {
     return this.store.updateTenant(tenantId, patch, new Date().toISOString());
   }
 
+  async getTenantRecordById(tenantId: string): Promise<TenantRecord | undefined> {
+    return this.store.getTenant(tenantId);
+  }
+
+  async listTenants(): Promise<TenantRecord[]> {
+    if (!this.store.listTenants) return [];
+    return this.store.listTenants();
+  }
+
   /**
    * Atomically accrues real-time compute usage (e.g., Modal per-second billing)
    * onto `spent_usd_current_month` in `exorig-tenants` and returns the updated

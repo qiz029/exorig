@@ -273,3 +273,14 @@ exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.a
 exorig tool call fal GET "/v1/models/pricing?endpoint_id=fal-ai/flux/schnell" --host api.fal.ai --json
 exorig tool run fal fal-ai/flux/schnell --data '{"prompt":"Studio product photo"}' --save-dir /tmp/fal-out [--upload-artifact] --json
 ```
+
+### Per-Tenant Public Project Showcase (`https://<handle>.exorig.dev`)
+
+Publish curated media galleries (images, MP4 videos, 3D GLB models) and downloadable client builds per project on your own public subdomain (owner-only mutations; public pages expose ONLY explicitly published projects):
+```bash
+exorig showcase status --json
+exorig showcase profile --handle "<handle>" --name "<display-name>" --bio "..." --website "https://..." --json
+exorig showcase project <project-id> --publish --slug "<slug>" --title "..." --tagline "..." --tags "cli,desktop" --json
+exorig showcase media upload <project-id> ./preview.png --cover --title "Hero shot" --json
+exorig showcase release upload <project-id> ./build.dmg --version 0.1.0 --platform macos --label "Apple Silicon" --notes "Initial build" --json
+```

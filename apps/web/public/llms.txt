@@ -192,6 +192,13 @@ exorig tool guide fal
 exorig tool call fal GET "/v1/models?q=flux&expand=openapi-3.0" --host api.fal.ai --json
 exorig tool run fal fal-ai/flux/schnell --data '{"prompt":"Studio photo"}' --save-dir /tmp/fal-out --json
 
+# Per-tenant public project showcase (https://<handle>.exorig.dev)
+exorig showcase status --json
+exorig showcase profile --handle "<handle>" --name "<display-name>" --bio "..." --website "https://..." --json
+exorig showcase project <project-id> --publish --slug "<slug>" --title "..." --tagline "..." --tags "cli,desktop" --json
+exorig showcase media upload <project-id> ./preview.png --cover --title "Hero shot" --json
+exorig showcase release upload <project-id> ./build.dmg --version 0.1.0 --platform macos --label "Apple Silicon" --json
+
 # Self-upgrade & embedded skill management
 exorig version --json
 exorig skill status --json

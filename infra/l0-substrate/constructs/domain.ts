@@ -41,13 +41,17 @@ export class ExorigEdgeCertsStack extends cdk.Stack {
 
     this.edgeCertificate = new acm.Certificate(this, 'EdgeCertificate', {
       domainName: this.domainName,
-      subjectAlternativeNames: [`app.${this.domainName}`, `auth.${this.domainName}`],
+      subjectAlternativeNames: [
+        `app.${this.domainName}`,
+        `auth.${this.domainName}`,
+        `*.${this.domainName}`,
+      ],
       validation: acm.CertificateValidation.fromDns(this.hostedZone),
     });
 
     new cdk.CfnOutput(this, 'EdgeCertificateArn', {
       value: this.edgeCertificate.certificateArn,
-      description: 'us-east-1 ACM certificate covering apex, app, and auth subdomains',
+      description: 'us-east-1 ACM certificate covering apex, app, auth, and wildcard subdomains',
     });
   }
 }

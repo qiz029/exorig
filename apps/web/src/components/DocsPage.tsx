@@ -117,6 +117,7 @@ claude mcp add exorig -- exorig mcp
 - \`exorig board state|read|wait|watch|post [--project <id>]\` — Per-project append-only event board (auto-authenticates inside cloud workers via \`EXORIG_BOARD_TOKEN\`)
 - \`exorig board task create|claim|renew|release|submit|review\` — Supports resubmission history (omit \`--lease\` to resubmit from \`submitted\`/\`rejected\`) & revision-pinned approval (\`--revision <N> --commit <sha>\`) / \`exorig board lock acquire|release\` / \`exorig board round start|pause|resume|budget\` / \`exorig account overview\`
 - \`exorig connector templates|list|add|update|delete|audit\` (\`--cost-per-call\`, \`--endpoint-cost\`) / \`exorig tool list|guide|call|run\` — Zero-leak external API secret vault, per-call round budget cost tracking (80% warning, 100% cap gate + graceful push/snapshot stop), dynamic usage guides & async HTTP proxy (auto-authenticates inside workers)
+- \`exorig showcase status|profile|project|media|release\` — Publish curated media galleries and client release downloads on your own public subdomain (\`https://<handle>.exorig.dev\`)
 - \`exorig checkpoint list --json\` / \`exorig checkpoint export <checkpoint-id> --policy manifest-pointer\`
 - \`exorig skill status --json\` / \`exorig skill install --json\`
 - \`exorig upgrade --check\` / \`exorig upgrade\`

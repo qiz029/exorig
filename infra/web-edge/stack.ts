@@ -20,9 +20,9 @@ export interface ExorigWebEdgeStackProps extends cdk.StackProps {
   readonly domainName?: string;
   /**
    * DNS-validated ACM certificate in `us-east-1` covering `<domainName>`, `app.<domainName>`,
-   * and `auth.<domainName>`. Provide either `edgeCertificate` (from `ExorigEdgeCertsStack`)
-   * or `edgeCertificateArn` (pre-created in `us-east-1` when Organizations SCP restricts
-   * CloudFormation to `us-east-2`).
+   * `auth.<domainName>`, and `*.<domainName>`. Provide either `edgeCertificate` (from
+   * `ExorigEdgeCertsStack`) or `edgeCertificateArn` (pre-created in `us-east-1` when
+   * Organizations SCP restricts CloudFormation to `us-east-2`).
    */
   readonly edgeCertificate?: acm.ICertificate;
   /**
@@ -58,6 +58,7 @@ export class ExorigWebEdgeStack extends cdk.Stack {
   public readonly distribution: cloudfront.Distribution;
   public readonly apexARecord?: route53.ARecord;
   public readonly appARecord?: route53.ARecord;
+  public readonly wildcardARecord?: route53.ARecord;
   public readonly cognitoCustomDomain?: cognito.UserPoolDomain;
   public readonly authARecord?: route53.ARecord;
 
@@ -124,16 +125,19 @@ export class ExorigWebEdgeStack extends cdk.Stack {
 
     const appDomain = props.domainName ? `app.${props.domainName}` : undefined;
     const authDomain = props.domainName ? `auth.${props.domainName}` : undefined;
+    const wildcardDomain = props.domainName ? `*.${props.domainName}` : undefined;
 
     this.distribution = new cloudfront.Distribution(this, 'WebDistribution', {
-      comment: 'ExoRig Multi-Tenant Web Console (SPA + OAC)',
+      comment: 'ExoRig Multi-Tenant Web Console & Public Showcase (SPA + OAC)',
       defaultRootObject: 'index.html',
       minimumProtocolVersion: resolvedEdgeCertificate
         ? cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021
         : undefined,
       priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
       domainNames:
-        props.domainName && appDomain ? [appDomain, props.domainName] : undefined,
+        props.domainName && appDomain && wildcardDomain
+          ? [appDomain, props.domainName, wildcardDomain]
+          : undefined,
       certificate: resolvedEdgeCertificate,
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(this.webBucket),
@@ -193,6 +197,20 @@ export class ExorigWebEdgeStack extends cdk.Stack {
       new route53.AaaaRecord(this, 'AppAaaaRecord', {
         zone: hostedZone,
         recordName: appDomain,
+        target: cfTarget,
+      });
+
+      // Wildcard subdomain alias (`*.<domainName>`) for per-tenant public showcase sites.
+      // Explicit Route 53 records (`app.`, `api.`, `auth.`, `dcv.`) always take precedence.
+      this.wildcardARecord = new route53.ARecord(this, 'WildcardARecord', {
+        zone: hostedZone,
+        recordName: '*',
+        target: cfTarget,
+      });
+
+      new route53.AaaaRecord(this, 'WildcardAaaaRecord', {
+        zone: hostedZone,
+        recordName: '*',
         target: cfTarget,
       });
 

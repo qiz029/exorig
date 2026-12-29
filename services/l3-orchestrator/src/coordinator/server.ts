@@ -41,6 +41,16 @@ import {
   type UpdateProjectRepoInput,
 } from '../projects/index.js';
 import {
+  ShowcaseError,
+  ShowcaseService,
+  type PresignShowcaseMediaInput,
+  type PresignShowcaseReleaseInput,
+  type RegisterShowcaseMediaInput,
+  type RegisterShowcaseReleaseInput,
+  type UpdateShowcaseProfileInput,
+  type UpsertProjectShowcaseInput,
+} from '../showcase/index.js';
+import {
   InviteError,
   type BootstrapWorkspaceInput,
   type CreateCredentialInput,
@@ -93,6 +103,7 @@ export interface ControlPlaneServerConfig {
   artifactService?: ArtifactService;
   boardService?: BoardService;
   connectorService?: ConnectorService;
+  showcaseService?: ShowcaseService;
   authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
   /** Public HTTPS base URL for remote desktop proxy links (env EXORIG_PUBLIC_API_URL). */
@@ -365,6 +376,7 @@ export class ControlPlaneServer {
   private readonly artifactService: ArtifactService;
   private readonly boardService: BoardService;
   private readonly connectorService: ConnectorService;
+  private readonly showcaseService: ShowcaseService;
   private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
   private readonly publicApiBaseUrl?: string;
@@ -388,6 +400,17 @@ export class ControlPlaneServer {
     this.coordinator.setArtifactService(this.artifactService);
     this.boardService = config.boardService ?? new BoardService();
     this.connectorService = config.connectorService ?? new ConnectorService();
+    this.showcaseService =
+      config.showcaseService ??
+      new ShowcaseService({
+        publicApiBaseUrl: config.publicApiBaseUrl,
+        listTenants: this.tenantService
+          ? () => this.tenantService!.listTenants()
+          : undefined,
+        getTenant: this.tenantService
+          ? (tid) => this.tenantService!.getTenantRecordById(tid)
+          : undefined,
+      });
     this.authConfig = config.authConfig;
     this.l2GatewayUrl = config.l2GatewayUrl?.replace(/\/+$/, '');
     this.publicApiBaseUrl =
@@ -685,12 +708,32 @@ export class ControlPlaneServer {
     }
   }
 
-  private corsHeaders(req: IncomingMessage): Record<string, string> {
-    const origin = req.headers.origin;
+  private isAllowedCorsOrigin(origin: string): boolean {
     if (
-      typeof origin === 'string' &&
-      (this.corsAllowedOrigins.has('*') || this.corsAllowedOrigins.has(origin))
+      this.corsAllowedOrigins.has('*') ||
+      this.corsAllowedOrigins.has(origin)
     ) {
+      return true;
+    }
+    if (
+      origin === 'https://exorig.dev' ||
+      origin === 'https://app.exorig.dev' ||
+      /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.exorig\.dev$/i.test(
+        origin,
+      ) ||
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private corsHeaders(
+    req: IncomingMessage,
+    isPublicRoute = false,
+  ): Record<string, string> {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && this.isAllowedCorsOrigin(origin)) {
       return {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -699,7 +742,35 @@ export class ControlPlaneServer {
         Vary: 'Origin',
       };
     }
+    if (isPublicRoute) {
+      return {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+      };
+    }
     return {};
+  }
+
+  private async assertOwnerForShowcase(
+    claims: AuthClaims,
+    tenantId: string,
+  ): Promise<void> {
+    if (claims.role === 'admin' || claims.role === 'owner' || !claims.role) {
+      return;
+    }
+    if (this.tenantService) {
+      const tenant = await this.tenantService
+        .getTenantRecordById(tenantId)
+        .catch(() => undefined);
+      if (tenant && tenant.owner_sub === claims.sub) {
+        return;
+      }
+    }
+    throw new AuthError(
+      'Showcase management requires tenant owner/admin role',
+      403,
+    );
   }
 
   private async authenticate(req: IncomingMessage): Promise<AuthClaims> {
@@ -779,7 +850,8 @@ export class ControlPlaneServer {
     const method = req.method ?? 'GET';
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname;
-    const cors = this.corsHeaders(req);
+    const isPublicRoute = path.startsWith('/api/v1/public/');
+    const cors = this.corsHeaders(req, isPublicRoute);
 
     if (method === 'OPTIONS') {
       res.writeHead(204, cors);
@@ -801,6 +873,58 @@ export class ControlPlaneServer {
           web_url: 'https://app.exorig.dev',
         };
         sendJson(res, 200, publicConfig, cors);
+        return;
+      }
+
+      // --- Public Unauthenticated Per-Tenant Project Showcase Routes ---
+      const publicDownloadMatch = path.match(
+        /^\/api\/v1\/public\/sites\/([^/]+)\/projects\/([^/]+)\/downloads\/([^/]+)$/,
+      );
+      if (method === 'GET' && publicDownloadMatch) {
+        const handle = decodeURIComponent(publicDownloadMatch[1]);
+        const slug = decodeURIComponent(publicDownloadMatch[2]);
+        const releaseId = decodeURIComponent(publicDownloadMatch[3]);
+        const dl = await this.showcaseService.resolvePublicReleaseDownload(
+          handle,
+          slug,
+          releaseId,
+        );
+        if (url.searchParams.get('format') === 'json') {
+          sendJson(res, 200, dl, {
+            ...cors,
+            'Cache-Control': 'no-store',
+          });
+          return;
+        }
+        res.writeHead(302, {
+          ...cors,
+          Location: dl.download_url,
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+        return;
+      }
+
+      const publicProjectMatch = path.match(
+        /^\/api\/v1\/public\/sites\/([^/]+)\/projects\/([^/]+)$/,
+      );
+      if (method === 'GET' && publicProjectMatch) {
+        const handle = decodeURIComponent(publicProjectMatch[1]);
+        const slug = decodeURIComponent(publicProjectMatch[2]);
+        const detail = await this.showcaseService.getPublicProject(
+          handle,
+          slug,
+          this.resolvePublicApiBase(req),
+        );
+        sendJson(res, 200, detail, cors);
+        return;
+      }
+
+      const publicSiteMatch = path.match(/^\/api\/v1\/public\/sites\/([^/]+)$/);
+      if (method === 'GET' && publicSiteMatch) {
+        const handle = decodeURIComponent(publicSiteMatch[1]);
+        const site = await this.showcaseService.getPublicSite(handle);
+        sendJson(res, 200, site, cors);
         return;
       }
 
@@ -844,6 +968,19 @@ export class ControlPlaneServer {
           workerId: bound.workerId,
           projectId: bound.projectId,
         };
+
+        if (path === '/api/v1/showcase' || path.startsWith('/api/v1/showcase/')) {
+          sendJson(
+            res,
+            403,
+            {
+              error: 'Showcase management requires owner authentication',
+              code: 'forbidden',
+            },
+            cors,
+          );
+          return;
+        }
 
         if (method === 'GET' && path === '/api/v1/tools') {
           const tools = await this.connectorService.listToolsForCaller(
@@ -1370,6 +1507,228 @@ export class ControlPlaneServer {
         const overview = await this.buildAccountOverview(claims, tenantId);
         sendJson(res, 200, overview, cors);
         return;
+      }
+
+      // --- Owner-Only Project Showcase Management Routes ---
+      if (path === '/api/v1/showcase' && method === 'GET') {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const profile = await this.showcaseService.getOrCreateProfileForTenant(
+          tenantId,
+          claims.email,
+        );
+        const showcaseRecords =
+          await this.showcaseService.listProjectShowcases(tenantId);
+        const byProjectId = new Map(
+          showcaseRecords.map((rec) => [rec.project_id, rec]),
+        );
+        const tenantProjects = this.projectService
+          ? await this.projectService.listProjects(tenantId).catch(() => [])
+          : [];
+        const mergedProjects: Array<{
+          project_id: string;
+          name: string;
+          description?: string;
+          showcase?: (typeof showcaseRecords)[number];
+        }> = [];
+        const seenIds = new Set<string>();
+        for (const p of tenantProjects) {
+          seenIds.add(p.project_id);
+          mergedProjects.push({
+            project_id: p.project_id,
+            name: p.name,
+            ...(p.description ? { description: p.description } : {}),
+            showcase: byProjectId.get(p.project_id),
+          });
+        }
+        for (const rec of showcaseRecords) {
+          if (!seenIds.has(rec.project_id)) {
+            mergedProjects.push({
+              project_id: rec.project_id,
+              name: rec.title,
+              showcase: rec,
+            });
+          }
+        }
+        sendJson(
+          res,
+          200,
+          {
+            profile,
+            public_url: this.showcaseService.buildPublicUrl(profile.handle),
+            projects: mergedProjects,
+          },
+          cors,
+        );
+        return;
+      }
+
+      if (path === '/api/v1/showcase/profile' && method === 'PATCH') {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const body = await readJsonBody<UpdateShowcaseProfileInput>(req);
+        const profile = await this.showcaseService.updateProfile(
+          tenantId,
+          body,
+          claims.email,
+        );
+        sendJson(
+          res,
+          200,
+          {
+            profile,
+            public_url: this.showcaseService.buildPublicUrl(profile.handle),
+          },
+          cors,
+        );
+        return;
+      }
+
+      const showcaseMediaPresignMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/media\/presign$/,
+      );
+      if (method === 'POST' && showcaseMediaPresignMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseMediaPresignMatch[1]);
+        if (this.projectService) {
+          await this.projectService.getProject(tenantId, projectId);
+        }
+        const body = await readJsonBody<PresignShowcaseMediaInput>(req);
+        const presigned = await this.showcaseService.presignMediaUpload(
+          tenantId,
+          projectId,
+          body,
+        );
+        sendJson(res, 200, presigned, cors);
+        return;
+      }
+
+      const showcaseMediaDeleteMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/media\/([^/]+)$/,
+      );
+      if (method === 'DELETE' && showcaseMediaDeleteMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseMediaDeleteMatch[1]);
+        const mediaId = decodeURIComponent(showcaseMediaDeleteMatch[2]);
+        const showcase = await this.showcaseService.deleteMedia(
+          tenantId,
+          projectId,
+          mediaId,
+        );
+        sendJson(res, 200, { showcase }, cors);
+        return;
+      }
+
+      const showcaseMediaRegisterMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/media$/,
+      );
+      if (method === 'POST' && showcaseMediaRegisterMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseMediaRegisterMatch[1]);
+        const proj = this.projectService
+          ? await this.projectService.getProject(tenantId, projectId)
+          : undefined;
+        const body = await readJsonBody<RegisterShowcaseMediaInput>(req);
+        const result = await this.showcaseService.registerMedia(
+          tenantId,
+          projectId,
+          body,
+          proj?.name,
+        );
+        sendJson(res, 201, result, cors);
+        return;
+      }
+
+      const showcaseReleasePresignMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/releases\/presign$/,
+      );
+      if (method === 'POST' && showcaseReleasePresignMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseReleasePresignMatch[1]);
+        if (this.projectService) {
+          await this.projectService.getProject(tenantId, projectId);
+        }
+        const body = await readJsonBody<PresignShowcaseReleaseInput>(req);
+        const presigned = await this.showcaseService.presignReleaseUpload(
+          tenantId,
+          projectId,
+          body,
+        );
+        sendJson(res, 200, presigned, cors);
+        return;
+      }
+
+      const showcaseReleaseDeleteMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/releases\/([^/]+)$/,
+      );
+      if (method === 'DELETE' && showcaseReleaseDeleteMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseReleaseDeleteMatch[1]);
+        const releaseId = decodeURIComponent(showcaseReleaseDeleteMatch[2]);
+        const showcase = await this.showcaseService.deleteRelease(
+          tenantId,
+          projectId,
+          releaseId,
+        );
+        sendJson(res, 200, { showcase }, cors);
+        return;
+      }
+
+      const showcaseReleaseRegisterMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)\/releases$/,
+      );
+      if (method === 'POST' && showcaseReleaseRegisterMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseReleaseRegisterMatch[1]);
+        const proj = this.projectService
+          ? await this.projectService.getProject(tenantId, projectId)
+          : undefined;
+        const body = await readJsonBody<RegisterShowcaseReleaseInput>(req);
+        const result = await this.showcaseService.registerRelease(
+          tenantId,
+          projectId,
+          body,
+          proj?.name,
+        );
+        sendJson(res, 201, result, cors);
+        return;
+      }
+
+      const showcaseProjectMatch = path.match(
+        /^\/api\/v1\/showcase\/projects\/([^/]+)$/,
+      );
+      if (showcaseProjectMatch) {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const projectId = decodeURIComponent(showcaseProjectMatch[1]);
+        const proj = this.projectService
+          ? await this.projectService.getProject(tenantId, projectId)
+          : undefined;
+        if (method === 'GET') {
+          const showcase = await this.showcaseService.getProjectShowcase(
+            tenantId,
+            projectId,
+          );
+          sendJson(
+            res,
+            200,
+            {
+              project_id: projectId,
+              ...(proj ? { project_name: proj.name } : {}),
+              showcase: showcase ?? null,
+            },
+            cors,
+          );
+          return;
+        }
+        if (method === 'PUT') {
+          const body = await readJsonBody<UpsertProjectShowcaseInput>(req);
+          const showcase = await this.showcaseService.upsertProjectShowcase(
+            tenantId,
+            projectId,
+            body,
+            proj?.name,
+          );
+          sendJson(res, 200, { showcase }, cors);
+          return;
+        }
       }
 
       // --- Zero-Leak Secret Store & Agent Tool Proxy routes ---
@@ -2539,6 +2898,19 @@ export class ControlPlaneServer {
           );
           return;
         }
+        sendJson(
+          res,
+          err.statusCode,
+          {
+            error: err.message,
+            code: err.code,
+            ...(err.details ?? {}),
+          },
+          cors,
+        );
+        return;
+      }
+      if (err instanceof ShowcaseError) {
         sendJson(
           res,
           err.statusCode,

@@ -38,6 +38,9 @@ import type {
   MeResponse,
   Project,
   ProjectRepoMount,
+  ProjectShowcaseRecord,
+  PublicProjectDetailResponse,
+  PublicSiteResponse,
   PullWorkerArtifactResponse,
   PullWorkerArtifactsDirInput,
   PullWorkerArtifactsDirResponse,
@@ -47,9 +50,16 @@ import type {
   SyncWorkerResult,
   RedeemInviteResult,
   SemanticCheckpoint,
+  ShowcaseMediaItem,
+  ShowcaseMediaKind,
+  ShowcaseOverviewResponse,
+  ShowcasePresignResponse,
+  ShowcaseReleaseItem,
+  ShowcaseReleasePlatform,
   SpawnWorkerInput,
   SteerWorkerResponse,
   TenantInvite,
+  TenantShowcaseProfile,
   ToolDiscoveryEntry,
   ToolGuideResponse,
   UpdateConnectorInput,
@@ -1657,4 +1667,251 @@ export class ExoRigApiClient {
       `/api/v1/tools/${encodeURIComponent(name)}/guide`,
     );
   }
+
+  // --- Wave 32: Per-Tenant Public Project Showcase ---
+
+  private normalizeShowcaseProjectEntry(raw: Record<string, unknown>): ProjectShowcaseRecord {
+    const nested = raw.showcase as Record<string, unknown> | null | undefined;
+    const base = nested && typeof nested === 'object' ? nested : raw;
+    const projectId = String(base.project_id ?? raw.project_id ?? '');
+    const projectName = raw.name
+      ? String(raw.name)
+      : raw.project_name
+        ? String(raw.project_name)
+        : undefined;
+    const fallbackTitle = projectName || projectId;
+    return {
+      tenant_id: base.tenant_id ? String(base.tenant_id) : undefined,
+      project_id: projectId,
+      project_name: projectName,
+      slug: base.slug ? String(base.slug) : '',
+      published: Boolean(base.published),
+      title: base.title ? String(base.title) : fallbackTitle,
+      tagline: base.tagline
+        ? String(base.tagline)
+        : !nested && raw.description
+          ? String(raw.description)
+          : undefined,
+      description_markdown: base.description_markdown
+        ? String(base.description_markdown)
+        : undefined,
+      tags: Array.isArray(base.tags) ? (base.tags as unknown[]).map(String) : [],
+      cover_media_id: base.cover_media_id ? String(base.cover_media_id) : undefined,
+      cover_url: base.cover_url ? String(base.cover_url) : undefined,
+      media: Array.isArray(base.media) ? (base.media as ShowcaseMediaItem[]) : [],
+      releases: Array.isArray(base.releases) ? (base.releases as ShowcaseReleaseItem[]) : [],
+      published_at: base.published_at ? String(base.published_at) : undefined,
+      created_at: base.created_at ? String(base.created_at) : undefined,
+      updated_at: base.updated_at ? String(base.updated_at) : undefined,
+    };
+  }
+
+  async getShowcaseOverview(): Promise<ShowcaseOverviewResponse> {
+    const raw = await this.request<{
+      profile: TenantShowcaseProfile;
+      public_url?: string;
+      projects?: Array<Record<string, unknown>>;
+    }>('/api/v1/showcase');
+    const projects = Array.isArray(raw.projects)
+      ? raw.projects.map((entry) => this.normalizeShowcaseProjectEntry(entry))
+      : [];
+    return {
+      profile: raw.profile,
+      public_url:
+        raw.public_url ||
+        raw.profile?.public_url ||
+        (raw.profile?.handle ? `https://${raw.profile.handle}.exorig.dev` : ''),
+      projects,
+    };
+  }
+
+  async updateShowcaseProfile(patch: {
+    handle?: string;
+    display_name?: string;
+    bio?: string;
+    avatar_url?: string;
+    website_url?: string;
+    accent_color?: string;
+  }): Promise<{ profile: TenantShowcaseProfile; public_url: string }> {
+    return this.request<{ profile: TenantShowcaseProfile; public_url: string }>(
+      '/api/v1/showcase/profile',
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  }
+
+  async getProjectShowcase(projectId: string): Promise<ProjectShowcaseRecord> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}`,
+    );
+    return this.normalizeShowcaseProjectEntry({ project_id: projectId, ...raw });
+  }
+
+  async upsertProjectShowcase(
+    projectId: string,
+    patch: {
+      published?: boolean;
+      slug?: string;
+      title?: string;
+      tagline?: string;
+      description_markdown?: string;
+      tags?: string[];
+      cover_media_id?: string;
+    },
+  ): Promise<ProjectShowcaseRecord> {
+    const raw = await this.request<ProjectShowcaseRecord | { showcase?: ProjectShowcaseRecord }>(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(patch),
+      },
+    );
+    return 'showcase' in raw && raw.showcase ? raw.showcase : (raw as ProjectShowcaseRecord);
+  }
+
+  async presignShowcaseMedia(
+    projectId: string,
+    input: { filename: string; content_type: string; kind?: ShowcaseMediaKind },
+  ): Promise<ShowcasePresignResponse> {
+    return this.request<ShowcasePresignResponse>(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}/media/presign`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async registerShowcaseMedia(
+    projectId: string,
+    input: {
+      media_id?: string;
+      kind: ShowcaseMediaKind;
+      s3_key: string;
+      content_type: string;
+      size_bytes: number;
+      title?: string;
+      caption?: string;
+      set_as_cover?: boolean;
+      set_cover?: boolean;
+    },
+  ): Promise<{ media: ShowcaseMediaItem; showcase?: ProjectShowcaseRecord }> {
+    const { set_cover, set_as_cover, ...rest } = input;
+    const shouldSetCover = set_as_cover ?? set_cover;
+    return this.request<{ media: ShowcaseMediaItem; showcase?: ProjectShowcaseRecord }>(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}/media`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...rest,
+          ...(shouldSetCover !== undefined ? { set_as_cover: shouldSetCover } : {}),
+        }),
+      },
+    );
+  }
+
+  async deleteShowcaseMedia(projectId: string, mediaId: string): Promise<void> {
+    await this.request(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(mediaId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async presignShowcaseRelease(
+    projectId: string,
+    input: {
+      filename: string;
+      content_type: string;
+      version: string;
+      platform: ShowcaseReleasePlatform;
+    },
+  ): Promise<ShowcasePresignResponse> {
+    return this.request<ShowcasePresignResponse>(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}/releases/presign`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async registerShowcaseRelease(
+    projectId: string,
+    input: {
+      release_id?: string;
+      version: string;
+      platform: ShowcaseReleasePlatform;
+      label?: string;
+      filename: string;
+      s3_key: string;
+      content_type: string;
+      size_bytes: number;
+      sha256?: string;
+      release_notes?: string;
+    },
+  ): Promise<{ release: ShowcaseReleaseItem; showcase?: ProjectShowcaseRecord }> {
+    return this.request<{ release: ShowcaseReleaseItem; showcase?: ProjectShowcaseRecord }>(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}/releases`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async deleteShowcaseRelease(projectId: string, releaseId: string): Promise<void> {
+    await this.request(
+      `/api/v1/showcase/projects/${encodeURIComponent(projectId)}/releases/${encodeURIComponent(releaseId)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async uploadToPresignedS3(uploadUrl: string, body: Blob, contentType: string): Promise<void> {
+    const resp = await fetch(uploadUrl, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': contentType || 'application/octet-stream',
+      },
+      body,
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new ApiError(resp.status, `Upload failed (${resp.status}): ${txt || resp.statusText}`);
+    }
+  }
+}
+
+export async function fetchPublicShowcaseSite(
+  handle: string,
+  apiBaseUrl: string,
+): Promise<PublicSiteResponse> {
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  const resp = await fetch(`${base}/api/v1/public/sites/${encodeURIComponent(handle)}`);
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new ApiError(resp.status, `Public site error (${resp.status}): ${body || resp.statusText}`, {
+      rawBody: body,
+    });
+  }
+  return (await resp.json()) as PublicSiteResponse;
+}
+
+export async function fetchPublicShowcaseProject(
+  handle: string,
+  slug: string,
+  apiBaseUrl: string,
+): Promise<PublicProjectDetailResponse> {
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  const resp = await fetch(
+    `${base}/api/v1/public/sites/${encodeURIComponent(handle)}/projects/${encodeURIComponent(slug)}`,
+  );
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => '');
+    throw new ApiError(resp.status, `Public project error (${resp.status}): ${body || resp.statusText}`, {
+      rawBody: body,
+    });
+  }
+  return (await resp.json()) as PublicProjectDetailResponse;
 }
