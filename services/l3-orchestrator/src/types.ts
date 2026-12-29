@@ -252,6 +252,8 @@ export interface WorkerRecord {
   total_billed_seconds?: number;
   estimatedCostUsd?: number;
   estimated_cost_usd?: number;
+  toolCostUsd?: number;
+  tool_cost_usd?: number;
   hourlyRateUsd?: number;
   hourly_rate_usd?: number;
   estimatedStorageUsdMonthly?: number;

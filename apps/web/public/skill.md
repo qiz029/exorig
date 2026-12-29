@@ -253,12 +253,17 @@ exorig account overview --json                                              # Re
 External API keys stay encrypted inside the ExoRig Hub vault and **never enter any cloud worker machine**.
 **Cloud agents**: NEVER ask for or look for raw keys such as `FAL_KEY` or `OPENAI_API_KEY`. Always start with `exorig tool list` and `exorig tool guide <name>` (or MCP `exorig_tool_list` / `exorig_tool_guide`) to discover authorized models, pricing, and schemas, then invoke via `exorig tool run` or `exorig tool call` (auto-authenticated via `EXORIG_BOARD_TOKEN`):
 ```bash
-# Operator setup (stdin or env var — never echoed)
+# Operator setup (stdin or env var — never echoed; optional cost tracking into round budgets)
 exorig connector templates --json
-exorig connector add fal --template fal --secret-stdin --rpm 60 --daily-limit 1000 [--guide-file guide.md] --json
+exorig connector add fal --template fal --secret-stdin --rpm 60 --daily-limit 1000 --cost-per-call 0.04 [--endpoint-cost "/fal-ai/flux/schnell=0.03"] [--guide-file guide.md] --json
 exorig connector list --json
-exorig connector update fal --enable|--disable [--guide "..."] [--rotate-secret-stdin] --json
+exorig connector update fal --enable|--disable [--cost-per-call 0.05] [--endpoint-cost "POST /fal-ai/flux/pro=0.10"] [--guide "..."] [--rotate-secret-stdin] --json
 exorig connector audit fal --limit 50 --json
+
+# Round budget enforcement (machine + external tool spend combined):
+# - `exorig board state` reports `Machine | Tools | Total / Cap`
+# - At 80% of round budget cap: emits `system.budget_warning` and wakes Cloud Foreman
+# - At 100% of round budget cap: blocks paid tool calls & new worker spawns (`402 round_budget_exceeded`), and gracefully pushes committed work + snapshots before stopping running workers
 
 # Cloud agent usage (works automatically inside workers with zero manual login)
 exorig tool list --json

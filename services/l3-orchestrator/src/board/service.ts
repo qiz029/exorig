@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { assertBoardPayloadSafe } from './secret-guard.js';
-import { InMemoryBoardStore, type BoardStore } from './store.js';
+import {
+  InMemoryBoardStore,
+  normalizeRoundState,
+  type BoardStore,
+} from './store.js';
 import {
   BoardError,
   type BoardActiveWorkerSummary,
@@ -74,6 +78,13 @@ export interface BoardServiceConfig {
   ) => BoardActiveWorkerSummary[];
   /** Optional check returning true if tenant monthly budget hard-stop is triggered. */
   isTenantBudgetExceeded?: (tenantId: string) => Promise<boolean>;
+  /** Optional callback invoked when a project round reaches 100% of its budget cap. */
+  onRoundBudgetExceeded?: (info: {
+    tenantId: string;
+    projectId: string;
+    round: number;
+    roundState: BoardRoundState;
+  }) => Promise<void> | void;
 }
 
 export interface PostBoardEventInput {
@@ -177,23 +188,29 @@ export class BoardService extends EventEmitter {
   private readonly store: BoardStore;
   private listActiveWorkers?: BoardServiceConfig['listActiveWorkers'];
   private isTenantBudgetExceeded?: BoardServiceConfig['isTenantBudgetExceeded'];
+  private onRoundBudgetExceeded?: BoardServiceConfig['onRoundBudgetExceeded'];
 
   constructor(config: BoardServiceConfig = {}) {
     super();
     this.store = config.store ?? new InMemoryBoardStore();
     this.listActiveWorkers = config.listActiveWorkers;
     this.isTenantBudgetExceeded = config.isTenantBudgetExceeded;
+    this.onRoundBudgetExceeded = config.onRoundBudgetExceeded;
   }
 
   setHooks(hooks: {
     listActiveWorkers?: BoardServiceConfig['listActiveWorkers'];
     isTenantBudgetExceeded?: BoardServiceConfig['isTenantBudgetExceeded'];
+    onRoundBudgetExceeded?: BoardServiceConfig['onRoundBudgetExceeded'];
   }): void {
     if (hooks.listActiveWorkers) {
       this.listActiveWorkers = hooks.listActiveWorkers;
     }
     if (hooks.isTenantBudgetExceeded) {
       this.isTenantBudgetExceeded = hooks.isTenantBudgetExceeded;
+    }
+    if (hooks.onRoundBudgetExceeded) {
+      this.onRoundBudgetExceeded = hooks.onRoundBudgetExceeded;
     }
   }
 
@@ -226,15 +243,91 @@ export class BoardService extends EventEmitter {
     round: number,
   ): Promise<BoardRoundState> {
     const existing = await this.store.getRound(tenantId, projectId, round);
-    if (existing) return existing;
+    if (existing) return normalizeRoundState(existing);
     const now = new Date().toISOString();
-    return {
+    return normalizeRoundState({
       round,
       paused: false,
       spent_usd: 0,
+      machine_spent_usd: 0,
+      tool_spent_usd: 0,
+      total_spent_usd: 0,
       started_at: now,
       updated_at: now,
-    };
+    });
+  }
+
+  async getCurrentRound(tenantId: string, projectId: string): Promise<number> {
+    const meta = await this.store.getMeta(tenantId, projectId);
+    return meta.current_round;
+  }
+
+  async findActiveClaimedTaskIdForWorker(
+    tenantId: string,
+    projectId: string,
+    workerId: string,
+    round?: number,
+  ): Promise<string | undefined> {
+    if (!projectId || !workerId) return undefined;
+    const tasks = await this.store.listTasks(tenantId, projectId);
+    const matches = tasks.filter(
+      (t) =>
+        t.status === 'claimed' &&
+        (t.owner_worker_id === workerId ||
+          t.owner_worker_id === `worker:${workerId}`),
+    );
+    if (matches.length === 0) return undefined;
+    if (round !== undefined) {
+      const sameRound = matches.find((t) => t.round === round);
+      if (sameRound) return sameRound.task_id;
+    }
+    return matches[matches.length - 1]?.task_id;
+  }
+
+  async assertRoundCanSpend(
+    tenantId: string,
+    projectId: string,
+    round?: number,
+    additionalUsd = 0,
+  ): Promise<{ round: number; roundState: BoardRoundState }> {
+    const meta = await this.store.getMeta(tenantId, projectId);
+    const targetRound =
+      typeof round === 'number' && Number.isInteger(round) && round > 0
+        ? round
+        : meta.current_round;
+    const roundState = await this.ensureRoundState(
+      tenantId,
+      projectId,
+      targetRound,
+    );
+    const extra =
+      typeof additionalUsd === 'number' &&
+      Number.isFinite(additionalUsd) &&
+      additionalUsd > 0
+        ? additionalUsd
+        : 0;
+    if (
+      typeof roundState.budget_usd === 'number' &&
+      roundState.budget_usd > 0 &&
+      (roundState.total_spent_usd >= roundState.budget_usd ||
+        (extra > 0 && roundState.total_spent_usd + extra > roundState.budget_usd))
+    ) {
+      throw new BoardError(
+        `Round ${targetRound} budget exceeded ($${roundState.total_spent_usd.toFixed(2)} / $${roundState.budget_usd.toFixed(2)}${extra > 0 ? `, requested +$${extra.toFixed(4)}` : ''})`,
+        402,
+        'round_budget_exceeded',
+        {
+          round: targetRound,
+          budget_usd: roundState.budget_usd,
+          spent_usd: roundState.total_spent_usd,
+          total_spent_usd: roundState.total_spent_usd,
+          machine_spent_usd: roundState.machine_spent_usd,
+          tool_spent_usd: roundState.tool_spent_usd,
+          ...(extra > 0 ? { additional_usd: extra } : {}),
+        },
+      );
+    }
+    return { round: targetRound, roundState };
   }
 
   private emitIfNew(event: BoardEvent, deduplicated: boolean): void {
@@ -1255,7 +1348,7 @@ export class BoardService extends EventEmitter {
     switch (action) {
       case 'start':
         setCurrentRound = targetRound;
-        nextState = {
+        nextState = normalizeRoundState({
           round: targetRound,
           paused: false,
           ...(typeof input.budget_usd === 'number' &&
@@ -1265,11 +1358,14 @@ export class BoardService extends EventEmitter {
             : existing.budget_usd !== undefined
               ? { budget_usd: existing.budget_usd }
               : {}),
-          spent_usd: existing.spent_usd,
+          spent_usd: existing.total_spent_usd,
+          machine_spent_usd: existing.machine_spent_usd,
+          tool_spent_usd: existing.tool_spent_usd,
+          total_spent_usd: existing.total_spent_usd,
           started_at: nowIso,
           updated_at: nowIso,
           ...(note ? { note } : {}),
-        };
+        });
         eventType = 'round.started';
         message = note ?? `Round ${targetRound} started`;
         break;
@@ -1297,8 +1393,14 @@ export class BoardService extends EventEmitter {
             'invalid_input',
           );
         }
-        nextState.budget_usd = Number(input.budget_usd.toFixed(2));
-        nextState.budget_exceeded_emitted = false;
+        const newBudget = Number(input.budget_usd.toFixed(2));
+        nextState.budget_usd = newBudget;
+        if (newBudget === 0 || nextState.total_spent_usd < newBudget * 0.8) {
+          nextState.budget_warning_emitted = false;
+        }
+        if (newBudget === 0 || nextState.total_spent_usd < newBudget) {
+          nextState.budget_exceeded_emitted = false;
+        }
         if (note) nextState.note = note;
         eventType = 'round.budget_set';
         message =
@@ -1364,15 +1466,122 @@ export class BoardService extends EventEmitter {
       projectId,
       targetRound,
       deltaUsd,
+      'machine',
     );
-    if (
-      typeof updated.budget_usd === 'number' &&
-      updated.budget_usd > 0 &&
-      updated.spent_usd >= updated.budget_usd
-    ) {
-      await this.emitBudgetExceededOnce(tenantId, projectId, updated);
-    }
+    await this.evaluateRoundBudgetThresholds(tenantId, projectId, updated);
     return updated;
+  }
+
+  async recordRoundToolSpend(
+    tenantId: string,
+    projectId: string,
+    round: number | undefined,
+    deltaUsd: number,
+    meta?: { workerId?: string; taskId?: string; connectorName?: string },
+  ): Promise<{ roundState?: BoardRoundState; taskId?: string }> {
+    if (!projectId || deltaUsd <= 0) return {};
+    const boardMeta = await this.store.getMeta(tenantId, projectId);
+    const targetRound =
+      typeof round === 'number' && Number.isInteger(round) && round > 0
+        ? round
+        : boardMeta.current_round;
+    const updated = await this.store.addRoundSpend(
+      tenantId,
+      projectId,
+      targetRound,
+      deltaUsd,
+      'tool',
+    );
+    const resolvedTaskId =
+      meta?.taskId ||
+      (meta?.workerId
+        ? await this.findActiveClaimedTaskIdForWorker(
+            tenantId,
+            projectId,
+            meta.workerId,
+            targetRound,
+          )
+        : undefined);
+    if (resolvedTaskId) {
+      await this.store.addTaskToolSpend(
+        tenantId,
+        projectId,
+        resolvedTaskId,
+        deltaUsd,
+      );
+    }
+    await this.evaluateRoundBudgetThresholds(tenantId, projectId, updated);
+    return { roundState: updated, taskId: resolvedTaskId };
+  }
+
+  private async evaluateRoundBudgetThresholds(
+    tenantId: string,
+    projectId: string,
+    roundState: BoardRoundState,
+  ): Promise<void> {
+    if (typeof roundState.budget_usd !== 'number' || roundState.budget_usd <= 0) {
+      return;
+    }
+    const total = roundState.total_spent_usd;
+    const cap = roundState.budget_usd;
+    if (total >= cap) {
+      const newlyExceeded = !roundState.budget_exceeded_emitted;
+      await this.emitBudgetExceededOnce(tenantId, projectId, roundState);
+      if (newlyExceeded && this.onRoundBudgetExceeded) {
+        await this.onRoundBudgetExceeded({
+          tenantId,
+          projectId,
+          round: roundState.round,
+          roundState,
+        });
+      }
+      return;
+    }
+    if (total >= cap * 0.8 && !roundState.budget_warning_emitted) {
+      await this.emitBudgetWarningOnce(tenantId, projectId, roundState);
+    }
+  }
+
+  private async emitBudgetWarningOnce(
+    tenantId: string,
+    projectId: string,
+    roundState: BoardRoundState,
+  ): Promise<void> {
+    if (roundState.budget_warning_emitted) return;
+    const nextState: BoardRoundState = {
+      ...roundState,
+      budget_warning_emitted: true,
+      updated_at: new Date().toISOString(),
+    };
+    const cap = roundState.budget_usd ?? 0;
+    const pct = cap > 0 ? Math.round((roundState.total_spent_usd / cap) * 100) : 0;
+    const res = await this.store.appendEventAtomic(
+      tenantId,
+      projectId,
+      (seq) => ({
+        seq,
+        tenant_id: tenantId,
+        project_id: projectId,
+        type: 'system.budget_warning',
+        timestamp: nextState.updated_at,
+        actor_id: SYSTEM_ACTOR_ID,
+        actor_role: 'system',
+        round: roundState.round,
+        message: `Round ${roundState.round} budget warning (${pct}%): $${roundState.total_spent_usd.toFixed(2)} / $${cap.toFixed(2)} (machine: $${roundState.machine_spent_usd.toFixed(2)}, tools: $${roundState.tool_spent_usd.toFixed(2)})`,
+        data: {
+          scope: 'round',
+          round: roundState.round,
+          percent_used: pct,
+          spent_usd: roundState.total_spent_usd,
+          total_spent_usd: roundState.total_spent_usd,
+          machine_spent_usd: roundState.machine_spent_usd,
+          tool_spent_usd: roundState.tool_spent_usd,
+          budget_usd: roundState.budget_usd,
+        },
+      }),
+      { roundUpsert: nextState },
+    );
+    this.emitIfNew(res.event, res.deduplicated);
   }
 
   private async emitBudgetExceededOnce(
@@ -1398,11 +1607,14 @@ export class BoardService extends EventEmitter {
         actor_id: SYSTEM_ACTOR_ID,
         actor_role: 'system',
         round: roundState.round,
-        message: `Round ${roundState.round} budget exceeded ($${roundState.spent_usd.toFixed(2)} / $${(roundState.budget_usd ?? 0).toFixed(2)})`,
+        message: `Round ${roundState.round} budget exceeded ($${roundState.total_spent_usd.toFixed(2)} / $${(roundState.budget_usd ?? 0).toFixed(2)}; machine: $${roundState.machine_spent_usd.toFixed(2)}, tools: $${roundState.tool_spent_usd.toFixed(2)})`,
         data: {
           scope: 'round',
           round: roundState.round,
-          spent_usd: roundState.spent_usd,
+          spent_usd: roundState.total_spent_usd,
+          total_spent_usd: roundState.total_spent_usd,
+          machine_spent_usd: roundState.machine_spent_usd,
+          tool_spent_usd: roundState.tool_spent_usd,
           budget_usd: roundState.budget_usd,
         },
       }),
@@ -1419,6 +1631,7 @@ export class BoardService extends EventEmitter {
       | 'system.worker_stopped'
       | 'system.worker_unreachable'
       | 'system.worker_pushed'
+      | 'system.budget_warning'
       | 'system.budget_exceeded'
       | 'system.ttl_warning'
       | 'system.ttl_extended'

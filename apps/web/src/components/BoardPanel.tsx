@@ -428,15 +428,44 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
         {/* Round Spend & Budget Controls */}
         <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 bg-[#0B0E14] text-xs">
           <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
-              <DollarSign className="w-3.5 h-3.5 text-cyan-400" />
-              Round Spend: <strong className="text-white">{formatUsd(roundState?.spent_usd ?? 0)}</strong>
-              {roundState?.budget_usd && roundState.budget_usd > 0 ? (
-                <span className="text-slate-400">/ {formatUsd(roundState.budget_usd)} cap</span>
-              ) : (
-                <span className="text-slate-500">(no round cap)</span>
-              )}
-            </span>
+            {(() => {
+              const totalSpent = roundState?.total_spent_usd ?? roundState?.spent_usd ?? 0;
+              const toolSpent = roundState?.tool_spent_usd ?? 0;
+              const machineSpent =
+                roundState?.machine_spent_usd !== undefined
+                  ? roundState.machine_spent_usd
+                  : Math.max(0, totalSpent - toolSpent);
+              const budgetCap = roundState?.budget_usd ?? 0;
+              const pct = budgetCap > 0 ? (totalSpent / budgetCap) * 100 : 0;
+              const spendTone =
+                budgetCap > 0 && pct >= 100
+                  ? 'text-rose-300'
+                  : budgetCap > 0 && pct >= 80
+                    ? 'text-amber-300'
+                    : 'text-slate-300';
+              return (
+                <span
+                  data-testid="board-round-spend-breakdown"
+                  className={`inline-flex flex-wrap items-center gap-1.5 ${spendTone}`}
+                >
+                  <DollarSign className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>
+                    Machine <strong className="text-white">{formatUsd(machineSpent)}</strong> + Tools{' '}
+                    <strong className="text-cyan-200">{formatUsd(toolSpent)}</strong> = Total{' '}
+                    <strong className={budgetCap > 0 && pct >= 80 ? spendTone : 'text-white'}>
+                      {formatUsd(totalSpent)}
+                    </strong>
+                  </span>
+                  {budgetCap > 0 ? (
+                    <span className={pct >= 80 ? spendTone : 'text-slate-400'}>
+                      / {formatUsd(budgetCap)} cap ({Math.round(pct)}%)
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">(no round cap)</span>
+                  )}
+                </span>
+              );
+            })()}
             {boardState && (
               <span className="text-slate-400">
                 Approved: <strong className="text-emerald-300">{boardState.counts.approved}</strong> · Rejected:{' '}
@@ -590,8 +619,19 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                         Lease expires {formatUtcShort(task.lease_expires_at)}
                       </div>
                     )}
-                    {(task.base_revision || (task.lock_paths && task.lock_paths.length > 0)) && (
+                    {(task.base_revision ||
+                      (task.tool_spent_usd ?? 0) > 0 ||
+                      (task.lock_paths && task.lock_paths.length > 0)) && (
                       <div className="flex flex-wrap gap-1.5">
+                        {(task.tool_spent_usd ?? 0) > 0 && (
+                          <span
+                            data-testid={`board-task-tool-cost-${task.task_id}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/35 font-mono text-[10px] text-cyan-200"
+                          >
+                            <DollarSign className="w-2.5 h-2.5" />
+                            tools {formatUsd(task.tool_spent_usd!)}
+                          </span>
+                        )}
                         {task.base_revision && (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] font-mono text-[10px] text-slate-300">
                             <GitCommit className="w-2.5 h-2.5 text-cyan-400" />
@@ -676,8 +716,19 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                           ))}
                         </div>
                       )}
-                      {(task.base_revision || task.submitted_revision) && (
+                      {(task.base_revision ||
+                        task.submitted_revision ||
+                        (task.tool_spent_usd ?? 0) > 0) && (
                         <div className="flex flex-wrap gap-1.5">
+                          {(task.tool_spent_usd ?? 0) > 0 && (
+                            <span
+                              data-testid={`board-task-tool-cost-${task.task_id}`}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/35 font-mono text-[10px] text-cyan-200"
+                            >
+                              <DollarSign className="w-2.5 h-2.5" />
+                              tools {formatUsd(task.tool_spent_usd!)}
+                            </span>
+                          )}
                           {task.base_revision && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] font-mono text-[10px] text-slate-300">
                               <GitCommit className="w-2.5 h-2.5 text-slate-400" />

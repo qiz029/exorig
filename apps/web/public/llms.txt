@@ -80,7 +80,7 @@ claude mcp add exorig -- exorig mcp
 - `exorig_pull_artifacts_dir` — Pull all matching files from a directory inside a worker container into S3 artifacts
 - `exorig_list_checkpoints` — List verified workspace checkpoints
 - `exorig_export_checkpoint` — Export a checkpoint to a dedicated `exorig/cp-*` GitHub Pull Request branch
-- `exorig_board_state` — Fetch server-computed projected task board state (open, in_progress, pending_review, round state)
+- `exorig_board_state` — Fetch server-computed projected task board state (open, in_progress, pending_review, round state with `machine_spent_usd`, `tool_spent_usd`, `total_spent_usd`)
 - `exorig_board_read` — Read append-only project board events after a sequence cursor
 - `exorig_board_wait` — Block until new project board events arrive
 - `exorig_board_post` — Append a note or `event.corrected` entry to the project board
@@ -182,9 +182,9 @@ exorig account overview --json
 
 # Zero-leak external API secret store & agent tool proxy (fal.ai, OpenAI, Replicate, ElevenLabs, Custom HTTP)
 exorig connector templates --json
-exorig connector add fal --template fal --secret-stdin --rpm 60 --daily-limit 1000 --json
+exorig connector add fal --template fal --secret-stdin --rpm 60 --daily-limit 1000 --cost-per-call 0.04 [--endpoint-cost "/fal-ai/flux/schnell=0.03"] --json
 exorig connector list --json
-exorig connector update fal --enable|--disable [--rotate-secret-stdin] --json
+exorig connector update fal --enable|--disable [--cost-per-call 0.05] [--rotate-secret-stdin] --json
 exorig connector audit fal --limit 50 --json
 exorig connector delete fal --json
 exorig tool list --json

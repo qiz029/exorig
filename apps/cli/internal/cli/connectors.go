@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -94,7 +96,7 @@ func runConnectorList(ctx context.Context, args []string, deps Dependencies) err
 		return nil
 	}
 	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tTEMPLATE\tENABLED\tSECRET\tDEFAULT_HOST\tRPM\tTODAY/DAILY\tPROJECTS")
+	fmt.Fprintln(tw, "NAME\tTEMPLATE\tENABLED\tSECRET\tDEFAULT_HOST\tCOST/CALL\tRPM\tTODAY/DAILY\tPROJECTS")
 	for _, c := range items {
 		projScope := "all"
 		if len(c.ProjectIDs) > 0 {
@@ -104,10 +106,38 @@ func runConnectorList(ctx context.Context, args []string, deps Dependencies) err
 		if c.DailyCallLimit <= 0 {
 			daily = fmt.Sprintf("%d/unlim", c.CallsToday)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%d\t%s\t%s\n",
-			c.Name, c.Template, c.Enabled, fallbackStr(c.SecretHint, "••••"), c.DefaultHost, c.RateLimitRPM, daily, projScope)
+		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%s\t%d\t%s\t%s\n",
+			c.Name, c.Template, c.Enabled, fallbackStr(c.SecretHint, "••••"), c.DefaultHost, formatCostPerCall(c.CostPerCallUSD), c.RateLimitRPM, daily, projScope)
 	}
 	return tw.Flush()
+}
+
+func formatCostPerCall(usd float64) string {
+	if usd <= 0 {
+		return "free"
+	}
+	return fmt.Sprintf("$%.4f/call", usd)
+}
+
+func parseEndpointCosts(items []string) (map[string]float64, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]float64, len(items))
+	for _, raw := range items {
+		k, v, ok := strings.Cut(raw, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || k == "" || v == "" {
+			return nil, fmt.Errorf("invalid --endpoint-cost %q (expected \"PATH=USD\", e.g. \"/fal-ai/flux/schnell=0.03\")", raw)
+		}
+		parsed, err := strconv.ParseFloat(v, 64)
+		if err != nil || parsed < 0 {
+			return nil, fmt.Errorf("invalid USD amount %q in --endpoint-cost %q (must be >= 0)", v, raw)
+		}
+		out[k] = parsed
+	}
+	return out, nil
 }
 
 func readSecretInput(deps Dependencies, rawSecret, envVar string, fromStdin bool) (string, error) {
@@ -169,6 +199,9 @@ func runConnectorAdd(ctx context.Context, args []string, deps Dependencies) erro
 	fs.Var(&projectIDs, "project", "Restrict connector to project ID (repeatable; omit for all projects)")
 	rpm := fs.Int("rpm", 0, "Rate limit in requests per minute")
 	dailyLimit := fs.Int("daily-limit", 0, "Daily call limit (UTC)")
+	costPerCall := fs.Float64("cost-per-call", 0, "Estimated USD cost per proxied call (>= 0, tracked against round budgets)")
+	var endpointCosts multiStringFlag
+	fs.Var(&endpointCosts, "endpoint-cost", `Per-endpoint USD cost override "PATH=USD" or "METHOD /path=USD" (repeatable)`)
 	guide := fs.String("guide", "", "Optional custom markdown usage guide for agents")
 	guideFile := fs.String("guide-file", "", "Optional file path to read custom usage guide markdown from")
 	disable := fs.Bool("disable", false, "Create connector in disabled state")
@@ -200,6 +233,13 @@ func runConnectorAdd(ctx context.Context, args []string, deps Dependencies) erro
 	if secret == "" {
 		return errors.New("a secret is required via --secret-stdin, --secret-env VAR, or --secret")
 	}
+	if *costPerCall < 0 {
+		return errors.New("--cost-per-call must be >= 0")
+	}
+	parsedEndpointCosts, err := parseEndpointCosts([]string(endpointCosts))
+	if err != nil {
+		return err
+	}
 	if *guide != "" && *guideFile != "" {
 		return errors.New("specify either --guide or --guide-file, not both")
 	}
@@ -230,9 +270,11 @@ func runConnectorAdd(ctx context.Context, args []string, deps Dependencies) erro
 		QueryParam:     strings.TrimSpace(*queryParam),
 		Enabled:        &enabled,
 		ProjectIDs:     normalizeBoardPaths([]string(projectIDs)),
-		RateLimitRPM:   *rpm,
-		DailyCallLimit: *dailyLimit,
-		UsageGuide:     resolvedGuide,
+		RateLimitRPM:     *rpm,
+		DailyCallLimit:   *dailyLimit,
+		CostPerCallUSD:   *costPerCall,
+		EndpointCostsUSD: parsedEndpointCosts,
+		UsageGuide:       resolvedGuide,
 	})
 	if err != nil {
 		return err
@@ -257,6 +299,9 @@ func runConnectorUpdate(ctx context.Context, args []string, deps Dependencies) e
 	fs.Var(&projectIDs, "project", "Replace allowed project IDs (repeatable)")
 	rpm := fs.Int("rpm", -1, "Update requests-per-minute limit")
 	dailyLimit := fs.Int("daily-limit", -1, "Update daily call limit")
+	costPerCall := fs.Float64("cost-per-call", -1, "Update estimated USD cost per proxied call (>= 0)")
+	var endpointCosts multiStringFlag
+	fs.Var(&endpointCosts, "endpoint-cost", `Replace per-endpoint USD cost overrides "PATH=USD" (repeatable)`)
 	guide := fs.String("guide", "", "Update custom markdown usage guide for agents")
 	guideFile := fs.String("guide-file", "", "Update custom usage guide from markdown file")
 	enable := fs.Bool("enable", false, "Enable connector")
@@ -324,6 +369,20 @@ func runConnectorUpdate(ctx context.Context, args []string, deps Dependencies) e
 	if *dailyLimit >= 0 {
 		v := *dailyLimit
 		req.DailyCallLimit = &v
+	}
+	if explicit["cost-per-call"] {
+		if *costPerCall < 0 {
+			return errors.New("--cost-per-call must be >= 0")
+		}
+		v := *costPerCall
+		req.CostPerCallUSD = &v
+	}
+	if len(endpointCosts) > 0 {
+		parsedEndpointCosts, perr := parseEndpointCosts([]string(endpointCosts))
+		if perr != nil {
+			return perr
+		}
+		req.EndpointCostsUSD = parsedEndpointCosts
 	}
 
 	client, _, err := loadAuthenticatedClient(ctx, deps)
@@ -453,8 +512,21 @@ func runToolGuide(ctx context.Context, args []string, deps Dependencies) error {
 	if *asJSON {
 		return writeJSON(deps.Out, guide)
 	}
-	fmt.Fprintf(deps.Out, "# Tool Guide: %s (%s)\nDefault host: %s | Allowed hosts: %s\n\n%s\n",
-		guide.Name, guide.Template, guide.DefaultHost, strings.Join(guide.AllowedHosts, ", "), strings.TrimSpace(guide.UsageGuide))
+	costLine := formatCostPerCall(guide.CostPerCallUSD)
+	if len(guide.EndpointCostsUSD) > 0 {
+		keys := make([]string, 0, len(guide.EndpointCostsUSD))
+		for k := range guide.EndpointCostsUSD {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s=$%.4f", k, guide.EndpointCostsUSD[k]))
+		}
+		costLine += " (overrides: " + strings.Join(parts, ", ") + ")"
+	}
+	fmt.Fprintf(deps.Out, "# Tool Guide: %s (%s)\nDefault host: %s | Allowed hosts: %s | Est. cost: %s\n\n%s\n",
+		guide.Name, guide.Template, guide.DefaultHost, strings.Join(guide.AllowedHosts, ", "), costLine, strings.TrimSpace(guide.UsageGuide))
 	return nil
 }
 
@@ -624,14 +696,14 @@ func runToolList(ctx context.Context, args []string, deps Dependencies) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "TOOL\tTEMPLATE\tDEFAULT_HOST\tALLOWED_HOSTS\tRPM\tTODAY/DAILY\tDESCRIPTION")
+	fmt.Fprintln(tw, "TOOL\tTEMPLATE\tDEFAULT_HOST\tALLOWED_HOSTS\tCOST/CALL\tRPM\tTODAY/DAILY\tDESCRIPTION")
 	for _, t := range tools {
 		daily := fmt.Sprintf("%d/%d", t.CallsToday, t.DailyCallLimit)
 		if t.DailyCallLimit <= 0 {
 			daily = fmt.Sprintf("%d/unlim", t.CallsToday)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-			t.Name, t.Template, t.DefaultHost, strings.Join(t.AllowedHosts, ","), t.RateLimitRPM, daily, t.Description)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+			t.Name, t.Template, t.DefaultHost, strings.Join(t.AllowedHosts, ","), formatCostPerCall(t.CostPerCallUSD), t.RateLimitRPM, daily, t.Description)
 	}
 	return tw.Flush()
 }

@@ -524,6 +524,10 @@ export class ExoRigApiClient {
         raw.estimated_cost_usd !== undefined || raw.estimatedCostUsd !== undefined
           ? Number(raw.estimated_cost_usd ?? raw.estimatedCostUsd)
           : undefined,
+      tool_cost_usd:
+        raw.tool_cost_usd !== undefined || raw.toolCostUsd !== undefined
+          ? Number(raw.tool_cost_usd ?? raw.toolCostUsd)
+          : undefined,
       last_pushed_branch: raw.last_pushed_branch
         ? String(raw.last_pushed_branch)
         : raw.lastPushedBranch

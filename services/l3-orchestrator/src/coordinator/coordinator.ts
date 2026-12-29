@@ -609,6 +609,8 @@ interface WorkerRuntime {
   lastMeteredAtMs?: number;
   totalBilledSeconds?: number;
   totalCostUsd?: number;
+  toolCostUsd?: number;
+  lastStopReason?: string;
   bootCancelled?: boolean;
   logs: WorkerLogEntry[];
   lastLogSeq: number;
@@ -796,6 +798,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly snapshottingWorkers = new Set<string>();
   private readonly reconnectingWorkers = new Set<string>();
   private readonly hardStoppingTenants = new Set<string>();
+  private readonly hardStoppingRounds = new Set<string>();
   private snapshotTimer?: NodeJS.Timeout;
   private costMeterTimer?: NodeJS.Timeout;
 
@@ -884,6 +887,31 @@ export class CoordinatorEngine extends EventEmitter {
     };
     this.boundBoardEventListener = listener;
     service.on('board_event', listener);
+    service.setHooks({
+      onRoundBudgetExceeded: async ({ tenantId, projectId, round }) => {
+        await this.gracefulStopWorkersForRoundBudget(tenantId, projectId, round);
+      },
+    });
+  }
+
+  async recordWorkerToolSpend(
+    tenantId: string,
+    workerId: string,
+    deltaUsd: number,
+  ): Promise<number> {
+    if (!Number.isFinite(deltaUsd) || deltaUsd <= 0) return 0;
+    const rt = this.workers.get(workerId);
+    if (!rt || rt.record.tenantId !== tenantId) return 0;
+    const next = Number(
+      ((rt.toolCostUsd ?? rt.record.toolCostUsd ?? 0) + deltaUsd).toFixed(6),
+    );
+    rt.toolCostUsd = next;
+    const rounded = Number(next.toFixed(4));
+    rt.record.toolCostUsd = rounded;
+    rt.record.tool_cost_usd = rounded;
+    rt.record.updatedAt = new Date().toISOString();
+    await this.persistWorker(rt).catch(() => undefined);
+    return rounded;
   }
 
   resolveBoardToken(token: string): WorkerBoardAuthContext | undefined {
@@ -1735,10 +1763,28 @@ export class CoordinatorEngine extends EventEmitter {
     nowMs = Date.now(),
   ): Promise<boolean> {
     if ((rt.record.role ?? 'worker') !== 'foreman') return false;
+    if (
+      rt.lastStopReason === 'round_budget_exceeded' ||
+      rt.lastStopReason === 'budget_exceeded'
+    ) {
+      return false;
+    }
     const history = (rt.autoRestartTimestampsMs ?? []).filter(
       (ts) => nowMs - ts < 3_600_000,
     );
     const projectId = rt.record.project_id ?? rt.record.projectId;
+    if (this.boardService && projectId) {
+      try {
+        await this.boardService.assertRoundCanSpend(
+          rt.record.tenantId,
+          projectId,
+          rt.record.round,
+          0,
+        );
+      } catch {
+        return false;
+      }
+    }
 
     if (history.length >= this.foremanMaxAutoRestartsPerHour) {
       rt.autoRestartTimestampsMs = history;
@@ -1899,6 +1945,7 @@ export class CoordinatorEngine extends EventEmitter {
       evt.type === 'task.submitted' ||
       evt.type === 'note' ||
       evt.type === 'task.lease_expired' ||
+      evt.type === 'system.budget_warning' ||
       evt.type === 'system.budget_exceeded' ||
       evt.type === 'system.ttl_warning';
     if (!shouldWake) return;
@@ -2169,6 +2216,15 @@ export class CoordinatorEngine extends EventEmitter {
     this.adapterRegistry.get(input.agentProfile);
     // Validate machine spec upfront (fail loud on unconfigured Linux GPU AMI before creating record or returning 202)
     this.validateMachineSpec(input.machineSpec);
+    // Enforce project round budget cap upfront before creating worker or returning 202
+    if (this.boardService && input.projectId) {
+      await this.boardService.assertRoundCanSpend(
+        input.tenantId,
+        input.projectId,
+        input.round,
+        0,
+      );
+    }
 
     const workerId =
       input.workerId ?? `wrk-${crypto.randomBytes(6).toString('hex')}`;
@@ -3914,9 +3970,16 @@ export class CoordinatorEngine extends EventEmitter {
   async stopWorker(
     tenantId: string,
     workerId: string,
-    options?: { destroyMachine?: boolean; reason?: string },
+    options?: {
+      destroyMachine?: boolean;
+      reason?: string;
+      skipSnapshot?: boolean;
+    },
   ): Promise<WorkerRecord> {
     const rt = this.requireWorker(tenantId, workerId);
+    if (options?.reason) {
+      rt.lastStopReason = options.reason;
+    }
     if (rt.record.state === 'stopped') {
       if (options?.destroyMachine && rt.record.machineId) {
         await this.destroyMachineGracefully(rt.record.machineId);
@@ -3952,8 +4015,9 @@ export class CoordinatorEngine extends EventEmitter {
     rt.record.pendingApprovals = [];
 
     if (
-      rt.record.state === 'running' ||
-      rt.record.state === 'awaiting_approval'
+      !options?.skipSnapshot &&
+      (rt.record.state === 'running' ||
+        rt.record.state === 'awaiting_approval')
     ) {
       this.transition(rt, 'snapshotting', options?.reason ?? 'stop_requested');
       try {
@@ -4084,6 +4148,77 @@ export class CoordinatorEngine extends EventEmitter {
       rt.record.machineId,
       options,
     );
+  }
+
+  async gracefulStopWorkersForRoundBudget(
+    tenantId: string,
+    projectId: string,
+    round: number,
+  ): Promise<{ stoppedWorkerIds: string[] }> {
+    const key = `${tenantId}::${projectId}::${round}`;
+    if (this.hardStoppingRounds.has(key)) {
+      return { stoppedWorkerIds: [] };
+    }
+    this.hardStoppingRounds.add(key);
+    const stoppedWorkerIds: string[] = [];
+    try {
+      const targets = Array.from(this.workers.values()).filter((rt) => {
+        if (rt.record.tenantId !== tenantId) return false;
+        if (rt.record.state === 'stopped') return false;
+        const pid = rt.record.project_id ?? rt.record.projectId;
+        if (pid !== projectId) return false;
+        if (rt.record.round !== undefined && rt.record.round !== round) {
+          return false;
+        }
+        return true;
+      });
+      for (const rt of targets) {
+        rt.lastStopReason = 'round_budget_exceeded';
+        if (rt.sidecarHttpUrl && rt.record.state === 'running') {
+          await this.pushWorker(tenantId, rt.record.workerId, {
+            committed_only: true,
+            include_dirty: false,
+            create_pr: false,
+          }).catch(() => undefined);
+        }
+        await this.stopWorker(tenantId, rt.record.workerId, {
+          destroyMachine: false,
+          reason: 'round_budget_exceeded',
+          skipSnapshot: false,
+        }).catch(() => undefined);
+        stoppedWorkerIds.push(rt.record.workerId);
+      }
+      return { stoppedWorkerIds };
+    } finally {
+      this.hardStoppingRounds.delete(key);
+    }
+  }
+
+  async gracefulHardStopTenant(
+    tenantId: string,
+    reason = 'budget_exceeded',
+  ): Promise<{ tenantId: string; stoppedWorkerIds: string[] }> {
+    const targets = Array.from(this.workers.values()).filter(
+      (rt) => rt.record.tenantId === tenantId && rt.record.state !== 'stopped',
+    );
+    const stoppedWorkerIds: string[] = [];
+    for (const rt of targets) {
+      rt.lastStopReason = reason;
+      if (rt.sidecarHttpUrl && rt.record.state === 'running') {
+        await this.pushWorker(tenantId, rt.record.workerId, {
+          committed_only: true,
+          include_dirty: false,
+          create_pr: false,
+        }).catch(() => undefined);
+      }
+      await this.stopWorker(tenantId, rt.record.workerId, {
+        destroyMachine: false,
+        reason,
+        skipSnapshot: false,
+      }).catch(() => undefined);
+      stoppedWorkerIds.push(rt.record.workerId);
+    }
+    return { tenantId, stoppedWorkerIds };
   }
 
   async emergencyStopAll(tenantId: string): Promise<{
@@ -5318,7 +5453,10 @@ export class CoordinatorEngine extends EventEmitter {
               .catch(() => undefined);
           }
         }
-        await this.emergencyStopAll(rt.record.tenantId);
+        await this.gracefulHardStopTenant(
+          rt.record.tenantId,
+          'budget_exceeded',
+        );
       } finally {
         this.hardStoppingTenants.delete(rt.record.tenantId);
       }

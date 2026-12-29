@@ -410,6 +410,136 @@ export class ControlPlaneServer {
           return false;
         }
       },
+      onRoundBudgetExceeded: async ({ tenantId, projectId, round }) => {
+        await this.coordinator.gracefulStopWorkersForRoundBudget(
+          tenantId,
+          projectId,
+          round,
+        );
+      },
+    });
+    this.connectorService.setBudgetHooks({
+      beforePaidCall: async ({ caller, estimatedCostUsd }) => {
+        const worker = caller.workerId
+          ? this.coordinator.getWorker(caller.tenantId, caller.workerId)
+          : undefined;
+        const projectId =
+          caller.projectId ?? worker?.project_id ?? worker?.projectId;
+        let resolvedRound = worker?.round;
+        let resolvedTaskId: string | undefined;
+
+        if (projectId) {
+          try {
+            const check = await this.boardService.assertRoundCanSpend(
+              caller.tenantId,
+              projectId,
+              resolvedRound,
+              estimatedCostUsd,
+            );
+            resolvedRound = check.round;
+          } catch (err) {
+            if (err instanceof BoardError) {
+              throw new ConnectorError(
+                err.message,
+                402,
+                'round_budget_exceeded',
+                err.details,
+              );
+            }
+            throw err;
+          }
+          if (caller.workerId) {
+            resolvedTaskId =
+              await this.boardService.findActiveClaimedTaskIdForWorker(
+                caller.tenantId,
+                projectId,
+                caller.workerId,
+                resolvedRound,
+              );
+          }
+        }
+
+        if (this.tenantService) {
+          try {
+            const tenant = await this.tenantService.getTenant({
+              sub: 'system:exorig',
+              tenantId: caller.tenantId,
+              role: 'admin',
+            });
+            const pendingUsd = this.coordinator.getPendingModalCostUsd(
+              caller.tenantId,
+            );
+            const spent = (tenant.spent_usd_current_month ?? 0) + pendingUsd;
+            if (
+              tenant.budget_usd_monthly > 0 &&
+              (spent >= tenant.budget_usd_monthly ||
+                spent + estimatedCostUsd > tenant.budget_usd_monthly)
+            ) {
+              throw new ConnectorError(
+                `Tenant monthly budget exceeded ($${spent.toFixed(2)} / $${tenant.budget_usd_monthly.toFixed(2)})`,
+                402,
+                'budget_exceeded',
+                {
+                  budget_usd_monthly: tenant.budget_usd_monthly,
+                  spent_usd_current_month: spent,
+                  additional_usd: estimatedCostUsd,
+                },
+              );
+            }
+          } catch (err) {
+            if (err instanceof ConnectorError) throw err;
+          }
+        }
+
+        return { taskId: resolvedTaskId, round: resolvedRound };
+      },
+      afterPaidCall: async ({
+        caller,
+        connectorName,
+        estimatedCostUsd,
+        taskId,
+        round,
+      }) => {
+        const worker = caller.workerId
+          ? this.coordinator.getWorker(caller.tenantId, caller.workerId)
+          : undefined;
+        const projectId =
+          caller.projectId ?? worker?.project_id ?? worker?.projectId;
+        if (caller.workerId) {
+          await this.coordinator.recordWorkerToolSpend(
+            caller.tenantId,
+            caller.workerId,
+            estimatedCostUsd,
+          );
+        }
+        if (projectId) {
+          await this.boardService.recordRoundToolSpend(
+            caller.tenantId,
+            projectId,
+            round ?? worker?.round,
+            estimatedCostUsd,
+            {
+              workerId: caller.workerId,
+              taskId,
+              connectorName,
+            },
+          );
+        }
+        if (this.tenantService) {
+          const updated = await this.tenantService
+            .recordUsageUsd(caller.tenantId, estimatedCostUsd)
+            .catch(() => undefined);
+          if (
+            updated &&
+            updated.budget_usd_monthly > 0 &&
+            updated.spent_usd_current_month >= updated.budget_usd_monthly
+          ) {
+            await this.coordinator
+              .gracefulHardStopTenant(caller.tenantId, 'budget_exceeded')
+              .catch(() => undefined);
+          }
+        }
+      },
     });
     this.dcvPort = config.dcvPort ?? 8443;
     this.dcvTicketTtlMs = config.dcvTicketTtlMs ?? 30 * 60_000;
@@ -2353,6 +2483,20 @@ export class ControlPlaneServer {
         return;
       }
       if (err instanceof BoardError) {
+        if (err.statusCode === 402 && err.code === 'round_budget_exceeded') {
+          sendJson(
+            res,
+            402,
+            {
+              error: err.code,
+              code: err.code,
+              message: err.message,
+              ...(err.details ?? {}),
+            },
+            cors,
+          );
+          return;
+        }
         sendJson(
           res,
           err.statusCode,
@@ -2366,6 +2510,24 @@ export class ControlPlaneServer {
         return;
       }
       if (err instanceof ConnectorError) {
+        if (
+          err.statusCode === 402 &&
+          (err.code === 'round_budget_exceeded' ||
+            err.code === 'budget_exceeded')
+        ) {
+          sendJson(
+            res,
+            402,
+            {
+              error: err.code,
+              code: err.code,
+              message: err.message,
+              ...(err.details ?? {}),
+            },
+            cors,
+          );
+          return;
+        }
         sendJson(
           res,
           err.statusCode,

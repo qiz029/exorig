@@ -45,11 +45,13 @@ type ConnectorRecord struct {
 	QueryParam     string   `json:"query_param,omitempty"`
 	Enabled        bool     `json:"enabled"`
 	ProjectIDs     []string `json:"project_ids"`
-	RateLimitRPM   int      `json:"rate_limit_rpm"`
-	DailyCallLimit int      `json:"daily_call_limit"`
-	CallsToday     int      `json:"calls_today"`
-	CallsTodayDate string   `json:"calls_today_date,omitempty"`
-	SecretHint     string   `json:"secret_hint,omitempty"`
+	RateLimitRPM     int                `json:"rate_limit_rpm"`
+	DailyCallLimit   int                `json:"daily_call_limit"`
+	CallsToday       int                `json:"calls_today"`
+	CallsTodayDate   string             `json:"calls_today_date,omitempty"`
+	CostPerCallUSD   float64            `json:"cost_per_call_usd,omitempty"`
+	EndpointCostsUSD map[string]float64 `json:"endpoint_costs_usd,omitempty"`
+	SecretHint       string             `json:"secret_hint,omitempty"`
 	UsageGuide     string   `json:"usage_guide,omitempty"`
 	CreatedAt      string   `json:"created_at,omitempty"`
 	UpdatedAt      string   `json:"updated_at,omitempty"`
@@ -69,64 +71,75 @@ type CreateConnectorRequest struct {
 	QueryParam     string   `json:"query_param,omitempty"`
 	Enabled        *bool    `json:"enabled,omitempty"`
 	ProjectIDs     []string `json:"project_ids,omitempty"`
-	RateLimitRPM   int      `json:"rate_limit_rpm,omitempty"`
-	DailyCallLimit int      `json:"daily_call_limit,omitempty"`
-	UsageGuide     string   `json:"usage_guide,omitempty"`
+	RateLimitRPM     int                `json:"rate_limit_rpm,omitempty"`
+	DailyCallLimit   int                `json:"daily_call_limit,omitempty"`
+	CostPerCallUSD   float64            `json:"cost_per_call_usd,omitempty"`
+	EndpointCostsUSD map[string]float64 `json:"endpoint_costs_usd,omitempty"`
+	UsageGuide       string             `json:"usage_guide,omitempty"`
 }
 
 type UpdateConnectorRequest struct {
-	Description    *string  `json:"description,omitempty"`
-	Secret         string   `json:"secret,omitempty"`
-	DefaultHost    string   `json:"default_host,omitempty"`
-	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
-	AuthScheme     string   `json:"auth_scheme,omitempty"`
-	HeaderName     string   `json:"header_name,omitempty"`
-	HeaderPrefix   string   `json:"header_prefix,omitempty"`
-	QueryParam     string   `json:"query_param,omitempty"`
-	Enabled        *bool    `json:"enabled,omitempty"`
-	ProjectIDs     []string `json:"project_ids,omitempty"`
-	RateLimitRPM   *int     `json:"rate_limit_rpm,omitempty"`
-	DailyCallLimit *int     `json:"daily_call_limit,omitempty"`
-	UsageGuide     *string  `json:"usage_guide,omitempty"`
+	Description      *string            `json:"description,omitempty"`
+	Secret           string             `json:"secret,omitempty"`
+	DefaultHost      string             `json:"default_host,omitempty"`
+	AllowedHosts     []string           `json:"allowed_hosts,omitempty"`
+	AuthScheme       string             `json:"auth_scheme,omitempty"`
+	HeaderName       string             `json:"header_name,omitempty"`
+	HeaderPrefix     string             `json:"header_prefix,omitempty"`
+	QueryParam       string             `json:"query_param,omitempty"`
+	Enabled          *bool              `json:"enabled,omitempty"`
+	ProjectIDs       []string           `json:"project_ids,omitempty"`
+	RateLimitRPM     *int               `json:"rate_limit_rpm,omitempty"`
+	DailyCallLimit   *int               `json:"daily_call_limit,omitempty"`
+	CostPerCallUSD   *float64           `json:"cost_per_call_usd,omitempty"`
+	EndpointCostsUSD map[string]float64 `json:"endpoint_costs_usd,omitempty"`
+	UsageGuide       *string            `json:"usage_guide,omitempty"`
 }
 
 type ConnectorAuditEntry struct {
-	Timestamp     string `json:"timestamp"`
-	WorkerID      string `json:"worker_id,omitempty"`
-	ProjectID     string `json:"project_id,omitempty"`
-	ActorID       string `json:"actor_id,omitempty"`
-	Method        string `json:"method"`
-	Host          string `json:"host"`
-	Path          string `json:"path"`
-	Status        int    `json:"status"`
-	LatencyMS     int64  `json:"latency_ms"`
-	BlockedReason string `json:"blocked_reason,omitempty"`
+	Timestamp        string  `json:"timestamp"`
+	WorkerID         string  `json:"worker_id,omitempty"`
+	ProjectID        string  `json:"project_id,omitempty"`
+	ActorID          string  `json:"actor_id,omitempty"`
+	Method           string  `json:"method"`
+	Host             string  `json:"host"`
+	Path             string  `json:"path"`
+	Status           int     `json:"status"`
+	LatencyMS        int64   `json:"latency_ms"`
+	EstimatedCostUSD float64 `json:"estimated_cost_usd,omitempty"`
+	TaskID           string  `json:"task_id,omitempty"`
+	Round            int     `json:"round,omitempty"`
+	BlockedReason    string  `json:"blocked_reason,omitempty"`
 }
 
 type ToolDiscoveryEntry struct {
-	Name           string   `json:"name"`
-	Template       string   `json:"template"`
-	Description    string   `json:"description,omitempty"`
-	DefaultHost    string   `json:"default_host"`
-	AllowedHosts   []string `json:"allowed_hosts"`
-	RateLimitRPM   int      `json:"rate_limit_rpm"`
-	DailyCallLimit int      `json:"daily_call_limit"`
-	CallsToday     int      `json:"calls_today"`
-	ProxyBaseURL   string   `json:"proxy_base_url,omitempty"`
-	HasGuide       bool     `json:"has_guide,omitempty"`
+	Name             string             `json:"name"`
+	Template         string             `json:"template"`
+	Description      string             `json:"description,omitempty"`
+	DefaultHost      string             `json:"default_host"`
+	AllowedHosts     []string           `json:"allowed_hosts"`
+	RateLimitRPM     int                `json:"rate_limit_rpm"`
+	DailyCallLimit   int                `json:"daily_call_limit"`
+	CallsToday       int                `json:"calls_today"`
+	CostPerCallUSD   float64            `json:"cost_per_call_usd,omitempty"`
+	EndpointCostsUSD map[string]float64 `json:"endpoint_costs_usd,omitempty"`
+	ProxyBaseURL     string             `json:"proxy_base_url,omitempty"`
+	HasGuide         bool               `json:"has_guide,omitempty"`
 }
 
 type ToolGuideResponse struct {
-	Name           string   `json:"name"`
-	Template       string   `json:"template"`
-	Description    string   `json:"description,omitempty"`
-	DefaultHost    string   `json:"default_host"`
-	AllowedHosts   []string `json:"allowed_hosts"`
-	ProxyBaseURL   string   `json:"proxy_base_url,omitempty"`
-	RateLimitRPM   int      `json:"rate_limit_rpm"`
-	DailyCallLimit int      `json:"daily_call_limit"`
-	CallsToday     int      `json:"calls_today"`
-	UsageGuide     string   `json:"usage_guide"`
+	Name             string             `json:"name"`
+	Template         string             `json:"template"`
+	Description      string             `json:"description,omitempty"`
+	DefaultHost      string             `json:"default_host"`
+	AllowedHosts     []string           `json:"allowed_hosts"`
+	ProxyBaseURL     string             `json:"proxy_base_url,omitempty"`
+	RateLimitRPM     int                `json:"rate_limit_rpm"`
+	DailyCallLimit   int                `json:"daily_call_limit"`
+	CallsToday       int                `json:"calls_today"`
+	CostPerCallUSD   float64            `json:"cost_per_call_usd,omitempty"`
+	EndpointCostsUSD map[string]float64 `json:"endpoint_costs_usd,omitempty"`
+	UsageGuide       string             `json:"usage_guide"`
 }
 
 type ToolRunOptions struct {

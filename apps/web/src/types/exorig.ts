@@ -202,6 +202,7 @@ export interface WorkerRecord {
   last_snapshot_uri?: string;
   total_billed_seconds?: number;
   estimated_cost_usd?: number;
+  tool_cost_usd?: number;
   last_pushed_branch?: string;
   last_pr_url?: string;
   last_push_status?: 'pushed' | 'no_changes' | 'failed' | string;
@@ -718,6 +719,7 @@ export interface BoardTask {
   submission_history?: BoardTaskSubmission[];
   approved_revision?: number;
   approved_commit?: string;
+  tool_spent_usd?: number;
   lock_paths?: string[];
   artifact_urls?: string[];
   review_decision?: string;
@@ -731,6 +733,10 @@ export interface BoardRoundState {
   paused: boolean;
   budget_usd?: number;
   spent_usd?: number;
+  machine_spent_usd?: number;
+  tool_spent_usd?: number;
+  total_spent_usd?: number;
+  budget_warning_emitted?: boolean;
   note?: string;
   started_at?: string;
   updated_at?: string;
@@ -833,6 +839,8 @@ export interface ConnectorRecord {
   daily_call_limit: number;
   calls_today: number;
   calls_today_date?: string;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   secret_hint: string;
   usage_guide?: string;
   created_at?: string;
@@ -855,6 +863,8 @@ export interface CreateConnectorInput {
   project_ids?: string[];
   rate_limit_rpm?: number;
   daily_call_limit?: number;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   usage_guide?: string;
 }
 
@@ -871,6 +881,8 @@ export interface UpdateConnectorInput {
   project_ids?: string[];
   rate_limit_rpm?: number;
   daily_call_limit?: number;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   usage_guide?: string;
 }
 
@@ -884,6 +896,9 @@ export interface ConnectorAuditEntry {
   path: string;
   status: number;
   latency_ms: number;
+  estimated_cost_usd?: number;
+  task_id?: string;
+  round?: number;
   blocked_reason?: string;
 }
 
@@ -896,6 +911,8 @@ export interface ToolDiscoveryEntry {
   rate_limit_rpm: number;
   daily_call_limit: number;
   calls_today: number;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   proxy_base_url?: string;
   has_guide?: boolean;
 }

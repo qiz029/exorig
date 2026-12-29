@@ -1237,7 +1237,24 @@ describe('Wave 28 + Addendum #12: Per-Project Event Board, Atomic Task Leases, E
       assert.ok(sseText.includes('event: note'));
       assert.ok(sseText.includes('Wakeup broadcast for round 2'));
 
-      // 11. Health probe unreachable marks worker unreachable, emits system.worker_unreachable & auto-releases standalone lock
+      // 11. Spawn a fresh round-2 worker (since P1-6 gracefully stopped round-1 workers on budget cap),
+      // then health probe unreachable marks worker unreachable, emits system.worker_unreachable & auto-releases standalone lock
+      const r2Spawn = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ownerJwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-r2-probe',
+          projectId: projectA,
+          round: 2,
+          agentProfile: 'claude-code',
+          machineSpec: LINUX_SPEC,
+          objective: '',
+        }),
+      });
+      assert.equal(r2Spawn.status, 201);
       sidecarHealthy = false;
       await coordinator.runCostMeteringTick(Date.now() + 1_000);
       await coordinator.runCostMeteringTick(Date.now() + 2_000);

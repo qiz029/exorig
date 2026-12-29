@@ -140,6 +140,7 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
     record.totalBilledSeconds ?? record.total_billed_seconds;
   const estimatedCostUsd =
     record.estimatedCostUsd ?? record.estimated_cost_usd;
+  const toolCostUsd = record.toolCostUsd ?? record.tool_cost_usd;
   const hourlyRateUsd = record.hourlyRateUsd ?? record.hourly_rate_usd;
   const estimatedStorageUsdMonthly =
     record.estimatedStorageUsdMonthly ?? record.estimated_storage_usd_monthly;
@@ -268,6 +269,12 @@ export function toPublicWorkerRecord(record: WorkerRecord): WorkerRecord {
       ? {
           estimatedCostUsd,
           estimated_cost_usd: estimatedCostUsd,
+        }
+      : {}),
+    ...(typeof toolCostUsd === 'number' && Number.isFinite(toolCostUsd)
+      ? {
+          toolCostUsd,
+          tool_cost_usd: toolCostUsd,
         }
       : {}),
     ...(typeof hourlyRateUsd === 'number' && Number.isFinite(hourlyRateUsd)

@@ -71,6 +71,7 @@ type BoardTask struct {
 	SubmissionHistory []BoardTaskSubmission `json:"submission_history,omitempty"`
 	ApprovedRevision  int                   `json:"approved_revision,omitempty"`
 	ApprovedCommit    string                `json:"approved_commit,omitempty"`
+	ToolSpentUSD      float64               `json:"tool_spent_usd,omitempty"`
 	LockPaths         []string              `json:"lock_paths,omitempty"`
 	ArtifactURLs      []string              `json:"artifact_urls,omitempty"`
 	ReviewDecision    string                `json:"review_decision,omitempty"`
@@ -90,13 +91,17 @@ type BoardPathLock struct {
 }
 
 type BoardRoundState struct {
-	Round     int     `json:"round"`
-	Paused    bool    `json:"paused"`
-	BudgetUSD float64 `json:"budget_usd,omitempty"`
-	SpentUSD  float64 `json:"spent_usd,omitempty"`
-	Note      string  `json:"note,omitempty"`
-	StartedAt string  `json:"started_at,omitempty"`
-	UpdatedAt string  `json:"updated_at,omitempty"`
+	Round                int     `json:"round"`
+	Paused               bool    `json:"paused"`
+	BudgetUSD            float64 `json:"budget_usd,omitempty"`
+	SpentUSD             float64 `json:"spent_usd,omitempty"`
+	MachineSpentUSD      float64 `json:"machine_spent_usd"`
+	ToolSpentUSD         float64 `json:"tool_spent_usd"`
+	TotalSpentUSD        float64 `json:"total_spent_usd"`
+	BudgetWarningEmitted bool    `json:"budget_warning_emitted,omitempty"`
+	Note                 string  `json:"note,omitempty"`
+	StartedAt            string  `json:"started_at,omitempty"`
+	UpdatedAt            string  `json:"updated_at,omitempty"`
 }
 
 type BoardStateCounts struct {

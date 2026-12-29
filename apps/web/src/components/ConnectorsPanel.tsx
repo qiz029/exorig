@@ -3,6 +3,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  DollarSign,
   FileSearch,
   KeyRound,
   Loader2,
@@ -145,6 +146,26 @@ function formatUtcShort(ts?: string): string {
   return ts;
 }
 
+function sanitizeDecimalDraft(raw: string): string {
+  let seenDot = false;
+  let out = '';
+  for (const ch of raw) {
+    if (ch >= '0' && ch <= '9') {
+      out += ch;
+    } else if (ch === '.' && !seenDot) {
+      seenDot = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function parseNonNegativeUsd(raw: string): number {
+  const n = Number.parseFloat(raw.trim());
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
 export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
   projects,
   onFetchTemplates,
@@ -179,10 +200,15 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [rpmDraft, setRpmDraft] = useState('60');
   const [dailyLimitDraft, setDailyLimitDraft] = useState('1000');
+  const [costPerCallDraft, setCostPerCallDraft] = useState('0');
 
   // Rotate secret inline state
   const [rotatingConnector, setRotatingConnector] = useState<string | null>(null);
   const [rotateSecretDraft, setRotateSecretDraft] = useState('');
+
+  // Inline cost edit state per connector
+  const [editingCostConnector, setEditingCostConnector] = useState<string | null>(null);
+  const [editCostDraft, setEditCostDraft] = useState('0');
 
   // Usage guide inline view/edit state per connector
   const [guideConnector, setGuideConnector] = useState<string | null>(null);
@@ -254,6 +280,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
     setSelectedProjectIds([]);
     setRpmDraft('60');
     setDailyLimitDraft('1000');
+    setCostPerCallDraft('0');
     setError(null);
     setAddModalOpen(true);
   };
@@ -278,6 +305,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       .filter(Boolean);
     const rpmNum = Number.parseInt(rpmDraft, 10);
     const dailyNum = Number.parseInt(dailyLimitDraft, 10);
+    const costPerCallNum = parseNonNegativeUsd(costPerCallDraft);
 
     setBusyKey('create');
     setError(null);
@@ -304,6 +332,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
         project_ids: scopeAllProjects ? [] : selectedProjectIds,
         rate_limit_rpm: Number.isFinite(rpmNum) && rpmNum > 0 ? rpmNum : 60,
         daily_call_limit: Number.isFinite(dailyNum) && dailyNum > 0 ? dailyNum : 1000,
+        ...(costPerCallNum > 0 ? { cost_per_call_usd: costPerCallNum } : {}),
         ...(guideDraft.trim() ? { usage_guide: guideDraft.trim() } : {}),
       });
       // Immediately clear secret from component memory
@@ -343,6 +372,22 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
       setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to rotate secret');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveCostSubmit = async (e: React.FormEvent, name: string) => {
+    e.preventDefault();
+    const costNum = parseNonNegativeUsd(editCostDraft);
+    setBusyKey(`cost:${name}`);
+    setError(null);
+    try {
+      const updated = await onUpdateConnector(name, { cost_per_call_usd: costNum });
+      setConnectors((prev) => prev.map((c) => (c.name === name ? updated : c)));
+      setEditingCostConnector(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update connector cost');
     } finally {
       setBusyKey(null);
     }
@@ -514,6 +559,7 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
               {connectors.map((conn) => {
                 const snippet = workerSnippetForConnector(conn);
                 const isRotating = rotatingConnector === conn.name;
+                const isEditingCost = editingCostConnector === conn.name;
                 const isEditingGuide = guideConnector === conn.name;
                 const defaultTplGuide =
                   DEFAULT_TEMPLATES.find((t) => t.template === conn.template)?.usage_guide ?? '';
@@ -543,6 +589,14 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                             <Lock className="w-2.5 h-2.5 text-emerald-400" />
                             {conn.secret_hint || '••••'}
                           </span>
+                          {(conn.cost_per_call_usd ?? 0) > 0 && (
+                            <span
+                              data-testid={`connector-cost-badge-${conn.name}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-cyan-400/10 border border-cyan-400/35 font-mono tabular-nums text-[10px] text-cyan-200"
+                            >
+                              ${conn.cost_per_call_usd!.toFixed(4)}/call
+                            </span>
+                          )}
                         </div>
                         {conn.description && (
                           <p className="text-xs text-slate-400">{conn.description}</p>
@@ -585,6 +639,22 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                         >
                           <KeyRound className="w-3 h-3 text-cyan-400" />
                           Rotate Secret
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditingCost) {
+                              setEditingCostConnector(null);
+                            } else {
+                              setEditingCostConnector(conn.name);
+                              setEditCostDraft(String(conn.cost_per_call_usd ?? 0));
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.07] text-[11px] text-slate-200 cursor-pointer"
+                        >
+                          <DollarSign className="w-3 h-3 text-cyan-400" />
+                          Edit Cost
                         </button>
 
                         <button
@@ -653,6 +723,42 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                             setRotatingConnector(null);
                             setRotateSecretDraft('');
                           }}
+                          className="px-2.5 py-1.5 rounded-md border border-white/[0.1] text-xs text-slate-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    )}
+
+                    {/* Inline Edit Cost / Call Form */}
+                    {isEditingCost && (
+                      <form
+                        data-testid={`connector-cost-editor-${conn.name}`}
+                        onSubmit={(e) => void handleSaveCostSubmit(e, conn.name)}
+                        className="pt-2 border-t border-white/[0.07] flex flex-wrap items-center gap-2"
+                      >
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                          <span>Est. cost / call (USD)</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={`Est. cost / call (USD) for ${conn.name}`}
+                            value={editCostDraft}
+                            onChange={(e) => setEditCostDraft(sanitizeDecimalDraft(e.target.value))}
+                            placeholder="0.04"
+                            className="w-28 px-2.5 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-xs text-white focus:outline-none focus:border-cyan-400/70"
+                          />
+                        </label>
+                        <button
+                          type="submit"
+                          disabled={busyKey === `cost:${conn.name}`}
+                          className="px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-medium text-xs cursor-pointer"
+                        >
+                          Save Cost
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCostConnector(null)}
                           className="px-2.5 py-1.5 rounded-md border border-white/[0.1] text-xs text-slate-300 cursor-pointer"
                         >
                           Cancel
@@ -964,8 +1070,8 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                 </div>
               )}
 
-              {/* Rate Limits (text + numeric inputMode) */}
-              <div className="grid grid-cols-2 gap-3">
+              {/* Rate Limits & Cost per Call (text + numeric/decimal inputMode) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="block space-y-1">
                   <span className="text-slate-300 font-medium">Rate Limit (RPM)</span>
                   <input
@@ -992,6 +1098,19 @@ export const ConnectorsPanel: React.FC<ConnectorsPanelProps> = ({
                     onChange={(e) => setDailyLimitDraft(sanitizeIntegerDraft(e.target.value))}
                     onBlur={() => setDailyLimitDraft((prev) => normalizeIntegerDraftOnBlur(prev, 1, 100000))}
                     placeholder="1000"
+                    className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-white focus:outline-none focus:border-cyan-400/70"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-slate-300 font-medium">Est. cost / call (USD)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    aria-label="Est. cost / call (USD)"
+                    value={costPerCallDraft}
+                    onChange={(e) => setCostPerCallDraft(sanitizeDecimalDraft(e.target.value))}
+                    placeholder="0.04"
                     className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono tabular-nums text-white focus:outline-none focus:border-cyan-400/70"
                   />
                 </label>

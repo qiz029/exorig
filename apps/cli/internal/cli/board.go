@@ -129,8 +129,21 @@ func runBoardState(ctx context.Context, args []string, deps Dependencies) error 
 		if res.RoundState.Paused {
 			pausedLabel = "PAUSED"
 		}
+		totalSpent := res.RoundState.TotalSpentUSD
+		if totalSpent == 0 && res.RoundState.SpentUSD > 0 {
+			totalSpent = res.RoundState.SpentUSD
+		}
+		machineSpent := res.RoundState.MachineSpentUSD
+		if machineSpent == 0 && totalSpent > 0 && res.RoundState.ToolSpentUSD == 0 {
+			machineSpent = totalSpent
+		}
+		capStr := "unlim"
 		if res.RoundState.BudgetUSD > 0 {
-			budgetInfo = fmt.Sprintf(" | Budget: %s / %s", formatUSD(res.RoundState.SpentUSD), formatUSD(res.RoundState.BudgetUSD))
+			capStr = formatUSD(res.RoundState.BudgetUSD)
+		}
+		if res.RoundState.BudgetUSD > 0 || totalSpent > 0 || res.RoundState.ToolSpentUSD > 0 {
+			budgetInfo = fmt.Sprintf(" | Machine: %s | Tools: %s | Total: %s / %s",
+				formatUSD(machineSpent), formatUSD(res.RoundState.ToolSpentUSD), formatUSD(totalSpent), capStr)
 		}
 	}
 	fmt.Fprintf(deps.Out, "Board %s · head=#%d · Round #%d (%s)%s\n",

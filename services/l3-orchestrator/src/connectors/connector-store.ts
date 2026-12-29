@@ -26,9 +26,31 @@ export function connectorAuditPartitionKey(
   return `CONNAUDIT#${tenantId}#${name}`;
 }
 
+function sanitizeEndpointCosts(
+  raw: unknown,
+): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim();
+    const num = Number(v);
+    if (key && Number.isFinite(num) && num >= 0) {
+      out[key] = Number(num.toFixed(6));
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function sanitizeMetadataForStorage(
   connector: ConnectorMetadata,
 ): ConnectorMetadata {
+  const endpointCosts = sanitizeEndpointCosts(connector.endpoint_costs_usd);
+  const costPerCall =
+    typeof connector.cost_per_call_usd === 'number' &&
+    Number.isFinite(connector.cost_per_call_usd) &&
+    connector.cost_per_call_usd >= 0
+      ? Number(connector.cost_per_call_usd.toFixed(6))
+      : undefined;
   const clean: ConnectorMetadata = {
     tenant_id: connector.tenant_id,
     name: connector.name,
@@ -50,6 +72,8 @@ function sanitizeMetadataForStorage(
     calls_today_date: connector.calls_today_date,
     secret_hint: connector.secret_hint,
     ...(connector.usage_guide ? { usage_guide: connector.usage_guide } : {}),
+    ...(costPerCall !== undefined ? { cost_per_call_usd: costPerCall } : {}),
+    ...(endpointCosts ? { endpoint_costs_usd: endpointCosts } : {}),
     created_at: connector.created_at,
     updated_at: connector.updated_at,
     ...(connector.last_used_at ? { last_used_at: connector.last_used_at } : {}),
@@ -331,6 +355,14 @@ export class DynamoDbConnectorStore implements ConnectorStore {
       secret_hint: String(raw.secret_hint ?? '••••'),
       ...(typeof raw.usage_guide === 'string' && raw.usage_guide
         ? { usage_guide: raw.usage_guide }
+        : {}),
+      ...(typeof raw.cost_per_call_usd === 'number' &&
+      Number.isFinite(raw.cost_per_call_usd) &&
+      raw.cost_per_call_usd >= 0
+        ? { cost_per_call_usd: Number(raw.cost_per_call_usd.toFixed(6)) }
+        : {}),
+      ...(sanitizeEndpointCosts(raw.endpoint_costs_usd)
+        ? { endpoint_costs_usd: sanitizeEndpointCosts(raw.endpoint_costs_usd) }
         : {}),
       created_at: String(raw.created_at ?? ''),
       updated_at: String(raw.updated_at ?? ''),

@@ -39,6 +39,7 @@ export type BoardEventType =
   | 'system.worker_stopped'
   | 'system.worker_unreachable'
   | 'system.worker_pushed'
+  | 'system.budget_warning'
   | 'system.budget_exceeded'
   | 'system.ttl_warning'
   | 'system.ttl_extended'
@@ -107,6 +108,7 @@ export interface BoardTask {
   reviewed_at?: string;
   approved_revision?: number;
   approved_commit?: string;
+  tool_spent_usd?: number;
 }
 
 export type PublicBoardTask = Omit<BoardTask, 'lease_token'>;
@@ -130,6 +132,10 @@ export interface BoardRoundState {
   paused: boolean;
   budget_usd?: number;
   spent_usd: number;
+  machine_spent_usd: number;
+  tool_spent_usd: number;
+  total_spent_usd: number;
+  budget_warning_emitted?: boolean;
   budget_exceeded_emitted?: boolean;
   started_at: string;
   updated_at: string;

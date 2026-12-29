@@ -127,6 +127,7 @@ type Worker struct {
 	LastSnapshotError       string         `json:"last_snapshot_error,omitempty"`
 	TotalBilledSeconds      float64        `json:"total_billed_seconds,omitempty"`
 	EstimatedCostUSD        float64        `json:"estimated_cost_usd,omitempty"`
+	ToolCostUSD             float64        `json:"tool_cost_usd,omitempty"`
 	LastPushedBranch        string         `json:"last_pushed_branch,omitempty"`
 	LastPRURL               string         `json:"last_pr_url,omitempty"`
 	LastPushStatus          string         `json:"last_push_status,omitempty"`
@@ -981,6 +982,7 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		LastSnapshotError       string  `json:"lastSnapshotError"`
 		TotalBilledSeconds      float64 `json:"totalBilledSeconds"`
 		EstimatedCostUSD        float64 `json:"estimatedCostUsd"`
+		ToolCostUSD             float64 `json:"toolCostUsd"`
 		LastPushedBranch        string  `json:"lastPushedBranch"`
 		LastPRURL               string  `json:"lastPrUrl"`
 		LastPushStatus          string  `json:"lastPushStatus"`
@@ -1092,6 +1094,9 @@ func decodeWorkerObject(raw json.RawMessage) (*Worker, error) {
 		}
 		if w.EstimatedCostUSD == 0 && camel.EstimatedCostUSD > 0 {
 			w.EstimatedCostUSD = camel.EstimatedCostUSD
+		}
+		if w.ToolCostUSD == 0 && camel.ToolCostUSD > 0 {
+			w.ToolCostUSD = camel.ToolCostUSD
 		}
 		if w.LastPushedBranch == "" && camel.LastPushedBranch != "" {
 			w.LastPushedBranch = camel.LastPushedBranch

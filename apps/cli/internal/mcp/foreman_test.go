@@ -407,3 +407,63 @@ func TestMCPP15BoardResubmissionAndRevisionPinnedReview(t *testing.T) {
 
 	_ = inW.Close()
 }
+
+func TestMCPP16BoardStateReturnsSpendBreakdown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/prj-p16/board/state" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project_id":    "prj-p16",
+				"head_seq":      7,
+				"current_round": 1,
+				"round_state": map[string]any{
+					"round":             1,
+					"paused":            false,
+					"budget_usd":        20.0,
+					"spent_usd":         5.5,
+					"machine_spent_usd": 4.25,
+					"tool_spent_usd":    1.25,
+					"total_spent_usd":   5.5,
+				},
+				"counts": map[string]any{},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	env := map[string]string{
+		"EXORIG_BOARD_TOKEN":   "exb_p16_mcp_tok",
+		"EXORIG_BOARD_API_URL": srv.URL,
+		"EXORIG_PROJECT_ID":    "prj-p16",
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	mcpSrv := NewServer(Options{
+		ServerVersion: "0.2.0",
+		SessionPath:   filepath.Join(t.TempDir(), "missing-session.json"),
+		HTTPClient:    srv.Client(),
+		Getenv:        func(k string) string { return env[k] },
+	})
+	go func() {
+		_ = mcpSrv.Serve(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	sc := bufio.NewScanner(outR)
+	b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": "exorig_board_state", "arguments": map[string]any{}},
+	})
+	_, _ = inW.Write(append(b, '\n'))
+	if !sc.Scan() {
+		t.Fatal("missing exorig_board_state response")
+	}
+	resp := sc.Text()
+	if !strings.Contains(resp, "machine_spent_usd") || !strings.Contains(resp, "tool_spent_usd") || !strings.Contains(resp, "total_spent_usd") {
+		t.Fatalf("expected machine_spent_usd, tool_spent_usd, total_spent_usd in exorig_board_state: %s", resp)
+	}
+	_ = inW.Close()
+}

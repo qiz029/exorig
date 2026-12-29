@@ -83,8 +83,50 @@ export interface BoardStore {
     projectId: string,
     round: number,
     deltaUsd: number,
+    category?: 'machine' | 'tool',
   ): Promise<BoardRoundState>;
+  addTaskToolSpend(
+    tenantId: string,
+    projectId: string,
+    taskId: string,
+    deltaUsd: number,
+  ): Promise<BoardTask | undefined>;
   listKnownBoards(): Promise<Array<{ tenantId: string; projectId: string }>>;
+}
+
+export function normalizeRoundState(raw: Partial<BoardRoundState> & { round: number }): BoardRoundState {
+  const now = new Date().toISOString();
+  const hasExplicitMachine =
+    typeof raw.machine_spent_usd === 'number' &&
+    Number.isFinite(raw.machine_spent_usd);
+  const toolSpent =
+    typeof raw.tool_spent_usd === 'number' && Number.isFinite(raw.tool_spent_usd)
+      ? Math.max(0, raw.tool_spent_usd)
+      : 0;
+  const legacySpent =
+    typeof raw.spent_usd === 'number' && Number.isFinite(raw.spent_usd)
+      ? Math.max(0, raw.spent_usd)
+      : 0;
+  const machineSpent = hasExplicitMachine
+    ? Math.max(0, raw.machine_spent_usd!)
+    : legacySpent;
+  const totalSpent = Number((machineSpent + toolSpent).toFixed(6));
+  return {
+    round: raw.round,
+    paused: Boolean(raw.paused),
+    ...(typeof raw.budget_usd === 'number' && Number.isFinite(raw.budget_usd)
+      ? { budget_usd: raw.budget_usd }
+      : {}),
+    spent_usd: totalSpent,
+    machine_spent_usd: Number(machineSpent.toFixed(6)),
+    tool_spent_usd: Number(toolSpent.toFixed(6)),
+    total_spent_usd: totalSpent,
+    ...(raw.budget_warning_emitted ? { budget_warning_emitted: true } : {}),
+    ...(raw.budget_exceeded_emitted ? { budget_exceeded_emitted: true } : {}),
+    started_at: raw.started_at ?? now,
+    updated_at: raw.updated_at ?? now,
+    ...(raw.note ? { note: raw.note } : {}),
+  };
 }
 
 function boardPk(tenantId: string, projectId: string): string {
@@ -143,6 +185,9 @@ export class InMemoryBoardStore implements BoardStore {
               round: 1,
               paused: false,
               spent_usd: 0,
+              machine_spent_usd: 0,
+              tool_spent_usd: 0,
+              total_spent_usd: 0,
               started_at: now,
               updated_at: now,
             },
@@ -223,7 +268,7 @@ export class InMemoryBoardStore implements BoardStore {
   ): Promise<BoardRoundState | undefined> {
     const b = this.boards.get(boardPk(tenantId, projectId));
     const r = b?.rounds.get(round);
-    return r ? structuredClone(r) : undefined;
+    return r ? normalizeRoundState(structuredClone(r)) : undefined;
   }
 
   async listRounds(
@@ -232,9 +277,9 @@ export class InMemoryBoardStore implements BoardStore {
   ): Promise<BoardRoundState[]> {
     const b = this.boards.get(boardPk(tenantId, projectId));
     if (!b) return [];
-    return structuredClone(
-      Array.from(b.rounds.values()).sort((a, z) => a.round - z.round),
-    );
+    return Array.from(b.rounds.values())
+      .sort((a, z) => a.round - z.round)
+      .map((r) => normalizeRoundState(structuredClone(r)));
   }
 
   async getLock(
@@ -408,22 +453,61 @@ export class InMemoryBoardStore implements BoardStore {
     projectId: string,
     round: number,
     deltaUsd: number,
+    category: 'machine' | 'tool' = 'machine',
   ): Promise<BoardRoundState> {
     const b = this.getOrCreate(tenantId, projectId);
     const now = new Date().toISOString();
-    const existing = b.rounds.get(round) ?? {
-      round,
-      paused: false,
-      spent_usd: 0,
-      started_at: now,
-      updated_at: now,
-    };
+    const existing = normalizeRoundState(
+      b.rounds.get(round) ?? {
+        round,
+        paused: false,
+        spent_usd: 0,
+        machine_spent_usd: 0,
+        tool_spent_usd: 0,
+        total_spent_usd: 0,
+        started_at: now,
+        updated_at: now,
+      },
+    );
+    const inc = Math.max(0, deltaUsd);
+    const nextMachine =
+      category === 'machine'
+        ? Number((existing.machine_spent_usd + inc).toFixed(6))
+        : existing.machine_spent_usd;
+    const nextTool =
+      category === 'tool'
+        ? Number((existing.tool_spent_usd + inc).toFixed(6))
+        : existing.tool_spent_usd;
+    const nextTotal = Number((nextMachine + nextTool).toFixed(6));
     const updated: BoardRoundState = {
       ...existing,
-      spent_usd: Number((existing.spent_usd + Math.max(0, deltaUsd)).toFixed(6)),
+      machine_spent_usd: nextMachine,
+      tool_spent_usd: nextTool,
+      total_spent_usd: nextTotal,
+      spent_usd: nextTotal,
       updated_at: now,
     };
     b.rounds.set(round, updated);
+    return structuredClone(updated);
+  }
+
+  async addTaskToolSpend(
+    tenantId: string,
+    projectId: string,
+    taskId: string,
+    deltaUsd: number,
+  ): Promise<BoardTask | undefined> {
+    const b = this.boards.get(boardPk(tenantId, projectId));
+    const existing = b?.tasks.get(taskId);
+    if (!existing) return undefined;
+    const updated: BoardTask = {
+      ...existing,
+      tool_spent_usd: Number(
+        ((existing.tool_spent_usd ?? 0) + Math.max(0, deltaUsd)).toFixed(6),
+      ),
+      updated_at: new Date().toISOString(),
+    };
+    b!.tasks.set(taskId, updated);
     return structuredClone(updated);
   }
 
@@ -601,7 +685,9 @@ export class DynamoDbBoardStore implements BoardStore {
       }),
     );
     const item = out.Item as { round_state?: BoardRoundState } | undefined;
-    return item?.round_state ? structuredClone(item.round_state) : undefined;
+    return item?.round_state
+      ? normalizeRoundState(structuredClone(item.round_state))
+      : undefined;
   }
 
   async listRounds(
@@ -625,7 +711,7 @@ export class DynamoDbBoardStore implements BoardStore {
       );
       for (const raw of res.Items ?? []) {
         const rs = (raw as { round_state?: BoardRoundState }).round_state;
-        if (rs) rounds.push(rs);
+        if (rs) rounds.push(normalizeRoundState(rs));
       }
       lastKey = res.LastEvaluatedKey as Record<string, unknown> | undefined;
     } while (lastKey);
@@ -962,22 +1048,39 @@ export class DynamoDbBoardStore implements BoardStore {
     projectId: string,
     round: number,
     deltaUsd: number,
+    category: 'machine' | 'tool' = 'machine',
   ): Promise<BoardRoundState> {
     this.trackBoard(tenantId, projectId);
     const pk = boardPk(tenantId, projectId);
     const now = new Date().toISOString();
-    const existing = (await this.getRound(tenantId, projectId, round)) ?? {
-      round,
-      paused: false,
-      spent_usd: 0,
-      started_at: now,
-      updated_at: now,
-    };
+    const existing = normalizeRoundState(
+      (await this.getRound(tenantId, projectId, round)) ?? {
+        round,
+        paused: false,
+        spent_usd: 0,
+        machine_spent_usd: 0,
+        tool_spent_usd: 0,
+        total_spent_usd: 0,
+        started_at: now,
+        updated_at: now,
+      },
+    );
+    const inc = Math.max(0, deltaUsd);
+    const nextMachine =
+      category === 'machine'
+        ? Number((existing.machine_spent_usd + inc).toFixed(6))
+        : existing.machine_spent_usd;
+    const nextTool =
+      category === 'tool'
+        ? Number((existing.tool_spent_usd + inc).toFixed(6))
+        : existing.tool_spent_usd;
+    const nextTotal = Number((nextMachine + nextTool).toFixed(6));
     const updated: BoardRoundState = {
       ...existing,
-      spent_usd: Number(
-        (existing.spent_usd + Math.max(0, deltaUsd)).toFixed(6),
-      ),
+      machine_spent_usd: nextMachine,
+      tool_spent_usd: nextTool,
+      total_spent_usd: nextTotal,
+      spent_usd: nextTotal,
       updated_at: now,
     };
     await this.doc.send(
@@ -986,6 +1089,33 @@ export class DynamoDbBoardStore implements BoardStore {
         Key: { board_pk: pk, sk: roundSk(round) },
         UpdateExpression: 'SET round_state = :rs',
         ExpressionAttributeValues: { ':rs': updated },
+      }),
+    );
+    return updated;
+  }
+
+  async addTaskToolSpend(
+    tenantId: string,
+    projectId: string,
+    taskId: string,
+    deltaUsd: number,
+  ): Promise<BoardTask | undefined> {
+    this.trackBoard(tenantId, projectId);
+    const existing = await this.getTask(tenantId, projectId, taskId);
+    if (!existing) return undefined;
+    const updated: BoardTask = {
+      ...existing,
+      tool_spent_usd: Number(
+        ((existing.tool_spent_usd ?? 0) + Math.max(0, deltaUsd)).toFixed(6),
+      ),
+      updated_at: new Date().toISOString(),
+    };
+    await this.doc.send(
+      new UpdateCommand({
+        TableName: this.tableName,
+        Key: { board_pk: boardPk(tenantId, projectId), sk: taskSk(taskId) },
+        UpdateExpression: 'SET task = :t',
+        ExpressionAttributeValues: { ':t': updated },
       }),
     );
     return updated;

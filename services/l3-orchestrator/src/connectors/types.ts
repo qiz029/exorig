@@ -44,6 +44,8 @@ export interface ConnectorMetadata {
   calls_today_date: string;
   secret_hint: string;
   usage_guide?: string;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   created_at: string;
   updated_at: string;
   last_used_at?: string;
@@ -58,6 +60,8 @@ export interface PublicToolSummary {
   rate_limit_rpm: number;
   daily_call_limit: number;
   calls_today: number;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   proxy_base_url: string;
   has_guide: boolean;
 }
@@ -72,6 +76,8 @@ export interface ToolGuideResponse {
   rate_limit_rpm: number;
   daily_call_limit: number;
   calls_today: number;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
   usage_guide: string;
 }
 
@@ -87,6 +93,9 @@ export interface ConnectorAuditEntry {
   path: string;
   status: number;
   latency_ms: number;
+  estimated_cost_usd?: number;
+  task_id?: string;
+  round?: number;
   blocked_reason?: string;
 }
 
@@ -106,6 +115,8 @@ export interface CreateConnectorInput {
   rate_limit_rpm?: number;
   daily_call_limit?: number;
   usage_guide?: string;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
 }
 
 export interface UpdateConnectorInput {
@@ -122,6 +133,24 @@ export interface UpdateConnectorInput {
   rate_limit_rpm?: number;
   daily_call_limit?: number;
   usage_guide?: string;
+  cost_per_call_usd?: number;
+  endpoint_costs_usd?: Record<string, number>;
+}
+
+export interface ConnectorBudgetHooks {
+  beforePaidCall?: (ctx: {
+    caller: ToolProxyCaller;
+    connectorName: string;
+    estimatedCostUsd: number;
+  }) => Promise<{ taskId?: string; round?: number } | void>;
+  afterPaidCall?: (ctx: {
+    caller: ToolProxyCaller;
+    connectorName: string;
+    estimatedCostUsd: number;
+    status: number;
+    taskId?: string;
+    round?: number;
+  }) => Promise<void>;
 }
 
 export interface ToolProxyCaller {

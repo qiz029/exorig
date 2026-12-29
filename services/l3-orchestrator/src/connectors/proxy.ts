@@ -17,6 +17,7 @@ import {
   ConnectorError,
   type ConnectorAuditEntry,
   type ConnectorAuthScheme,
+  type ConnectorBudgetHooks,
   type ConnectorMetadata,
   type ConnectorTemplate,
   type ConnectorTemplateId,
@@ -168,11 +169,141 @@ function resolveEffectiveUsageGuide(connector: ConnectorMetadata): string {
   return getConnectorTemplate(connector.template)?.usage_guide ?? '';
 }
 
+function normalizeCostPerCallUsd(raw: number | undefined): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    throw new ConnectorError(
+      'cost_per_call_usd must be a finite number >= 0',
+      400,
+      'invalid_cost_config',
+    );
+  }
+  return Number(raw.toFixed(6));
+}
+
+function normalizeEndpointCostsUsd(
+  raw: Record<string, number> | undefined,
+): Record<string, number> | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ConnectorError(
+      'endpoint_costs_usd must be an object mapping endpoint paths to USD amounts >= 0',
+      400,
+      'invalid_cost_config',
+    );
+  }
+  const out: Record<string, number> = {};
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    const key = rawKey.trim();
+    if (!key) {
+      throw new ConnectorError(
+        'endpoint_costs_usd keys must be non-empty strings',
+        400,
+        'invalid_cost_config',
+      );
+    }
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 0) {
+      throw new ConnectorError(
+        `endpoint_costs_usd["${key}"] must be a finite number >= 0`,
+        400,
+        'invalid_cost_config',
+      );
+    }
+    out[key] = Number(rawVal.toFixed(6));
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizePathForCostMatch(rawPath: string): string {
+  const noQuery = rawPath.split('?')[0] ?? rawPath;
+  const trimmed = noQuery.trim();
+  if (!trimmed) return '/';
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+function pathMatchesPrefix(path: string, prefix: string): boolean {
+  if (path === prefix) return true;
+  if (prefix === '/') return true;
+  if (prefix.endsWith('/')) return path.startsWith(prefix);
+  return path.startsWith(`${prefix}/`);
+}
+
+export function estimateConnectorCallCostUsd(
+  connector: Pick<ConnectorMetadata, 'cost_per_call_usd' | 'endpoint_costs_usd'>,
+  method: string,
+  upstreamPath: string,
+): number {
+  const upperMethod = (method || 'GET').trim().toUpperCase();
+  const normPath = normalizePathForCostMatch(upstreamPath);
+  const endpoints = connector.endpoint_costs_usd;
+
+  if (endpoints && Object.keys(endpoints).length > 0) {
+    let exactMethodPath: number | undefined;
+    let exactPath: number | undefined;
+    let bestPrefixLen = -1;
+    let bestPrefixMethodSpecific = false;
+    let bestPrefixCost: number | undefined;
+
+    for (const [rawKey, rawVal] of Object.entries(endpoints)) {
+      if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 0) {
+        continue;
+      }
+      const key = rawKey.trim();
+      const spaceIdx = key.indexOf(' ');
+      if (spaceIdx > 0) {
+        const keyMethod = key.slice(0, spaceIdx).trim().toUpperCase();
+        const keyPath = normalizePathForCostMatch(key.slice(spaceIdx + 1));
+        if (keyMethod !== upperMethod) continue;
+        if (keyPath === normPath) {
+          exactMethodPath = rawVal;
+          continue;
+        }
+        if (pathMatchesPrefix(normPath, keyPath)) {
+          if (
+            keyPath.length > bestPrefixLen ||
+            (keyPath.length === bestPrefixLen && !bestPrefixMethodSpecific)
+          ) {
+            bestPrefixLen = keyPath.length;
+            bestPrefixMethodSpecific = true;
+            bestPrefixCost = rawVal;
+          }
+        }
+      } else {
+        const keyPath = normalizePathForCostMatch(key);
+        if (keyPath === normPath) {
+          exactPath = rawVal;
+          continue;
+        }
+        if (pathMatchesPrefix(normPath, keyPath)) {
+          if (keyPath.length > bestPrefixLen) {
+            bestPrefixLen = keyPath.length;
+            bestPrefixMethodSpecific = false;
+            bestPrefixCost = rawVal;
+          }
+        }
+      }
+    }
+
+    if (exactMethodPath !== undefined) return Number(exactMethodPath.toFixed(6));
+    if (exactPath !== undefined) return Number(exactPath.toFixed(6));
+    if (bestPrefixCost !== undefined) return Number(bestPrefixCost.toFixed(6));
+  }
+
+  const base =
+    typeof connector.cost_per_call_usd === 'number' &&
+    Number.isFinite(connector.cost_per_call_usd) &&
+    connector.cost_per_call_usd >= 0
+      ? connector.cost_per_call_usd
+      : 0;
+  return Number(base.toFixed(6));
+}
+
 export interface ConnectorServiceConfig {
   store?: ConnectorStore;
   secretStore?: ToolSecretStore;
   fetchFn?: typeof fetch;
   nowFn?: () => number;
+  budgetHooks?: ConnectorBudgetHooks;
 }
 
 export class ConnectorService {
@@ -180,6 +311,7 @@ export class ConnectorService {
   private readonly secretStore: ToolSecretStore;
   private readonly fetchFn: typeof fetch;
   private readonly nowFn: () => number;
+  private budgetHooks?: ConnectorBudgetHooks;
   private readonly rpmBuckets = new Map<string, number[]>();
 
   constructor(config: ConnectorServiceConfig = {}) {
@@ -187,6 +319,11 @@ export class ConnectorService {
     this.secretStore = config.secretStore ?? new InMemoryToolSecretStore();
     this.fetchFn = config.fetchFn ?? fetch;
     this.nowFn = config.nowFn ?? (() => Date.now());
+    this.budgetHooks = config.budgetHooks;
+  }
+
+  setBudgetHooks(hooks: ConnectorBudgetHooks): void {
+    this.budgetHooks = hooks;
   }
 
   listTemplates(): ConnectorTemplate[] {
@@ -314,6 +451,8 @@ export class ConnectorService {
 
     const customGuide = validateUsageGuide(input.usage_guide);
     const effectiveGuide = customGuide ?? tpl.usage_guide;
+    const costPerCallUsd = normalizeCostPerCallUsd(input.cost_per_call_usd);
+    const endpointCostsUsd = normalizeEndpointCostsUsd(input.endpoint_costs_usd);
 
     const nowMs = this.nowFn();
     const nowIso = new Date(nowMs).toISOString();
@@ -340,6 +479,8 @@ export class ConnectorService {
       calls_today_date: utcDateKey(nowMs),
       secret_hint: computeSecretHint(rawSecret),
       ...(effectiveGuide ? { usage_guide: effectiveGuide } : {}),
+      cost_per_call_usd: costPerCallUsd,
+      ...(endpointCostsUsd ? { endpoint_costs_usd: endpointCostsUsd } : {}),
       created_at: nowIso,
       updated_at: nowIso,
     };
@@ -449,6 +590,15 @@ export class ConnectorService {
         validated ?? getConnectorTemplate(existing.template)?.usage_guide;
     }
 
+    const nextCostPerCallUsd =
+      input.cost_per_call_usd !== undefined
+        ? normalizeCostPerCallUsd(input.cost_per_call_usd)
+        : (existing.cost_per_call_usd ?? 0);
+    const nextEndpointCostsUsd =
+      input.endpoint_costs_usd !== undefined
+        ? normalizeEndpointCostsUsd(input.endpoint_costs_usd)
+        : existing.endpoint_costs_usd;
+
     const updated: ConnectorMetadata = {
       ...existing,
       ...(input.description !== undefined
@@ -469,6 +619,8 @@ export class ConnectorService {
       daily_call_limit: nextDailyLimit,
       secret_hint: nextSecretHint,
       usage_guide: nextUsageGuide,
+      cost_per_call_usd: nextCostPerCallUsd,
+      endpoint_costs_usd: nextEndpointCostsUsd,
       updated_at: new Date(this.nowFn()).toISOString(),
     };
 
@@ -540,6 +692,12 @@ export class ConnectorService {
         rate_limit_rpm: c.rate_limit_rpm,
         daily_call_limit: c.daily_call_limit,
         calls_today: c.calls_today,
+        ...(c.cost_per_call_usd !== undefined
+          ? { cost_per_call_usd: c.cost_per_call_usd }
+          : {}),
+        ...(c.endpoint_costs_usd
+          ? { endpoint_costs_usd: { ...c.endpoint_costs_usd } }
+          : {}),
         proxy_base_url: `${origin}/api/v1/tool-proxy/${encodeURIComponent(c.name)}`,
         has_guide: resolveEffectiveUsageGuide(c).trim().length > 0,
       });
@@ -605,6 +763,12 @@ export class ConnectorService {
       rate_limit_rpm: connector.rate_limit_rpm,
       daily_call_limit: connector.daily_call_limit,
       calls_today: callsToday,
+      ...(connector.cost_per_call_usd !== undefined
+        ? { cost_per_call_usd: connector.cost_per_call_usd }
+        : {}),
+      ...(connector.endpoint_costs_usd
+        ? { endpoint_costs_usd: { ...connector.endpoint_costs_usd } }
+        : {}),
       usage_guide: resolveEffectiveUsageGuide(connector),
     };
   }
@@ -646,6 +810,7 @@ export class ConnectorService {
       status: number,
       reason: string,
       hostForAudit: string,
+      extra?: { estimatedCostUsd?: number; taskId?: string; round?: number },
     ): Promise<void> => {
       await this.store.recordAudit({
         timestamp: new Date(this.nowFn()).toISOString(),
@@ -659,6 +824,11 @@ export class ConnectorService {
         path: upstreamPath,
         status,
         latency_ms: Math.max(0, this.nowFn() - startedAtMs),
+        ...(extra?.estimatedCostUsd !== undefined
+          ? { estimated_cost_usd: extra.estimatedCostUsd }
+          : {}),
+        ...(extra?.taskId ? { task_id: extra.taskId } : {}),
+        ...(extra?.round !== undefined ? { round: extra.round } : {}),
         blocked_reason: reason,
       });
     };
@@ -752,6 +922,33 @@ export class ConnectorService {
         429,
         'daily_limit_exceeded',
       );
+    }
+
+    const estimatedCostUsd = estimateConnectorCallCostUsd(
+      connector,
+      req.method,
+      upstreamPath,
+    );
+    let budgetContext: { taskId?: string; round?: number } | undefined;
+    if (estimatedCostUsd > 0 && this.budgetHooks?.beforePaidCall) {
+      try {
+        const resCtx = await this.budgetHooks.beforePaidCall({
+          caller,
+          connectorName: normalizedName,
+          estimatedCostUsd,
+        });
+        if (resCtx) {
+          budgetContext = resCtx;
+        }
+      } catch (err) {
+        const code =
+          err instanceof ConnectorError ? err.code : 'budget_exceeded';
+        const status = err instanceof ConnectorError ? err.statusCode : 402;
+        await recordBlocked(status, code, targetHost, {
+          estimatedCostUsd,
+        });
+        throw err;
+      }
     }
 
     const rawSecret = await this.secretStore.getSecret(
@@ -940,6 +1137,21 @@ export class ConnectorService {
         )
       : rawBuf;
 
+    if (
+      estimatedCostUsd > 0 &&
+      upstreamRes.status < 500 &&
+      this.budgetHooks?.afterPaidCall
+    ) {
+      await this.budgetHooks.afterPaidCall({
+        caller,
+        connectorName: normalizedName,
+        estimatedCostUsd,
+        status: upstreamRes.status,
+        taskId: budgetContext?.taskId,
+        round: budgetContext?.round,
+      });
+    }
+
     await this.store.recordAudit({
       timestamp: new Date(this.nowFn()).toISOString(),
       tenant_id: caller.tenantId,
@@ -952,6 +1164,13 @@ export class ConnectorService {
       path: upstreamPath,
       status: upstreamRes.status,
       latency_ms: Math.max(0, this.nowFn() - startedAtMs),
+      ...(estimatedCostUsd > 0
+        ? { estimated_cost_usd: estimatedCostUsd }
+        : {}),
+      ...(budgetContext?.taskId ? { task_id: budgetContext.taskId } : {}),
+      ...(budgetContext?.round !== undefined
+        ? { round: budgetContext.round }
+        : {}),
     });
 
     return {
