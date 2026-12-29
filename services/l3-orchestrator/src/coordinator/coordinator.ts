@@ -4174,6 +4174,14 @@ export class CoordinatorEngine extends EventEmitter {
         rt.record.machineId = undefined;
       } else {
         await this.machineProvider.stop(rt.record.machineId);
+        if (
+          rt.record.machineSpec.pricing === 'spot' &&
+          rt.record.machineSpec.os === 'linux'
+        ) {
+          // One-time Spot instances are terminated on stop; clear machineId so
+          // subsequent resume spawns a fresh Spot machine and restores from S3 snapshot.
+          rt.record.machineId = undefined;
+        }
       }
     }
 
@@ -4555,11 +4563,17 @@ export class CoordinatorEngine extends EventEmitter {
         try {
           handle = await this.machineProvider.start(rt.record.machineId);
         } catch (err) {
-          if (
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const isModal =
             (rt.record.actualProvider ?? rt.record.actual_provider) ===
-              'modal' ||
-            rt.record.machineId.startsWith('sb-')
-          ) {
+              'modal' || rt.record.machineId.startsWith('sb-');
+          const isTerminatedEc2 =
+            errMsg.includes('InvalidInstanceID.NotFound') ||
+            errMsg.includes('IncorrectInstanceState') ||
+            errMsg.includes('terminated') ||
+            errMsg.includes('shutting-down') ||
+            errMsg.includes('Spot');
+          if (isModal || isTerminatedEc2) {
             handle = await this.machineProvider.spawn(
               rt.record.tenantId,
               {

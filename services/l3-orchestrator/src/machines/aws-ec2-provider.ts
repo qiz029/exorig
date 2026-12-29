@@ -839,10 +839,26 @@ export class AwsEc2MachineProvider implements MachineProvider {
   }
 
   async stop(machineId: string): Promise<void> {
-    await this.ec2.send(new StopInstancesCommand({ InstanceIds: [machineId] }));
     const handle = this.handles.get(machineId);
-    if (handle) {
-      handle.status = 'stopped';
+    try {
+      await this.ec2.send(new StopInstancesCommand({ InstanceIds: [machineId] }));
+      if (handle) {
+        handle.status = 'stopped';
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('Spot Instance') ||
+        msg.includes('one-time Spot') ||
+        msg.includes('cannot be stopped') ||
+        msg.includes('UnsupportedOperation')
+      ) {
+        // One-time Spot instances cannot be stopped via StopInstances on AWS EC2;
+        // terminate cleanly instead (snapshot was already captured before stop).
+        await this.destroy(machineId);
+        return;
+      }
+      throw err;
     }
   }
 
