@@ -219,6 +219,38 @@ export class GitHubService {
   }
 
   /**
+   * Resolves a read-only (`contents: read`) transient git token for in-container
+   * `git fetch` operations via the ephemeral credential helper.
+   * Prefers a repository-scoped read-only GitHub App installation token and
+   * falls back to the tenant's PAT only if no GitHub App installation exists.
+   */
+  async resolveReadOnlyGitToken(
+    tenantId: string,
+    ownerHint?: string,
+    repoNameHint?: string,
+  ): Promise<string | undefined> {
+    const installations =
+      await this.tenantStore.listGitHubInstallations(tenantId);
+
+    if (installations.length > 0) {
+      const matched =
+        (ownerHint
+          ? installations.find(
+              (i) => i.account_login.toLowerCase() === ownerHint.toLowerCase(),
+            )
+          : undefined) ?? installations[0];
+      const minted = await this.appClient.mintInstallationToken(
+        matched.installation_id,
+        repoNameHint ? [repoNameHint] : undefined,
+        { contents: 'read' },
+      );
+      return minted.token;
+    }
+
+    return this.patVault.resolveForGitOperation(tenantId);
+  }
+
+  /**
    * Opens (or returns existing open) Pull Request on GitHub for a pushed worker
    * branch using a freshly minted 1-hour installation token or PAT fallback.
    * Returns `undefined` for non-GitHub remotes or when no GitHub auth is configured.

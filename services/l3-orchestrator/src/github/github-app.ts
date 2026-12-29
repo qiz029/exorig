@@ -340,14 +340,23 @@ export class GitHubAppClient {
 
   /**
    * Mints a 1-hour short-lived installation access token using the RS256 App JWT.
+   * Optionally scopes to specific repositories and/or permissions (e.g. { contents: 'read' }).
    */
   async mintInstallationToken(
     installationId: number,
     repositories?: string[],
+    permissions?: Record<string, string>,
   ): Promise<MintedInstallationToken> {
     const appJwt = await this.signAppJwt();
+    const payloadObj: Record<string, unknown> = {};
+    if (repositories && repositories.length > 0) {
+      payloadObj.repositories = repositories;
+    }
+    if (permissions && Object.keys(permissions).length > 0) {
+      payloadObj.permissions = permissions;
+    }
     const payload =
-      repositories && repositories.length > 0 ? { repositories } : undefined;
+      Object.keys(payloadObj).length > 0 ? payloadObj : undefined;
 
     const res = await this.fetchFn(
       `${this.apiBaseUrl}/app/installations/${encodeURIComponent(String(installationId))}/access_tokens`,

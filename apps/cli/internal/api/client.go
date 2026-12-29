@@ -2444,3 +2444,24 @@ func (c *Client) ExtendWorkerTTL(ctx context.Context, workerID string, req Exten
 	}
 	return &resp, nil
 }
+
+type GitCredentialRequest struct {
+	RepoURL   string `json:"repo_url,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Operation string `json:"operation"`
+}
+
+type GitCredentialResponse struct {
+	Username     string `json:"username"`
+	Token        string `json:"token"`
+	ExpiresInSec int    `json:"expires_in_sec,omitempty"`
+}
+
+func (c *Client) RequestWorkerGitCredential(ctx context.Context, workerID string, req GitCredentialRequest) (*GitCredentialResponse, error) {
+	path := fmt.Sprintf("/api/v1/workers/%s/git-credential", url.PathEscape(workerID))
+	var resp GitCredentialResponse
+	if err := c.doJSON(ctx, http.MethodPost, path, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}

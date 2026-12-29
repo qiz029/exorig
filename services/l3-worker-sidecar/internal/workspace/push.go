@@ -23,6 +23,7 @@ type PushRequest struct {
 	Remote        string `json:"remote,omitempty"`
 	AllowEmpty    bool   `json:"allow_empty,omitempty"`
 	CommittedOnly bool   `json:"committed_only,omitempty"`
+	Force         bool   `json:"force,omitempty"`
 	GitUserName   string `json:"git_user_name,omitempty"`
 	GitUserEmail  string `json:"git_user_email,omitempty"`
 }
@@ -39,14 +40,26 @@ type PushResult struct {
 }
 
 // Push stages, commits (when dirty or AllowEmpty), and pushes a workspace Git repository
-// to `HEAD:refs/heads/<branch>` with `--force-with-lease` using transient HTTPS auth.
+// to `HEAD:refs/heads/<branch>` (strictly fast-forward, NEVER force-pushing or pushing to
+// protected branches) using transient HTTPS auth.
 func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, error) {
+	if req.Force {
+		return nil, fmt.Errorf("%w: force push is forbidden", ErrInvalidRepo)
+	}
 	branch := strings.TrimSpace(req.Branch)
 	if branch == "" {
 		return nil, fmt.Errorf("%w: branch is required", ErrInvalidRepo)
 	}
-	if strings.HasPrefix(branch, "-") || strings.Contains(branch, "..") || strings.ContainsAny(branch, " \t\r\n") {
+	if strings.HasPrefix(branch, "-") ||
+		strings.HasPrefix(branch, "+") ||
+		strings.Contains(branch, ":") ||
+		strings.Contains(branch, "..") ||
+		strings.ContainsAny(branch, " \t\r\n") {
 		return nil, fmt.Errorf("%w: invalid branch name %q", ErrInvalidRepo, branch)
+	}
+	lowerBranch := strings.ToLower(strings.TrimPrefix(branch, "refs/heads/"))
+	if lowerBranch == "main" || lowerBranch == "master" || strings.HasPrefix(lowerBranch, "release/") {
+		return nil, fmt.Errorf("%w: pushing to protected branch %q is forbidden", ErrInvalidRepo, branch)
 	}
 
 	remote := strings.TrimSpace(req.Remote)
@@ -121,7 +134,7 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 		}
 
 		refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
-		pushOut, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec)
+		pushOut, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", remote, refspec)
 		if err != nil {
 			return nil, fmt.Errorf("push branch %q: %w", branch, err)
 		}
@@ -205,7 +218,7 @@ func (b *Bootstrapper) Push(ctx context.Context, req PushRequest) (*PushResult, 
 	}
 
 	refspec := fmt.Sprintf("HEAD:refs/heads/%s", branch)
-	pushOut, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", "--force-with-lease", remote, refspec)
+	pushOut, err := b.runGitWithAuth(ctx, repoDir, remoteURL, req.AuthToken, "push", remote, refspec)
 	if err != nil {
 		return nil, fmt.Errorf("push branch %q: %w", branch, err)
 	}

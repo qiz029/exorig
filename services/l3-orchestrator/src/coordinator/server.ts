@@ -22,6 +22,7 @@ import {
 } from '../connectors/index.js';
 import {
   GitHubError,
+  parseGitHubOwnerRepo,
   type GitHubCallbackRequest,
   type GitHubService,
 } from '../github/index.js';
@@ -147,6 +148,42 @@ function isProtectedBranchName(
     return true;
   }
   return false;
+}
+
+function hasForceRefspecSyntax(branch: string | undefined): boolean {
+  if (!branch) return false;
+  const trimmed = branch.trim();
+  return trimmed.includes('+') || trimmed.includes(':');
+}
+
+function parseGitHostAndPath(
+  repoUrl?: string,
+  host?: string,
+  repoPath?: string,
+): { host: string; path: string } | undefined {
+  const cleanUrl = (repoUrl ?? '').trim();
+  if (cleanUrl) {
+    try {
+      const u = new URL(cleanUrl);
+      const normPath = u.pathname
+        .replace(/^\/+/, '')
+        .replace(/\/+$/, '')
+        .replace(/\.git$/i, '')
+        .toLowerCase();
+      return { host: u.hostname.toLowerCase(), path: normPath };
+    } catch {
+      return undefined;
+    }
+  }
+  const cleanHost = (host ?? '').trim().toLowerCase();
+  if (!cleanHost) return undefined;
+  const normPath = (repoPath ?? '')
+    .trim()
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .toLowerCase();
+  return { host: cleanHost, path: normPath };
 }
 
 interface BoardSseClientRecord {
@@ -718,6 +755,29 @@ export class ControlPlaneServer {
           return;
         }
 
+        // Zero-leak read-only git fetch credential helper (strictly own worker_id for both worker & foreman)
+        const workerGitCredMatch = path.match(
+          /^\/api\/v1\/workers\/([^/]+)\/git-credential$/,
+        );
+        if (method === 'POST' && workerGitCredMatch) {
+          const reqWorkerId = decodeURIComponent(workerGitCredMatch[1]);
+          if (reqWorkerId !== bound.workerId) {
+            sendJson(
+              res,
+              403,
+              {
+                error:
+                  'Worker board tokens may only request git credentials for their own worker_id',
+                code: 'forbidden',
+              },
+              cors,
+            );
+            return;
+          }
+          await this.handleWorkerGitCredential(req, res, bound, cors);
+          return;
+        }
+
         // Cloud Foreman project-scoped SSE stream & worker management
         if (isForeman) {
           if (method === 'GET' && path === '/api/v1/events') {
@@ -823,6 +883,32 @@ export class ControlPlaneServer {
             return;
           }
 
+          const workerArtifactsListMatch = path.match(
+            /^\/api\/v1\/workers\/([^/]+)\/artifacts$/,
+          );
+          if (method === 'GET' && workerArtifactsListMatch) {
+            const reqWorkerId = decodeURIComponent(workerArtifactsListMatch[1]);
+            if (reqWorkerId !== bound.workerId) {
+              sendJson(
+                res,
+                403,
+                {
+                  error:
+                    'Worker board tokens may only list artifacts for their own worker_id',
+                  code: 'forbidden',
+                },
+                cors,
+              );
+              return;
+            }
+            const listing = await this.artifactService.listArtifacts(
+              bound.tenantId,
+              bound.workerId,
+            );
+            sendJson(res, 200, listing, cors);
+            return;
+          }
+
           const workerArtifactPresignMatch = path.match(
             /^\/api\/v1\/workers\/([^/]+)\/artifacts\/presign$/,
           );
@@ -855,6 +941,28 @@ export class ControlPlaneServer {
               body.content_type ?? body.contentType,
             );
             sendJson(res, 200, presigned, cors);
+            return;
+          }
+
+          const workerSelfPushMatch = path.match(
+            /^\/api\/v1\/workers\/([^/]+)\/push$/,
+          );
+          if (method === 'POST' && workerSelfPushMatch) {
+            const reqWorkerId = decodeURIComponent(workerSelfPushMatch[1]);
+            if (reqWorkerId !== bound.workerId) {
+              sendJson(
+                res,
+                403,
+                {
+                  error:
+                    'Worker board tokens may only push from their own worker_id',
+                  code: 'forbidden',
+                },
+                cors,
+              );
+              return;
+            }
+            await this.handleWorkerSelfPush(req, res, bound, cors);
             return;
           }
         }
@@ -2722,6 +2830,7 @@ export class ControlPlaneServer {
         commitMessage?: string;
         committed_only?: boolean;
         committedOnly?: boolean;
+        force?: boolean;
         create_pr?: boolean;
         createPr?: boolean;
         pr_title?: string;
@@ -2731,6 +2840,18 @@ export class ControlPlaneServer {
         base_branch?: string;
         baseBranch?: string;
       }>(req);
+      if (body.force === true || hasForceRefspecSyntax(body.branch)) {
+        sendJson(
+          res,
+          403,
+          {
+            error: 'Force push and refspec rewriting are forbidden',
+            code: 'force_push_forbidden',
+          },
+          cors,
+        );
+        return;
+      }
       const targetBranch = (body.branch ?? '').trim() || `exorig/${workerId}`;
       if (
         await this.isProtectedBranchForProject(
@@ -2937,6 +3058,228 @@ export class ControlPlaneServer {
       },
       cors,
     );
+  }
+
+  private async handleWorkerGitCredential(
+    req: IncomingMessage,
+    res: ServerResponse,
+    bound: WorkerBoardAuthContext,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const body = await readJsonBody<{
+      repo_url?: string;
+      host?: string;
+      path?: string;
+      operation?: string;
+    }>(req);
+
+    const operation = (body.operation ?? 'fetch').trim().toLowerCase();
+    if (operation !== 'fetch') {
+      sendJson(
+        res,
+        403,
+        {
+          error:
+            'Worker git-credential endpoint strictly supports read-only "fetch" operations',
+          code: 'read_only_fetch_only',
+        },
+        { ...cors, 'Cache-Control': 'no-store' },
+      );
+      return;
+    }
+
+    const requested = parseGitHostAndPath(body.repo_url, body.host, body.path);
+    if ((body.repo_url || body.host) && !requested) {
+      sendJson(
+        res,
+        400,
+        { error: 'Invalid repo_url or host', code: 'invalid_repo' },
+        { ...cors, 'Cache-Control': 'no-store' },
+      );
+      return;
+    }
+
+    let matchedGitUrl = body.repo_url?.trim() || '';
+    if (this.projectService) {
+      const project = await this.projectService.getProject(
+        bound.tenantId,
+        bound.projectId,
+      );
+      if (project.repos.length === 0) {
+        sendJson(
+          res,
+          403,
+          {
+            error: `Project "${bound.projectId}" has no mounted repositories`,
+            code: 'repo_not_mounted_on_project',
+          },
+          { ...cors, 'Cache-Control': 'no-store' },
+        );
+        return;
+      }
+
+      if (requested) {
+        const match = project.repos.find((r) => {
+          const parsedMount = parseGitHostAndPath(r.git_url);
+          if (!parsedMount) return false;
+          if (parsedMount.host !== requested.host) return false;
+          if (!requested.path) return true;
+          return parsedMount.path === requested.path;
+        });
+        if (!match) {
+          sendJson(
+            res,
+            403,
+            {
+              error: `Repository "${body.repo_url ?? `${requested.host}/${requested.path}`}" is not mounted on project "${bound.projectId}"`,
+              code: 'repo_not_mounted_on_project',
+            },
+            { ...cors, 'Cache-Control': 'no-store' },
+          );
+          return;
+        }
+        matchedGitUrl = match.git_url;
+      } else {
+        matchedGitUrl = project.repos[0].git_url;
+      }
+    }
+
+    const gh = this.requireGitHubService();
+    const ghOwnerRepo = matchedGitUrl
+      ? parseGitHubOwnerRepo(matchedGitUrl)
+      : undefined;
+    const token = await gh.resolveReadOnlyGitToken(
+      bound.tenantId,
+      ghOwnerRepo?.owner,
+      ghOwnerRepo?.repo,
+    );
+    if (!token) {
+      sendJson(
+        res,
+        503,
+        {
+          error: 'No GitHub App installation or PAT configured for this workspace',
+          code: 'git_auth_unavailable',
+        },
+        { ...cors, 'Cache-Control': 'no-store' },
+      );
+      return;
+    }
+
+    sendJson(
+      res,
+      200,
+      {
+        username: 'x-access-token',
+        token,
+        expires_in_sec: 300,
+      },
+      { ...cors, 'Cache-Control': 'no-store' },
+    );
+  }
+
+  private async handleWorkerSelfPush(
+    req: IncomingMessage,
+    res: ServerResponse,
+    bound: WorkerBoardAuthContext,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const target = this.coordinator.getWorker(bound.tenantId, bound.workerId);
+    if (!target) {
+      sendJson(res, 404, { error: 'Worker not found' }, cors);
+      return;
+    }
+
+    const body = await readJsonBody<{
+      alias?: string;
+      mount_path?: string;
+      mountPath?: string;
+      branch?: string;
+      commit_message?: string;
+      commitMessage?: string;
+      committed_only?: boolean;
+      committedOnly?: boolean;
+      force?: boolean;
+      create_pr?: boolean;
+      createPr?: boolean;
+      pr_title?: string;
+      prTitle?: string;
+      pr_body?: string;
+      prBody?: string;
+      base_branch?: string;
+      baseBranch?: string;
+    }>(req);
+
+    if (body.force === true || hasForceRefspecSyntax(body.branch)) {
+      sendJson(
+        res,
+        403,
+        {
+          error: 'Force push and refspec rewriting are forbidden',
+          code: 'force_push_forbidden',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const requestedBranch = (body.branch ?? '').trim();
+    const assignedBranch = (
+      target.autoPushBranch ?? target.auto_push_branch
+    )?.trim();
+
+    if (assignedBranch && requestedBranch && requestedBranch !== assignedBranch) {
+      sendJson(
+        res,
+        403,
+        {
+          error: `Worker "${bound.workerId}" is restricted to its assigned branch "${assignedBranch}" (requested "${requestedBranch}")`,
+          code: 'branch_not_assigned',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const effectiveBranch =
+      assignedBranch || requestedBranch || `exorig/${bound.workerId}`;
+
+    if (
+      await this.isProtectedBranchForProject(
+        bound.tenantId,
+        bound.projectId,
+        effectiveBranch,
+        body.alias,
+      )
+    ) {
+      sendJson(
+        res,
+        403,
+        {
+          error: `Workers cannot push to protected branch "${effectiveBranch}"`,
+          code: 'protected_branch_forbidden',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const result = await this.coordinator.pushWorker(
+      bound.tenantId,
+      bound.workerId,
+      {
+        alias: body.alias,
+        mount_path: body.mount_path ?? body.mountPath,
+        branch: effectiveBranch,
+        commit_message: body.commit_message ?? body.commitMessage,
+        committed_only: body.committed_only ?? body.committedOnly,
+        create_pr: body.create_pr ?? body.createPr,
+        pr_title: body.pr_title ?? body.prTitle,
+        pr_body: body.pr_body ?? body.prBody,
+        base_branch: body.base_branch ?? body.baseBranch,
+      },
+    );
+    sendJson(res, 200, result, cors);
   }
 
   private async isProtectedBranchForProject(

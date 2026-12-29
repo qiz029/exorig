@@ -211,6 +211,13 @@ exorig worker spawn \
 - **Owner-only grant & strict RBAC**: only the authenticated workspace owner can spawn `--role foreman`. Inside the Cloud Foreman container, `exorig` CLI and MCP worker/board/tool commands automatically authenticate with `EXORIG_BOARD_TOKEN` + `EXORIG_BOARD_API_URL` + `EXORIG_PROJECT_ID` (zero manual login) and are strictly scoped to that single project (cannot touch tenant settings, secrets/connectors, cross-project workers, or push to protected branches like `main`).
 - **Auto-resume, event wakeups & stall watchdog**: Cloud Foremen automatically recover across TTL/crash boundaries (preserving session + workspace), receive coalesced Hub wakeups on task submissions, board notes, expired leases, or idle workers (zero token-burning polling), and auto-restart with an operator `foreman_alert` if stalled.
 
+### Worker-Internal Zero-Leak Git & Artifact Commands
+
+Cloud workers never store long-lived GitHub tokens on disk or in environment variables:
+- **`git fetch` (zero-leak credential helper)**: repositories cloned inside cloud workers are preconfigured with `credential.helper '!exorig git-credential'` (`useHttpPath=true`), which exchanges `EXORIG_BOARD_TOKEN` on demand for an ephemeral read-only fetch token (`store`/`erase` are silent no-ops; zero tokens hit disk or logs).
+- **Branch-scoped self-push (no force push, no protected branches)**: inside a worker, run `exorig worker push [--branch <feature-branch>] [--message "..."] [--json]` (or MCP `exorig_push_worker`) with zero `<worker-id>` argument — it defaults to `EXORIG_WORKER_ID`, authenticates via `EXORIG_BOARD_TOKEN`, and enforces non-force pushes to non-protected assigned branches only.
+- **Self-scoped artifact upload & listing**: inside a worker, run `exorig artifact upload <file> [--json]`, `exorig artifact upload-dir <dir> [--ext ".png,.mp4,.glb,.json"] [--json]`, or `exorig artifact list [--json]` (or MCP `exorig_list_artifacts`) with zero `--worker` argument — defaults automatically to `EXORIG_WORKER_ID` via `EXORIG_BOARD_TOKEN`.
+
 ### Worker TTL Awareness & Graceful Wind-Down
 
 Cloud workers automatically receive `EXORIG_DEADLINE_AT`, `EXORIG_TTL_MAX_MINUTES`, and `/state/ttl.json` (plus `$HOME/.exorig-ttl.json`). At 15 minutes remaining, ExoRig sends a graceful wind-down warning so agents can commit, push, and save artifacts cleanly:

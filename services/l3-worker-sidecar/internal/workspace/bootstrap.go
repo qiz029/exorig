@@ -206,6 +206,9 @@ func (b *Bootstrapper) Bootstrap(ctx context.Context, req BootstrapRequest) (*Bo
 		if email := strings.TrimSpace(req.GitUserEmail); email != "" {
 			_, _ = b.runGit(ctx, rr.targetPath, "config", "user.email", email)
 		}
+		// Configure zero-leak ephemeral Git credential helper for read-only fetch (no token ever written to disk).
+		_, _ = b.runGit(ctx, rr.targetPath, "config", "credential.helper", "!exorig git-credential")
+		_, _ = b.runGit(ctx, rr.targetPath, "config", "credential.useHttpPath", "true")
 
 		headSHA, err := b.runGit(ctx, rr.targetPath, "rev-parse", "HEAD")
 		if err != nil {

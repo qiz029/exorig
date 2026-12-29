@@ -459,12 +459,11 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_push_worker",
-			Description: "Commit and push a worker's workspace changes to a Git branch and optionally open a GitHub Pull Request.",
+			Description: "Commit and push a worker's workspace changes to a non-protected Git branch and optionally open a GitHub Pull Request. Defaults worker_id to EXORIG_WORKER_ID inside cloud workers.",
 			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"worker_id"},
+				"type": "object",
 				"properties": map[string]any{
-					"worker_id":      map[string]any{"type": "string"},
+					"worker_id":      map[string]any{"type": "string", "description": "Optional worker ID (defaults to EXORIG_WORKER_ID inside cloud workers)"},
 					"alias":          map[string]any{"type": "string"},
 					"branch":         map[string]any{"type": "string"},
 					"commit_message": map[string]any{"type": "string"},
@@ -547,12 +546,11 @@ func (s *Server) listTools() []toolDefinition {
 		},
 		{
 			Name:        "exorig_list_artifacts",
-			Description: "List S3 artifacts with preview URLs stored for a worker.",
+			Description: "List S3 artifacts with preview URLs stored for a worker. Defaults worker_id to EXORIG_WORKER_ID inside cloud workers.",
 			InputSchema: map[string]any{
-				"type":     "object",
-				"required": []string{"worker_id"},
+				"type": "object",
 				"properties": map[string]any{
-					"worker_id": map[string]any{"type": "string"},
+					"worker_id": map[string]any{"type": "string", "description": "Optional worker ID (defaults to EXORIG_WORKER_ID inside cloud workers)"},
 				},
 			},
 		},
@@ -1414,7 +1412,10 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	case "exorig_push_worker":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
 		if workerID == "" {
-			return nil, errors.New("worker_id is required")
+			workerID = strings.TrimSpace(s.opts.Getenv("EXORIG_WORKER_ID"))
+		}
+		if workerID == "" {
+			return nil, errors.New("worker_id is required (or set EXORIG_WORKER_ID)")
 		}
 		createPR := boolArg(args, "create_pr", true)
 		return client.PushWorker(ctx, workerID, api.PushWorkerRequest{
@@ -1527,7 +1528,10 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	case "exorig_list_artifacts":
 		workerID := strings.TrimSpace(strArg(args, "worker_id", ""))
 		if workerID == "" {
-			return nil, errors.New("worker_id is required")
+			workerID = strings.TrimSpace(s.opts.Getenv("EXORIG_WORKER_ID"))
+		}
+		if workerID == "" {
+			return nil, errors.New("worker_id is required (or set EXORIG_WORKER_ID)")
 		}
 		return client.ListWorkerArtifacts(ctx, workerID)
 

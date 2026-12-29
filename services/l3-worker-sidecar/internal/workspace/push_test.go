@@ -95,8 +95,13 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 		hasHeader := len(args) >= 3 && args[0] == "-c" && args[1] == wantHeader
 		if hasHeader && args[2] == "push" {
 			sawPushAuth = true
+			for _, a := range args {
+				if a == "--force" || a == "--force-with-lease" || a == "-f" || strings.HasPrefix(a, "+") {
+					t.Fatalf("SECURITY VIOLATION: force push flag/refspec forbidden in sidecar push: %#v", args)
+				}
+			}
 			// Rewrite push destination to local bare repo so git push executes for real.
-			realArgs := []string{"push", "--force-with-lease", bareDir, args[len(args)-1]}
+			realArgs := []string{"push", bareDir, args[len(args)-1]}
 			return b.defaultGitExec(ctx, workdir, realArgs...)
 		}
 		if hasHeader {
@@ -118,7 +123,7 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 		t.Fatalf("expected transient HTTPS auth push, got res=%+v sawPushAuth=%v", res, sawPushAuth)
 	}
 
-	// Verify .git/config has zero token or extraHeader.
+	// Verify .git/config has zero token or extraHeader AND configures zero-leak exorig git-credential helper!
 	cfgBytes, err := os.ReadFile(filepath.Join(wsRoot, "priv", ".git", "config"))
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +131,23 @@ func TestPushTransientAuthHeaderNoGitConfigLeakAndErrorScrub(t *testing.T) {
 	cfgText := string(cfgBytes)
 	if strings.Contains(cfgText, tok) || strings.Contains(cfgText, encoded) || strings.Contains(strings.ToLower(cfgText), "extraheader") {
 		t.Fatalf("SECURITY VIOLATION: token leaked into .git/config:\n%s", cfgText)
+	}
+	if !strings.Contains(cfgText, "helper = !exorig git-credential") || !strings.Contains(cfgText, "useHttpPath = true") {
+		t.Fatalf("expected zero-leak git credential helper in .git/config:\n%s", cfgText)
+	}
+
+	// Verify Push rejects protected branches, force push, and + / : refspecs
+	for _, badReq := range []PushRequest{
+		{Alias: "priv", Branch: "main"},
+		{Alias: "priv", Branch: "master"},
+		{Alias: "priv", Branch: "release/v1"},
+		{Alias: "priv", Branch: "+exorig/feat"},
+		{Alias: "priv", Branch: "HEAD:refs/heads/main"},
+		{Alias: "priv", Branch: "exorig/feat", Force: true},
+	} {
+		if _, err := b.Push(ctx, badReq); !errors.Is(err, ErrInvalidRepo) {
+			t.Fatalf("expected ErrInvalidRepo for %+v, got %v", badReq, err)
+		}
 	}
 
 	// Simulate push failure echoing token -> error MUST scrub raw and base64 token!

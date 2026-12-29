@@ -135,6 +135,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runProject(ctx, args[1:], deps)
 	case "git":
 		cmdErr = runGit(ctx, args[1:], deps)
+	case "git-credential":
+		return runGitCredential(ctx, args[1:], deps)
 	case "credentials", "creds":
 		cmdErr = runCredentials(ctx, args[1:], deps)
 	case "byok":
@@ -1923,9 +1925,9 @@ func runWorkerPush(ctx context.Context, args []string, deps Dependencies) error 
 	if workerID == "" && fs.NArg() > 0 {
 		workerID = fs.Arg(0)
 	}
-	workerID = strings.TrimSpace(workerID)
+	workerID = firstNonEmptyStr(workerID, deps.Getenv("EXORIG_WORKER_ID"))
 	if workerID == "" {
-		return errors.New(`usage: exorig worker push <worker-id> [--branch <name>] [--message "<msg>"] [--no-pr] [--base <branch>] [--json]`)
+		return errors.New(`usage: exorig worker push [<worker-id>] [--branch <name>] [--message "<msg>"] [--no-pr] [--base <branch>] [--json]`)
 	}
 
 	client, _, err := loadWorkerClient(ctx, deps)
@@ -2460,23 +2462,64 @@ func runWorkerPullArtifacts(ctx context.Context, args []string, deps Dependencie
 
 func runArtifact(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
-		return errors.New("artifact requires a subcommand: upload | upload-dir")
+		return errors.New("artifact requires a subcommand: list | upload | upload-dir")
 	}
 	switch args[0] {
+	case "list":
+		return runArtifactList(ctx, args[1:], deps)
 	case "upload":
 		return runArtifactUpload(ctx, args[1:], deps)
 	case "upload-dir":
 		return runArtifactUploadDir(ctx, args[1:], deps)
 	default:
-		return fmt.Errorf("unknown artifact subcommand %q (expected upload or upload-dir)", args[0])
+		return fmt.Errorf("unknown artifact subcommand %q (expected list, upload, or upload-dir)", args[0])
 	}
+}
+
+func runArtifactList(ctx context.Context, args []string, deps Dependencies) error {
+	posWorker, flagArgs := extractLeadingPositional(args)
+	fs := flag.NewFlagSet("artifact list", flag.ContinueOnError)
+	fs.SetOutput(deps.ErrOut)
+	workerFlag := fs.String("worker", "", "Target worker ID (defaults to EXORIG_WORKER_ID inside cloud workers)")
+	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if posWorker == "" && fs.NArg() > 0 {
+		posWorker = fs.Arg(0)
+	}
+	wid := firstNonEmptyStr(*workerFlag, posWorker, deps.Getenv("EXORIG_WORKER_ID"))
+	if wid == "" {
+		return errors.New("usage: exorig artifact list [--worker <worker-id>] [--json]")
+	}
+	client, _, err := loadWorkerClient(ctx, deps)
+	if err != nil {
+		return err
+	}
+	res, err := client.ListWorkerArtifacts(ctx, wid)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(deps.Out, res)
+	}
+	if len(res.Artifacts) == 0 {
+		fmt.Fprintf(deps.Out, "No artifacts stored for worker %s\n", wid)
+		return nil
+	}
+	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "FILENAME\tSIZE\tTYPE\tKEY")
+	for _, a := range res.Artifacts {
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n", a.Filename, a.SizeBytes, a.ContentType, a.Key)
+	}
+	return tw.Flush()
 }
 
 func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) error {
 	localFile, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("artifact upload", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	workerID := fs.String("worker", "", "Target worker ID (required)")
+	workerID := fs.String("worker", "", "Target worker ID (defaults to EXORIG_WORKER_ID inside cloud workers)")
 	name := fs.String("name", "", "Optional artifact filename (defaults to local file basename)")
 	contentType := fs.String("content-type", "", "Optional MIME content type (auto-detected from extension)")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
@@ -2487,9 +2530,9 @@ func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) er
 		localFile = fs.Arg(0)
 	}
 	localFile = strings.TrimSpace(localFile)
-	wid := strings.TrimSpace(*workerID)
+	wid := firstNonEmptyStr(*workerID, deps.Getenv("EXORIG_WORKER_ID"))
 	if localFile == "" || wid == "" {
-		return errors.New("usage: exorig artifact upload <local-file> --worker <worker-id> [--name <filename>] [--json]")
+		return errors.New("usage: exorig artifact upload <local-file> [--worker <worker-id>] [--name <filename>] [--json]")
 	}
 
 	f, err := os.Open(localFile)
@@ -2514,7 +2557,7 @@ func runArtifactUpload(ctx context.Context, args []string, deps Dependencies) er
 		ct = detectArtifactContentType(targetName)
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
@@ -2553,7 +2596,7 @@ func runArtifactUploadDir(ctx context.Context, args []string, deps Dependencies)
 	localDir, flagArgs := extractLeadingPositional(args)
 	fs := flag.NewFlagSet("artifact upload-dir", flag.ContinueOnError)
 	fs.SetOutput(deps.ErrOut)
-	workerID := fs.String("worker", "", "Target worker ID (required)")
+	workerID := fs.String("worker", "", "Target worker ID (defaults to EXORIG_WORKER_ID inside cloud workers)")
 	extCSV := fs.String("ext", "", "Optional comma-separated file extensions (e.g. \".png,.mp4,.glb,.json\")")
 	maxFiles := fs.Int("max-files", 100, "Maximum number of files to upload (1..200)")
 	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
@@ -2564,9 +2607,9 @@ func runArtifactUploadDir(ctx context.Context, args []string, deps Dependencies)
 		localDir = fs.Arg(0)
 	}
 	localDir = strings.TrimSpace(localDir)
-	wid := strings.TrimSpace(*workerID)
+	wid := firstNonEmptyStr(*workerID, deps.Getenv("EXORIG_WORKER_ID"))
 	if localDir == "" || wid == "" {
-		return errors.New(`usage: exorig artifact upload-dir <local-dir> --worker <worker-id> [--ext ".png,.mp4,.glb,.json"] [--json]`)
+		return errors.New(`usage: exorig artifact upload-dir <local-dir> [--worker <worker-id>] [--ext ".png,.mp4,.glb,.json"] [--json]`)
 	}
 	if *maxFiles < 1 || *maxFiles > 200 {
 		return fmt.Errorf("invalid value %d for --max-files (allowed range: 1..200)", *maxFiles)
@@ -2642,7 +2685,7 @@ func runArtifactUploadDir(ctx context.Context, args []string, deps Dependencies)
 		return fmt.Errorf("scan directory %s: %w", localDir, walkErr)
 	}
 
-	client, _, err := loadAuthenticatedClient(ctx, deps)
+	client, _, err := loadWorkerClient(ctx, deps)
 	if err != nil {
 		return err
 	}
