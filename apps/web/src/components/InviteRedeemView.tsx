@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
-  Boxes,
   CheckCircle2,
   LogOut,
   RefreshCw,
@@ -12,6 +11,7 @@ import {
 import { useAuth } from '../auth/AuthContext';
 import { getApiBearerToken } from '../auth/oidc';
 import { ExoRigApiClient } from '../api/client';
+import { ExoRigMark } from './ExoRigLogo';
 import {
   normalizeIntegerDraftOnBlur,
   sanitizeIntegerDraft,
@@ -132,8 +132,14 @@ export const InviteRedeemView: React.FC<InviteRedeemViewProps> = ({ onOpenDocs }
       <div className="w-full max-w-lg exorig-panel rounded-lg overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.65)]">
         <div className="px-6 py-4 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="h-8 w-8 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
-              {isBootstrapAdmin ? <Sparkles className="w-4 h-4" /> : <Boxes className="w-4 h-4" />}
+            <div className="shrink-0">
+              {isBootstrapAdmin ? (
+                <div className="h-8 w-8 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+                  <Sparkles className="w-4 h-4" />
+                </div>
+              ) : (
+                <ExoRigMark size={30} />
+              )}
             </div>
             <div>
               <h1 className="text-sm font-semibold text-white tracking-tight">

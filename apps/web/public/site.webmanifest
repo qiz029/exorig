@@ -1,0 +1,17 @@
+{
+  "name": "ExoRig",
+  "short_name": "ExoRig",
+  "description": "Autonomous cloud workstations for multi-agent engineering fleets, self-healing Spot & GPU compute, and instant project showcases.",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#07090D",
+  "background_color": "#07090D",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

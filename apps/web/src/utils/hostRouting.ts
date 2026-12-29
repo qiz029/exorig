@@ -99,3 +99,40 @@ export function getPublicShowcaseApiBaseUrl(): string {
     ?.VITE_API_BASE_URL;
   return (envBase?.trim() || 'https://api.exorig.dev').replace(/\/+$/, '');
 }
+
+const CONSOLE_RESERVED_PATHS = [
+  '/auth/callback',
+  '/cli-auth',
+  '/invite',
+  '/github/callback',
+  '/docs',
+];
+
+/**
+ * Resolves whether the current host + pathname should render the flagship
+ * product landing page (`https://exorig.dev`):
+ *  1) `/landing` on ANY host (preview on app.exorig.dev / localhost)
+ *  2) Apex `exorig.dev` or `www.exorig.dev` EXCEPT auth/callback/docs/showcase paths
+ */
+export function resolveLandingRoute(hostname: string, pathname: string): boolean {
+  const cleanHost = hostname.trim().toLowerCase().replace(/\.$/, '');
+  const cleanPath = (pathname || '/').trim() || '/';
+
+  if (cleanPath === '/landing' || cleanPath.startsWith('/landing/')) {
+    return true;
+  }
+
+  if (cleanHost === 'exorig.dev' || cleanHost === 'www.exorig.dev') {
+    if (cleanPath.startsWith('/u/')) {
+      return false;
+    }
+    for (const reserved of CONSOLE_RESERVED_PATHS) {
+      if (cleanPath === reserved || cleanPath.startsWith(`${reserved}/`)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  return false;
+}

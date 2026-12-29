@@ -28,6 +28,7 @@ import type {
   ShowcaseReleasePlatform,
 } from '../types/exorig';
 import { getPublicShowcaseApiBaseUrl } from '../utils/hostRouting';
+import { ExoRigMark } from './ExoRigLogo';
 
 interface PublicShowcaseAppProps {
   handle: string;
@@ -200,6 +201,16 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
 
   const activeProfile = projectDetail?.profile ?? site?.profile;
   const project = projectDetail?.project;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const displayName = activeProfile?.display_name || `@${handle}`;
+    if (activeSlug && project?.title) {
+      document.title = `${project.title} — ${displayName} · ExoRig`;
+    } else {
+      document.title = `${displayName} (@${activeProfile?.handle || handle}) — ExoRig`;
+    }
+  }, [activeSlug, project?.title, activeProfile?.display_name, activeProfile?.handle, handle]);
   const orderedMedia = project
     ? [...project.media].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
     : [];
@@ -797,8 +808,9 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           href="https://exorig.dev"
           target="_blank"
           rel="noreferrer"
-          className="hover:text-cyan-300 transition"
+          className="inline-flex items-center gap-1.5 hover:text-cyan-300 transition"
         >
+          <ExoRigMark size={16} />
           Powered by ExoRig
         </a>
       </footer>

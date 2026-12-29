@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  ArrowUpRight,
   BookOpen,
-  Boxes,
   CheckCircle2,
   Circle,
   ClipboardList,
@@ -13,6 +13,7 @@ import {
   LogOut,
   OctagonAlert,
   Plus,
+  Search,
   Sliders,
   Sparkles,
   ToggleLeft,
@@ -28,10 +29,12 @@ import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BoardPanel } from './components/BoardPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
 import { CheckpointsPanel } from './components/CheckpointsPanel';
+import { CommandPalette } from './components/CommandPalette';
 import { ConnectorsPanel } from './components/ConnectorsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
 import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ExoRigWordmark } from './components/ExoRigLogo';
 import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { GitHubRepoLink } from './components/GitHubRepoLink';
@@ -112,6 +115,8 @@ export const ConsoleShell: React.FC = () => {
   const [selectedAgent, setSelectedAgent] = useState<AgentType>('claude-code');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [requestSpawnOpen, setRequestSpawnOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [showcaseHandle, setShowcaseHandle] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
 
   const isDemo = session?.mode === 'demo' && isLocalHost;
@@ -141,6 +146,30 @@ export const ConsoleShell: React.FC = () => {
   const [studioBoardEvents, setStudioBoardEvents] = useState<BoardEvent[]>([]);
 
   const [dcvState, setDcvState] = useState<{ worker: WorkerRecord; ticket: DisplayStreamTicket } | null>(null);
+
+  // Dynamic browser tab title (<View> · <ProjectName> — ExoRig)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (routePath === '/docs') return;
+    if (!session) {
+      document.title = 'Sign In — ExoRig';
+      return;
+    }
+    const tabLabels: Record<ConsoleTab, string> = {
+      studio: 'Studio',
+      board: 'Board',
+      showcase: 'Showcase',
+      repos: 'Repos',
+      connectors: 'Connectors',
+      checkpoints: 'Checkpoints',
+      settings: 'Settings',
+    };
+    const projName =
+      projects.find((p) => p.project_id === activeProjectId)?.name ||
+      projects[0]?.name ||
+      'Workspace';
+    document.title = `${tabLabels[activeTab]} · ${projName} — ExoRig`;
+  }, [activeTab, activeProjectId, projects, routePath, session]);
 
   // Reset dataset cleanly whenever auth mode or tenant changes
   useEffect(() => {
@@ -1478,71 +1507,99 @@ export const ConsoleShell: React.FC = () => {
     }
   };
 
-  const navItems: Array<{ id: ConsoleTab; label: string; icon: React.ReactNode; badge?: number }> = [
+  type SidebarNavItem = {
+    id: ConsoleTab | 'docs';
+    group: 'WORKSPACE' | 'INFRASTRUCTURE' | 'ACCOUNT';
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  };
+
+  const navItems: SidebarNavItem[] = [
     {
       id: 'studio',
+      group: 'WORKSPACE',
       label: 'Studio',
       icon: <Sparkles className="w-4 h-4" />,
       badge: projectApprovals.filter((a) => a.status === 'pending').length || undefined,
     },
     {
       id: 'board',
+      group: 'WORKSPACE',
       label: 'Board',
       icon: <ClipboardList className="w-4 h-4" />,
     },
     {
       id: 'showcase',
+      group: 'WORKSPACE',
       label: 'Showcase',
       icon: <Globe className="w-4 h-4" />,
     },
     {
-      id: 'connectors',
-      label: 'Tools / Connectors',
-      icon: <Wrench className="w-4 h-4" />,
-    },
-    {
-      id: 'checkpoints',
-      label: 'Checkpoints',
-      icon: <Layers className="w-4 h-4" />,
-      badge: projectCheckpoints.length || undefined,
-    },
-    {
       id: 'repos',
+      group: 'INFRASTRUCTURE',
       label: 'Repos',
       icon: <FolderGit2 className="w-4 h-4" />,
       badge: activeProject?.repos.length || undefined,
     },
     {
+      id: 'connectors',
+      group: 'INFRASTRUCTURE',
+      label: 'Tools / Connectors',
+      icon: <Wrench className="w-4 h-4" />,
+    },
+    {
+      id: 'checkpoints',
+      group: 'INFRASTRUCTURE',
+      label: 'Checkpoints',
+      icon: <Layers className="w-4 h-4" />,
+      badge: projectCheckpoints.length || undefined,
+    },
+    {
       id: 'settings',
+      group: 'ACCOUNT',
       label: 'Billing & Settings',
       icon: <Sliders className="w-4 h-4" />,
     },
+    {
+      id: 'docs',
+      group: 'ACCOUNT',
+      label: 'Docs & CLI',
+      icon: <BookOpen className="w-4 h-4" />,
+    },
+  ];
+
+  const navGroups: Array<'WORKSPACE' | 'INFRASTRUCTURE' | 'ACCOUNT'> = [
+    'WORKSPACE',
+    'INFRASTRUCTURE',
+    'ACCOUNT',
   ];
 
   const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
+  const currentTabLabel = navItems.find((i) => i.id === activeTab)?.label ?? 'Studio';
 
   return (
     <div className="min-h-screen bg-[#07090D] text-slate-100 flex flex-col lg:flex-row">
-      {/* Sidebar */}
-      <aside className="w-full lg:w-60 shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.07] bg-[#0A0D13] flex flex-col justify-between">
+      {/* Grouped 228px Linear/Vercel Sidebar */}
+      <aside
+        data-testid="console-sidebar"
+        className="w-full lg:w-[228px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.07] bg-[#0A0D13] flex flex-col justify-between"
+      >
         <div className="p-3.5 space-y-5">
           {/* Brand */}
-          <div className="flex items-center gap-2.5 px-1">
-            <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
-              <Boxes className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight text-white">ExoRig</div>
-              <div className="text-[11px] text-slate-500 truncate">
-                {tenantProfile.name || budget.tenant_name || 'Workspace'}
-              </div>
-            </div>
+          <div className="px-1">
+            <ExoRigWordmark
+              size="sm"
+              subtitle={tenantProfile.name || budget.tenant_name || 'Workspace'}
+            />
           </div>
 
           {/* Projects Section */}
           <div className="space-y-2">
             <div className="flex items-center justify-between px-1">
-              <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">Projects</span>
+              <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
+                Projects ({projects.length})
+              </span>
               <button
                 type="button"
                 onClick={() => setNewProjectOpen(true)}
@@ -1593,54 +1650,107 @@ export const ConsoleShell: React.FC = () => {
             </div>
           </div>
 
-          {/* Workspace Navigation */}
-          <div className="space-y-1.5">
-            <div className="px-1 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">Workspace</div>
-            <nav className="space-y-0.5">
-              {navItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`relative w-full flex items-center justify-between px-2.5 py-2 rounded-md text-xs font-medium transition cursor-pointer ${
-                      active
-                        ? 'bg-white/[0.05] text-white'
-                        : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-cyan-400"
-                      />
-                    )}
-                    <span className="flex items-center gap-2.5">
-                      <span className={active ? 'text-cyan-400' : 'text-slate-500'}>{item.icon}</span>
-                      {item.label}
-                    </span>
-                    {item.badge !== undefined && (
-                      <span
-                        className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
-                          item.id === 'studio'
-                            ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                            : 'bg-white/[0.05] text-slate-300 border border-white/[0.08]'
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
+          {/* Grouped Navigation */}
+          <nav aria-label="Workspace sections" className="space-y-4">
+            {navGroups.map((group) => (
+              <div key={group} className="space-y-1">
+                <div className="px-1.5 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
+                  {group}
+                </div>
+                <div className="space-y-0.5">
+                  {navItems
+                    .filter((item) => item.group === group)
+                    .map((item) => {
+                      const active = item.id !== 'docs' && activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            if (item.id === 'docs') {
+                              navigate('/docs');
+                            } else {
+                              setActiveTab(item.id);
+                            }
+                          }}
+                          className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                            active
+                              ? 'bg-white/[0.06] text-white'
+                              : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          {active && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-cyan-400"
+                            />
+                          )}
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className={active ? 'text-cyan-400' : 'text-slate-500'}>
+                              {item.icon}
+                            </span>
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {item.badge !== undefined && (
+                            <span
+                              className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
+                                item.id === 'studio'
+                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                  : 'bg-white/[0.05] text-slate-300 border border-white/[0.08]'
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            ))}
+          </nav>
         </div>
 
-        {/* User footer */}
-        <div className="px-3.5 py-3 border-t border-white/[0.07]">
-          <div className="flex items-center justify-between gap-2">
+        {/* Pinned Fleet & Budget Status Pill + User Footer */}
+        <div className="p-3 border-t border-white/[0.07] space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            data-testid="sidebar-fleet-budget-pill"
+            className="w-full exorig-well rounded-md p-2.5 text-left space-y-1.5 hover:border-white/[0.14] transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                  }`}
+                />
+                {runningWorkers.length} running
+              </span>
+              <span className="text-cyan-300">${liveBurnRateUsdPerHour.toFixed(2)}/h</span>
+            </div>
+            <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
+              <div
+                className={`h-full rounded-full ${
+                  budgetPct >= 100
+                    ? 'bg-rose-400'
+                    : budgetPct >= 80
+                      ? 'bg-amber-400'
+                      : 'bg-gradient-to-r from-cyan-400 to-emerald-400'
+                }`}
+                style={{ width: `${budgetPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500">
+              <span>
+                {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly}
+              </span>
+              <span>{budgetPct.toFixed(0)}%</span>
+            </div>
+          </button>
+
+          <div className="flex items-center justify-between gap-2 px-0.5">
             <div className="min-w-0">
               <div className="text-xs font-medium text-slate-200 truncate">{session.user.name}</div>
               <div className="text-[11px] font-mono text-slate-500 truncate">{session.user.email}</div>
@@ -1654,35 +1764,48 @@ export const ConsoleShell: React.FC = () => {
               <LogOut className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          <div className="flex items-center justify-between px-0.5 pt-1 border-t border-white/[0.05] text-[10px] font-mono text-slate-500">
+            <a
+              href="https://exorig.dev"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-cyan-300 transition"
+            >
+              exorig.dev
+            </a>
+            <a
+              href="https://github.com/exorig/exorig"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-slate-200 transition"
+            >
+              GitHub
+            </a>
+          </div>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="sticky top-0 z-30 min-h-12 border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-5 py-2 flex flex-wrap items-center justify-between gap-3">
+        {/* 52px Sticky Frosted Breadcrumb Header */}
+        <header className="sticky top-0 z-30 min-h-[52px] border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-5 py-2 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className={`h-2 w-2 rounded-full shrink-0 ${
+                runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400/60'
+              }`}
+              title="Live control stream"
+            />
             <h1 className="text-xs sm:text-sm font-semibold text-white tracking-tight">
               {activeProject ? activeProject.name : 'Workspace'}
-              <span className="text-slate-500 font-normal">
-                {' '}
-                / {navItems.find((i) => i.id === activeTab)?.label}
-              </span>
+              <span className="text-slate-500 font-normal"> / {currentTabLabel}</span>
             </h1>
-
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-white/[0.03] border border-white/[0.08] text-slate-300">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
-                }`}
-              />
-              ${liveBurnRateUsdPerHour.toFixed(2)}/h · {runningWorkers.length} running
-            </span>
 
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-300 transition cursor-pointer"
+              className="hidden xl:inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-300 transition cursor-pointer"
             >
               <DollarSign className="w-3 h-3 text-cyan-400" />
               {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
@@ -1690,6 +1813,32 @@ export const ConsoleShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="command-palette-trigger"
+              onClick={() => setCommandPaletteOpen(true)}
+              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-white/[0.09] bg-[#080A0F] hover:border-white/[0.18] text-slate-400 hover:text-slate-200 text-xs transition cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Search</span>
+              <kbd className="px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-slate-300">
+                ⌘K
+              </kbd>
+            </button>
+
+            {showcaseHandle && (
+              <a
+                href={`https://${showcaseHandle}.exorig.dev`}
+                target="_blank"
+                rel="noreferrer"
+                data-testid="header-open-showcase-link"
+                className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 text-xs font-medium transition"
+              >
+                Open Showcase
+                <ArrowUpRight className="w-3.5 h-3.5 text-cyan-400" />
+              </a>
+            )}
+
             {/* Localhost-only sandbox toggle — NEVER rendered on production hostnames */}
             {isLocalHost && (
               <button
@@ -1705,13 +1854,26 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/docs')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
               Docs &amp; CLI
             </button>
 
             <GitHubRepoLink compactLabelOnMobile />
+
+            <button
+              type="button"
+              data-testid="header-spawn-machine-btn"
+              onClick={() => {
+                setActiveTab('studio');
+                setRequestSpawnOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-semibold transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Spawn Machine
+            </button>
 
             <button
               type="button"
@@ -2042,10 +2204,15 @@ export const ConsoleShell: React.FC = () => {
               projects={projects}
               activeProjectId={activeProject?.project_id}
               onFetchOverview={async () => {
-                if (apiClient) return apiClient.getShowcaseOverview();
+                if (apiClient) {
+                  const ov = await apiClient.getShowcaseOverview();
+                  if (ov.profile?.handle) setShowcaseHandle(ov.profile.handle);
+                  return ov;
+                }
                 const fallbackHandle = (session?.user.email?.split('@')[0] || 'studio')
                   .toLowerCase()
                   .replace(/[^a-z0-9]+/g, '-');
+                setShowcaseHandle(fallbackHandle);
                 return {
                   profile: {
                     handle: fallbackHandle,
@@ -2070,10 +2237,12 @@ export const ConsoleShell: React.FC = () => {
               onUpdateProfile={async (patch) => {
                 if (apiClient) {
                   const res = await apiClient.updateShowcaseProfile(patch);
+                  if (res.profile?.handle) setShowcaseHandle(res.profile.handle);
                   notify(`Saved showcase profile (@${res.profile.handle}).`);
                   return res;
                 }
                 const h = patch.handle || 'studio';
+                setShowcaseHandle(h);
                 return {
                   profile: {
                     handle: h,
@@ -2404,6 +2573,27 @@ export const ConsoleShell: React.FC = () => {
         worker={dcvState?.worker ?? null}
         ticket={dcvState?.ticket ?? null}
         onClose={() => setDcvState(null)}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        onNavigateTab={(tab) => setActiveTab(tab)}
+        onOpenDocs={() => navigate('/docs')}
+        onSpawnMachine={() => {
+          setActiveTab('studio');
+          setRequestSpawnOpen(true);
+        }}
+        onNewProject={() => setNewProjectOpen(true)}
+        onCopyCliInstall={() => {
+          void navigator.clipboard?.writeText('curl -fsSL https://exorig.dev/install.sh | sh');
+          notify('Copied CLI install command to clipboard.');
+        }}
+        workers={projectWorkers}
+        onInspectWorker={(wid) => {
+          setActiveTab('studio');
+          notify(`Focused machine ${wid} in Studio.`);
+        }}
       />
     </div>
   );

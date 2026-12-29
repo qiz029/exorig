@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
-  Boxes,
   Check,
   Copy,
   Cpu,
@@ -14,6 +13,7 @@ import {
   Sparkles,
   Terminal,
 } from 'lucide-react';
+import { ExoRigMark } from './ExoRigLogo';
 import { GitHubRepoLink } from './GitHubRepoLink';
 
 interface DocsPageProps {
@@ -236,6 +236,9 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
   const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
 
   useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.title = 'Docs & CLI — ExoRig';
+    }
     if (typeof fetch !== 'function') return;
     let cancelled = false;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -293,9 +296,7 @@ export const DocsPage: React.FC<DocsPageProps> = ({ isAuthenticated, onBackToCon
             </button>
 
             <div className="flex items-center gap-2">
-              <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
-                <Boxes className="w-4 h-4" />
-              </div>
+              <ExoRigMark size={26} />
               <span className="text-sm font-semibold text-white tracking-tight">ExoRig Docs &amp; CLI</span>
               {manifest?.version && (
                 <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
