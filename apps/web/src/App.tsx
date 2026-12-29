@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { LayoutGroup, motion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -35,6 +36,7 @@ import { DcvStreamModal } from './components/DcvStreamModal';
 import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExoRigWordmark } from './components/ExoRigLogo';
+import { EXORIG_EASE, EXORIG_PILL_SPRING, ScaleBar } from './components/MotionPrimitives';
 import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
 import { GitHubRepoLink } from './components/GitHubRepoLink';
@@ -1650,65 +1652,69 @@ export const ConsoleShell: React.FC = () => {
             </div>
           </div>
 
-          {/* Grouped Navigation */}
-          <nav aria-label="Workspace sections" className="space-y-4">
-            {navGroups.map((group) => (
-              <div key={group} className="space-y-1">
-                <div className="px-1.5 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                  {group}
-                </div>
-                <div className="space-y-0.5">
-                  {navItems
-                    .filter((item) => item.group === group)
-                    .map((item) => {
-                      const active = item.id !== 'docs' && activeTab === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            if (item.id === 'docs') {
-                              navigate('/docs');
-                            } else {
-                              setActiveTab(item.id);
-                            }
-                          }}
-                          className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                            active
-                              ? 'bg-white/[0.06] text-white'
-                              : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03]'
-                          }`}
-                        >
-                          {active && (
-                            <span
-                              aria-hidden="true"
-                              className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-cyan-400"
-                            />
-                          )}
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <span className={active ? 'text-cyan-400' : 'text-slate-500'}>
-                              {item.icon}
+          {/* Grouped Navigation with Shared-Element Sliding Capsule (C1) */}
+          <LayoutGroup id="console-sidebar-nav">
+            <nav aria-label="Workspace sections" className="space-y-4">
+              {navGroups.map((group) => (
+                <div key={group} className="space-y-1">
+                  <div className="px-1.5 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
+                    {group}
+                  </div>
+                  <div className="space-y-0.5">
+                    {navItems
+                      .filter((item) => item.group === group)
+                      .map((item) => {
+                        const active = item.id !== 'docs' && activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              if (item.id === 'docs') {
+                                navigate('/docs');
+                              } else {
+                                setActiveTab(item.id);
+                              }
+                            }}
+                            className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                              active
+                                ? 'text-white'
+                                : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03]'
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId="console-nav-active-pill"
+                                transition={EXORIG_PILL_SPRING}
+                                aria-hidden="true"
+                                className="absolute inset-0 rounded-md bg-white/[0.06] border-l-2 border-cyan-400"
+                              />
+                            )}
+                            <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+                              <span className={active ? 'text-cyan-400' : 'text-slate-500'}>
+                                {item.icon}
+                              </span>
+                              <span className="truncate">{item.label}</span>
                             </span>
-                            <span className="truncate">{item.label}</span>
-                          </span>
-                          {item.badge !== undefined && (
-                            <span
-                              className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
-                                item.id === 'studio'
-                                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                  : 'bg-white/[0.05] text-slate-300 border border-white/[0.08]'
-                              }`}
-                            >
-                              {item.badge}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                            {item.badge !== undefined && (
+                              <span
+                                className={`relative z-10 text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
+                                  item.id === 'studio'
+                                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                                    : 'bg-white/[0.05] text-slate-300 border border-white/[0.08]'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </nav>
+              ))}
+            </nav>
+          </LayoutGroup>
         </div>
 
         {/* Pinned Fleet & Budget Status Pill + User Footer */}
@@ -1730,18 +1736,17 @@ export const ConsoleShell: React.FC = () => {
               </span>
               <span className="text-cyan-300">${liveBurnRateUsdPerHour.toFixed(2)}/h</span>
             </div>
-            <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
-              <div
-                className={`h-full rounded-full ${
-                  budgetPct >= 100
-                    ? 'bg-rose-400'
-                    : budgetPct >= 80
-                      ? 'bg-amber-400'
-                      : 'bg-gradient-to-r from-cyan-400 to-emerald-400'
-                }`}
-                style={{ width: `${budgetPct}%` }}
-              />
-            </div>
+            <ScaleBar
+              ratio={budgetPct / 100}
+              trackClassName="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden"
+              barClassName={
+                budgetPct >= 100
+                  ? 'bg-rose-400'
+                  : budgetPct >= 80
+                    ? 'bg-amber-400'
+                    : 'bg-gradient-to-r from-cyan-400 to-emerald-400'
+              }
+            />
             <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500">
               <span>
                 {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly}
@@ -1977,6 +1982,13 @@ export const ConsoleShell: React.FC = () => {
 
         {/* 4 Clean Views */}
         <main className="p-5 space-y-4 flex-1">
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18, ease: EXORIG_EASE }}
+            className="space-y-4"
+          >
           {activeTab === 'studio' && (
             <div className="space-y-4">
               <FleetSummaryBar
@@ -2559,6 +2571,7 @@ export const ConsoleShell: React.FC = () => {
               />
             </div>
           )}
+          </motion.div>
         </main>
       </div>
 

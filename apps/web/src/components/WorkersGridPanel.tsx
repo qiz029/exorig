@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   Box,
@@ -73,6 +74,13 @@ import {
   sanitizeIntegerDraft,
 } from '../utils/numericInput';
 import { AGENT_BRAND, AgentLogo, OsLogo } from './AgentLogo';
+import {
+  DURATION_FAST,
+  DURATION_MENU,
+  DURATION_PANEL,
+  EXORIG_EASE,
+  ScaleBar,
+} from './MotionPrimitives';
 import { ArtifactMediaLightbox } from './artifacts/ArtifactMediaLightbox';
 import { ImageCompareModal } from './artifacts/ImageCompareModal';
 import { artifactExtensionBadge, classifyArtifact } from './artifacts/mediaType';
@@ -1218,8 +1226,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                   : `$${worker.hourly_rate_usd.toFixed(2)}/h`;
 
             return (
-              <div
+              <motion.div
                 key={worker.worker_id}
+                layout
+                transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
                 data-testid={`worker-card-${worker.worker_id}`}
                 className={`exorig-worker-tile rounded-lg p-3 space-y-2.5 ${
                   worker.role === 'foreman'
@@ -1340,17 +1350,12 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         >
                           <Clock className={`w-2.5 h-2.5 ${isLow ? 'text-amber-400' : 'text-cyan-400'}`} />
                           <span>{ttl.label}</span>
-                          <span
+                          <ScaleBar
+                            ratio={pctRemaining / 100}
                             data-testid={`worker-ttl-gauge-${worker.worker_id}`}
-                            className="inline-block w-10 h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
-                          >
-                            <span
-                              className={`block h-full rounded-full ${
-                                isLow ? 'bg-amber-400' : 'bg-cyan-400'
-                              }`}
-                              style={{ width: `${pctRemaining}%` }}
-                            />
-                          </span>
+                            trackClassName="inline-block w-10 h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+                            barClassName={isLow ? 'bg-amber-400' : 'bg-cyan-400'}
+                          />
                         </span>
                         {onExtendWorkerTtl && (
                           <button
@@ -1724,11 +1729,18 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </div>
 
                 {/* Secondary Controls Row (opened via More ▾) */}
-                {moreOpen && (
-                  <div
-                    data-testid={`worker-more-menu-${worker.worker_id}`}
-                    className="exorig-well rounded-md px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs"
-                  >
+                <AnimatePresence initial={false}>
+                  {moreOpen && (
+                    <motion.div
+                      key={`more-${worker.worker_id}`}
+                      data-testid={`worker-more-menu-${worker.worker_id}`}
+                      initial={{ opacity: 0, scale: 0.97, y: -4 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.97, y: -4 }}
+                      transition={{ duration: DURATION_MENU, ease: EXORIG_EASE }}
+                      style={{ transformOrigin: 'top right' }}
+                      className="exorig-well rounded-md px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs"
+                    >
                     {worker.state !== 'stopped' && worker.state !== 'unreachable' && onPushWorker && (
                       <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] text-slate-300 text-[11px] cursor-pointer">
                         <input
@@ -1824,8 +1836,9 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                         Delete
                       </button>
                     )}
-                  </div>
-                )}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
 
                 {/* Unpushed Commits Guard Warning on Delete (409 unpushed_commits_present) */}
                 {unpushedDeleteByWorker[worker.worker_id] && (
@@ -2454,7 +2467,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                     </div>
                   );
                 })()}
-              </div>
+              </motion.div>
             );
           })}
           {workerFilter === 'active' && stoppedCount > 0 && (
@@ -2589,9 +2602,25 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
       )}
 
       {/* + New Agent Modal with 3 Preset Machine Cards + Collapsible Advanced */}
-      {spawnModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-xl exorig-modal rounded-lg overflow-hidden my-6">
+      <AnimatePresence>
+        {spawnModalOpen && (
+          <motion.div
+            key="spawn-modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: DURATION_FAST, ease: EXORIG_EASE }}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+          >
+            <motion.div
+              key="spawn-modal-surface"
+              initial={{ opacity: 0, scale: 0.96, y: -8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: -6 }}
+              transition={{ duration: DURATION_MENU, ease: EXORIG_EASE }}
+              style={{ transformOrigin: 'top right' }}
+              className="w-full max-w-xl exorig-modal rounded-lg overflow-hidden my-6"
+            >
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
               <div>
                 <h3 className="text-sm font-semibold tracking-tight text-white">Launch Cloud Agent</h3>
@@ -3166,9 +3195,10 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {/* Unified Rich Media & 3D Lightbox */}
       {lightboxArtifact && lightboxArtifact.preview_url && (
         <div data-testid="artifact-lightbox">

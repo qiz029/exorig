@@ -147,7 +147,8 @@ describe('Wave 34 — Product & Brand Polish (Landing Page, Brand Mark, Split Lo
     expect(html).toContain('data-testid="exorig-landing-page"');
     expect(html).toContain('data-testid="exorig-wordmark"');
     expect(html).toContain('data-testid="exorig-mark"');
-    expect(html).toContain('Cloud workstations that ship code while you sleep.');
+    expect(html).toContain('Cloud workstations that ship code');
+    expect(html).toContain('while you sleep.');
     expect(html).toContain('curl -fsSL https://exorig.dev/install.sh | sh');
     expect(html).toContain('data-testid="landing-bento-grid"');
     expect(html).toContain('Cloud Foreman');

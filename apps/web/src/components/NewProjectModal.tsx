@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { DURATION_FAST, DURATION_MENU, EXORIG_EASE } from './MotionPrimitives';
 import {
   Check,
   ChevronDown,
@@ -89,8 +91,6 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
     });
   };
 
-  if (!open) return null;
-
   const updateRepo = (id: string, patch: Partial<DraftRepoRow>) => {
     setRepos((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
@@ -157,8 +157,25 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl exorig-modal rounded-lg overflow-hidden my-8">
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="new-project-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: DURATION_FAST, ease: EXORIG_EASE }}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <motion.div
+            key="new-project-modal-card"
+            initial={{ opacity: 0, scale: 0.96, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: -6 }}
+            transition={{ duration: DURATION_MENU, ease: EXORIG_EASE }}
+            style={{ transformOrigin: 'top left' }}
+            className="w-full max-w-2xl exorig-modal rounded-lg overflow-hidden my-8"
+          >
         <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between bg-white/[0.02]">
           <div className="flex items-center gap-2.5">
             <div className="h-7 w-7 rounded-md bg-cyan-400/12 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
@@ -409,7 +426,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 };

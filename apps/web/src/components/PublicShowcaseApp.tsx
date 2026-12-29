@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import {
   ArrowLeft,
   Box,
@@ -29,6 +30,7 @@ import type {
 } from '../types/exorig';
 import { getPublicShowcaseApiBaseUrl } from '../utils/hostRouting';
 import { ExoRigMark } from './ExoRigLogo';
+import { DURATION_FAST, DURATION_PANEL, EXORIG_EASE, EXORIG_SPRING } from './MotionPrimitives';
 
 interface PublicShowcaseAppProps {
   handle: string;
@@ -305,7 +307,8 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
         </div>
       </header>
 
-      {/* Main Content */}
+      {/* Main Content with Album <-> Project Detail Shared-Element Continuity (C4) */}
+      <LayoutGroup id="public-showcase-continuity">
       <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-8">
         {loading ? (
           <div className="exorig-panel rounded-lg p-12 flex flex-col items-center justify-center gap-3 text-xs font-mono text-slate-400">
@@ -346,9 +349,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
 
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5">
-                  <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+                  <motion.h1
+                    layoutId={`showcase-title-${project.slug}`}
+                    transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
+                    className="text-2xl sm:text-3xl font-semibold tracking-tight text-white"
+                  >
                     {project.title}
-                  </h1>
+                  </motion.h1>
                   {project.tagline && (
                     <p className="text-sm text-slate-300 max-w-2xl">{project.tagline}</p>
                   )}
@@ -370,7 +377,9 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
 
             {/* Interactive Media Gallery */}
             {orderedMedia.length > 0 && selectedMedia && (
-              <section
+              <motion.section
+                layoutId={`showcase-cover-${project.slug}`}
+                transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
                 data-testid="public-media-gallery"
                 className="exorig-panel rounded-lg overflow-hidden"
               >
@@ -475,7 +484,7 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                     })}
                   </div>
                 )}
-              </section>
+              </motion.section>
             )}
 
             {/* Description & Downloads Grid */}
@@ -702,7 +711,11 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                     onClick={() => navigateToSlug(card.slug)}
                     className="group text-left exorig-panel rounded-lg overflow-hidden hover:border-cyan-400/50 transition flex flex-col cursor-pointer"
                   >
-                    <div className="relative aspect-[16/10] w-full bg-[#090C12] overflow-hidden border-b border-white/[0.06]">
+                    <motion.div
+                      layoutId={`showcase-cover-${card.slug}`}
+                      transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
+                      className="relative aspect-[16/10] w-full bg-[#090C12] overflow-hidden border-b border-white/[0.06]"
+                    >
                       {card.cover_url ? (
                         <img
                           src={card.cover_url}
@@ -722,13 +735,17 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                           v{card.latest_version.replace(/^v/i, '')}
                         </span>
                       )}
-                    </div>
+                    </motion.div>
 
                     <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                       <div className="space-y-1.5">
-                        <h2 className="text-sm font-semibold text-white group-hover:text-cyan-200 transition">
+                        <motion.h2
+                          layoutId={`showcase-title-${card.slug}`}
+                          transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
+                          className="text-sm font-semibold text-white group-hover:text-cyan-200 transition"
+                        >
                           {card.title}
-                        </h2>
+                        </motion.h2>
                         {card.tagline && (
                           <p className="text-xs text-slate-400 line-clamp-2 leading-relaxed">
                             {card.tagline}
@@ -777,30 +794,42 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           </div>
         )}
       </main>
+      </LayoutGroup>
 
-      {/* Lightbox for Fullscreen Image */}
-      {lightboxMedia && lightboxMedia.url && (
-        <div
-          data-testid="public-media-lightbox"
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
-          onClick={() => setLightboxMedia(null)}
-        >
-          <button
-            type="button"
-            aria-label="Close fullscreen preview"
+      {/* Spring-Animated Fullscreen Image Lightbox */}
+      <AnimatePresence>
+        {lightboxMedia && lightboxMedia.url && (
+          <motion.div
+            key="public-media-lightbox"
+            data-testid="public-media-lightbox"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: DURATION_FAST, ease: EXORIG_EASE }}
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
             onClick={() => setLightboxMedia(null)}
-            className="absolute top-4 right-4 p-2 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-white cursor-pointer"
           >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={lightboxMedia.url}
-            alt={lightboxMedia.title || 'Preview'}
-            className="max-h-[90vh] max-w-[92vw] object-contain rounded-lg"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
-      )}
+            <button
+              type="button"
+              aria-label="Close fullscreen preview"
+              onClick={() => setLightboxMedia(null)}
+              className="absolute top-4 right-4 p-2 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <motion.img
+              src={lightboxMedia.url}
+              alt={lightboxMedia.title || 'Preview'}
+              initial={{ opacity: 0, scale: 0.94 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              transition={EXORIG_SPRING}
+              className="max-h-[90vh] max-w-[92vw] object-contain rounded-lg"
+              onClick={(e) => e.stopPropagation()}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Subtle Footer */}
       <footer className="border-t border-white/[0.06] py-5 px-5 text-center text-[11px] font-mono text-slate-500">

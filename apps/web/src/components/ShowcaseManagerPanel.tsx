@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import { DURATION_PANEL, EXORIG_EASE } from './MotionPrimitives';
 import {
   ArrowLeft,
   ArrowRight,
@@ -1268,8 +1270,10 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       const isCover = activeRecord?.cover_media_id === m.media_id;
                       const isDraft = m.status === 'draft';
                       return (
-                        <div
+                        <motion.div
                           key={m.media_id}
+                          layout
+                          transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
                           draggable={Boolean(onReorderMedia)}
                           onDragStart={() => setDraggingMediaId(m.media_id)}
                           onDragOver={(e) => {
@@ -1414,7 +1418,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                               )}
                             </div>
                           </div>
-                        </div>
+                        </motion.div>
                       );
                     })}
                   </div>

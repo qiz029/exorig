@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
+import { DURATION_PANEL, EXORIG_EASE } from './MotionPrimitives';
 import {
   CheckCircle2,
   ClipboardList,
@@ -540,8 +542,10 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                 <div className="text-xs text-slate-500 text-center py-6">No open tasks</div>
               ) : (
                 boardState!.open_tasks.map((task) => (
-                  <div
+                  <motion.div
                     key={task.task_id}
+                    layout
+                    transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
                     data-testid={`board-task-${task.task_id}`}
                     className="exorig-well rounded-md p-3 space-y-1.5"
                   >
@@ -582,7 +586,7 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                         ))}
                       </div>
                     )}
-                  </div>
+                  </motion.div>
                 ))
               )}
             </div>
@@ -601,8 +605,10 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                 <div className="text-xs text-slate-500 text-center py-6">No claimed tasks</div>
               ) : (
                 boardState!.in_progress_tasks.map((task) => (
-                  <div
+                  <motion.div
                     key={task.task_id}
+                    layout
+                    transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
                     data-testid={`board-task-${task.task_id}`}
                     className="exorig-well rounded-md p-3 space-y-2 border-cyan-400/20"
                   >
@@ -649,7 +655,7 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                         ))}
                       </div>
                     )}
-                  </div>
+                  </motion.div>
                 ))
               )}
             </div>
@@ -670,8 +676,10 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                 boardState!.pending_review_tasks.map((task) => {
                   const busy = busyAction === `review:${task.task_id}`;
                   return (
-                    <div
+                    <motion.div
                       key={task.task_id}
+                      layout
+                      transition={{ duration: DURATION_PANEL, ease: EXORIG_EASE }}
                       data-testid={`board-task-${task.task_id}`}
                       className="exorig-well rounded-md p-3 space-y-2 border-amber-500/25"
                     >
@@ -791,7 +799,7 @@ export const BoardPanel: React.FC<BoardPanelProps> = ({
                           Reject
                         </button>
                       </div>
-                    </div>
+                    </motion.div>
                   );
                 })
               )}
