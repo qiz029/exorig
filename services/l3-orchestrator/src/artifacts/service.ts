@@ -135,6 +135,36 @@ export function buildArtifactKey(
   };
 }
 
+/**
+ * Strictly validates that an S3 storage key is scoped inside `tenants/${tenantId}/`
+ * with no path traversal, backslashes, or null bytes.
+ */
+export function assertTenantScopedKey(tenantId: string, rawKey: string): string {
+  const cleanTenant = typeof tenantId === 'string' ? tenantId.trim() : '';
+  if (!cleanTenant) {
+    throw new ArtifactError('tenantId is required', 400);
+  }
+  if (typeof rawKey !== 'string') {
+    throw new ArtifactError('key is required', 403);
+  }
+  const key = rawKey.trim();
+  const requiredPrefix = `tenants/${cleanTenant}/`;
+  if (
+    !key ||
+    key.includes('\0') ||
+    key.includes('..') ||
+    key.includes('\\') ||
+    !key.startsWith(requiredPrefix) ||
+    key.length <= requiredPrefix.length
+  ) {
+    throw new ArtifactError(
+      `Artifact key must strictly start with "${requiredPrefix}"`,
+      403,
+    );
+  }
+  return key;
+}
+
 interface InMemoryArtifactMeta {
   key: string;
   filename: string;
@@ -241,6 +271,81 @@ export class ArtifactService {
       );
     }
     return `https://artifacts.local.invalid/${encodeURI(key)}?X-Mock-Expires=${expiresInSeconds}&op=get`;
+  }
+
+  /**
+   * Generates a short-lived presigned GET URL for a tenant-scoped object key,
+   * strictly enforcing `key.startsWith('tenants/' + tenantId + '/')`.
+   */
+  async presignGetKey(
+    tenantId: string,
+    rawKey: string,
+    expiresInSeconds = 900,
+  ): Promise<string> {
+    const key = assertTenantScopedKey(tenantId, rawKey);
+    if (this.bucket && this.s3) {
+      return this.presignUrlFn(
+        this.s3,
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+        }),
+        { expiresIn: expiresInSeconds },
+      );
+    }
+    return `https://artifacts.local.invalid/${encodeURI(key)}?X-Mock-Expires=${expiresInSeconds}&op=get`;
+  }
+
+  /**
+   * Generates a short-lived presigned PUT URL for a tenant-scoped project object key,
+   * strictly enforcing `key.startsWith('tenants/' + tenantId + '/')`.
+   */
+  async presignProjectKey(
+    tenantId: string,
+    rawKey: string,
+    explicitContentType?: string,
+    expiresInSeconds = 600,
+  ): Promise<{
+    key: string;
+    content_type: string;
+    upload_url: string;
+    expires_in_seconds: number;
+  }> {
+    const key = assertTenantScopedKey(tenantId, rawKey);
+    const filename = path.posix.basename(key);
+    const contentType =
+      explicitContentType?.trim() || inferArtifactContentType(filename);
+
+    let uploadUrl: string;
+    if (this.bucket && this.s3) {
+      uploadUrl = await this.presignUrlFn(
+        this.s3,
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          ContentType: contentType,
+        }),
+        { expiresIn: expiresInSeconds },
+      );
+    } else {
+      uploadUrl = `https://artifacts.local.invalid/${encodeURI(key)}?X-Mock-Expires=${expiresInSeconds}&op=put`;
+      if (!this.inMemoryItems.has(key)) {
+        this.inMemoryItems.set(key, {
+          key,
+          filename,
+          content_type: contentType,
+          size_bytes: 0,
+          last_modified: new Date().toISOString(),
+        });
+      }
+    }
+
+    return {
+      key,
+      content_type: contentType,
+      upload_url: uploadUrl,
+      expires_in_seconds: expiresInSeconds,
+    };
   }
 
   async listArtifacts(

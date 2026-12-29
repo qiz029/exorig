@@ -1144,3 +1144,102 @@ export interface ShowcasePresignResponse {
   expires_in_seconds?: number;
   expires_in_sec?: number;
 }
+
+// --- Wave 39: Project Milestone Checkpoints & Cadence Policy ---
+
+export interface CheckpointCadencePolicy {
+  min_interval_hours: number;
+  target_interval_hours: number;
+  updated_at?: string;
+}
+
+export type CheckpointArtifactKind = 'image' | 'video' | 'model3d' | 'report' | 'other';
+
+export interface CheckpointArtifactBinding {
+  key: string;
+  filename: string;
+  content_type: string;
+  kind?: CheckpointArtifactKind;
+  size_bytes?: number;
+  worker_id?: string;
+  caption?: string;
+  preview_url?: string;
+  url?: string;
+  attached_at?: string;
+}
+
+export interface CheckpointArtifactInput {
+  key: string;
+  filename?: string;
+  content_type?: string;
+  size_bytes?: number;
+  worker_id?: string;
+  caption?: string;
+}
+
+export interface ProjectCheckpointRecord {
+  checkpoint_id: string;
+  project_id: string;
+  tenant_id?: string;
+  title: string;
+  explanation_md: string;
+  author_role?: 'foreman' | 'owner' | 'worker' | 'system' | string;
+  author_id?: string;
+  author_label?: string;
+  created_at: string;
+  updated_at?: string;
+  window_hours?: number | null;
+  window_start_at?: string | null;
+  round_id?: number | string | null;
+  branch?: string;
+  commit_shas?: string[];
+  task_ids?: string[];
+  spend_usd?: number | null;
+  artifacts: CheckpointArtifactBinding[];
+  promoted_showcase_post_id?: string | null;
+  promoted_at?: string | null;
+  forced?: boolean;
+}
+
+export interface ProjectCheckpointsResponse {
+  project_id: string;
+  checkpoints: ProjectCheckpointRecord[];
+  policy: CheckpointCadencePolicy;
+  hours_since_last: number | null;
+  next_allowed_at: string | null;
+  milestone_due: boolean;
+}
+
+export interface CreateProjectCheckpointInput {
+  title: string;
+  explanation_md: string;
+  artifacts?: CheckpointArtifactInput[];
+  round_id?: number | string;
+  branch?: string;
+  commit_shas?: string[];
+  task_ids?: string[];
+  spend_usd?: number;
+  force?: boolean;
+}
+
+export interface PresignCheckpointArtifactResponse {
+  key: string;
+  filename: string;
+  content_type: string;
+  upload_url: string;
+  expires_in_seconds: number;
+}
+
+export interface PromoteCheckpointShowcaseResponse {
+  checkpoint: ProjectCheckpointRecord;
+  post: ShowcasePost;
+  staged_media_count: number;
+}
+
+export interface CheckpointTooSoonDetails {
+  error?: string;
+  message?: string;
+  min_interval_hours?: number;
+  remaining_hours?: number;
+  next_allowed_at?: string;
+}

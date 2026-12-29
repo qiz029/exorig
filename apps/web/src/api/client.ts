@@ -17,12 +17,15 @@ import type {
   BootstrapWorkspaceInput,
   ByokProvider,
   ByokProviderStatus,
+  CheckpointArtifactInput,
+  CheckpointCadencePolicy,
   CheckpointExportEntry,
   ConnectorAuditEntry,
   ConnectorRecord,
   ConnectorTemplate,
   CreateConnectorInput,
   CreateCredentialInput,
+  CreateProjectCheckpointInput,
   CreateProjectInput,
   CredentialProfileMetadata,
   CredentialProvider,
@@ -37,9 +40,13 @@ import type {
   LargeFilePolicy,
   ListWorkerArtifactsResponse,
   MeResponse,
+  PresignCheckpointArtifactResponse,
   Project,
+  ProjectCheckpointRecord,
+  ProjectCheckpointsResponse,
   ProjectRepoMount,
   ProjectShowcaseRecord,
+  PromoteCheckpointShowcaseResponse,
   PublicPostDetailResponse,
   PublicProjectDetailResponse,
   PublicSiteResponse,
@@ -2034,6 +2041,115 @@ export class ExoRigApiClient {
       const txt = await resp.text().catch(() => '');
       throw new ApiError(resp.status, `Upload failed (${resp.status}): ${txt || resp.statusText}`);
     }
+  }
+
+  // --- Wave 39: Project Milestone Checkpoints & Cadence Policy ---
+
+  async listProjectCheckpoints(projectId: string): Promise<ProjectCheckpointsResponse> {
+    const raw = await this.request<Partial<ProjectCheckpointsResponse>>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints`,
+    );
+    return {
+      project_id: raw.project_id ?? projectId,
+      checkpoints: Array.isArray(raw.checkpoints) ? raw.checkpoints : [],
+      policy: raw.policy ?? { min_interval_hours: 5, target_interval_hours: 8 },
+      hours_since_last:
+        typeof raw.hours_since_last === 'number' && Number.isFinite(raw.hours_since_last)
+          ? raw.hours_since_last
+          : null,
+      next_allowed_at: typeof raw.next_allowed_at === 'string' ? raw.next_allowed_at : null,
+      milestone_due: Boolean(raw.milestone_due),
+    };
+  }
+
+  async createProjectCheckpoint(
+    projectId: string,
+    input: CreateProjectCheckpointInput,
+  ): Promise<{ checkpoint: ProjectCheckpointRecord; policy: CheckpointCadencePolicy }> {
+    return this.request<{ checkpoint: ProjectCheckpointRecord; policy: CheckpointCadencePolicy }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async presignCheckpointArtifact(
+    projectId: string,
+    input: { filename: string; content_type?: string },
+  ): Promise<PresignCheckpointArtifactResponse> {
+    return this.request<PresignCheckpointArtifactResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints/presign`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  }
+
+  async uploadCheckpointArtifactToS3(
+    uploadUrl: string,
+    body: Blob,
+    contentType?: string,
+  ): Promise<void> {
+    await this.uploadToPresignedS3(
+      uploadUrl,
+      body,
+      contentType || body.type || 'application/octet-stream',
+    );
+  }
+
+  async attachCheckpointArtifacts(
+    projectId: string,
+    cpId: string,
+    artifacts: CheckpointArtifactInput[],
+  ): Promise<{ checkpoint: ProjectCheckpointRecord }> {
+    return this.request<{ checkpoint: ProjectCheckpointRecord }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints/${encodeURIComponent(cpId)}/artifacts`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ artifacts }),
+      },
+    );
+  }
+
+  async updateCheckpointPolicy(
+    projectId: string,
+    patch: { min_interval_hours?: number; target_interval_hours?: number },
+  ): Promise<{ policy: CheckpointCadencePolicy }> {
+    return this.request<{ policy: CheckpointCadencePolicy }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints/policy`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  }
+
+  async promoteCheckpointToShowcase(
+    projectId: string,
+    cpId: string,
+  ): Promise<PromoteCheckpointShowcaseResponse> {
+    return this.request<PromoteCheckpointShowcaseResponse>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints/${encodeURIComponent(cpId)}/promote-showcase`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+  }
+
+  async deleteProjectCheckpoint(
+    projectId: string,
+    cpId: string,
+  ): Promise<{ deleted: true; checkpoint_id: string }> {
+    return this.request<{ deleted: true; checkpoint_id: string }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/checkpoints/${encodeURIComponent(cpId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
   }
 }
 

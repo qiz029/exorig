@@ -19,7 +19,7 @@ Guide the user through setting up their ExoRig cloud workstation workspace in **
 
 You can execute every step below using either:
 - The single-binary `exorig` CLI with `--json` for machine-readable output, **or**
-- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker` (supports `ttl_max_minutes` & `ttl_idle_minutes`), `exorig_worker_ttl`, `exorig_worker_extend`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, `exorig_tool_list`, `exorig_tool_guide`, `exorig_tool_call`, `exorig_tool_run`, `exorig_connector_list`, and `exorig_account_overview`.
+- The built-in stdio MCP server (`exorig mcp`), which exposes `exorig_status`, `exorig_bootstrap_workspace`, `exorig_redeem_invite`, `exorig_list_credentials`, `exorig_sync_credential`, `exorig_github_status`, `exorig_list_github_repos`, `exorig_list_projects`, `exorig_create_project`, `exorig_add_project_repo`, `exorig_list_workers`, `exorig_spawn_worker` (supports `ttl_max_minutes` & `ttl_idle_minutes`), `exorig_worker_ttl`, `exorig_worker_extend`, `exorig_prompt_worker`, `exorig_worker_interrupt`, `exorig_worker_steer`, `exorig_worker_wait`, `exorig_queue_prompts`, `exorig_push_worker`, `exorig_worker_sync`, `exorig_worker_logs`, `exorig_stop_worker`, `exorig_resume_worker`, `exorig_list_artifacts`, `exorig_pull_artifact`, `exorig_pull_artifacts_dir`, `exorig_list_checkpoints`, `exorig_export_checkpoint`, `exorig_checkpoint_list`, `exorig_checkpoint_create`, `exorig_checkpoint_promote_showcase`, `exorig_board_state`, `exorig_board_read`, `exorig_board_wait`, `exorig_board_post`, `exorig_board_task_create`, `exorig_board_task_claim`, `exorig_board_task_renew`, `exorig_board_task_submit`, `exorig_board_task_review`, `exorig_board_lock_acquire`, `exorig_board_lock_release`, `exorig_board_round`, `exorig_tool_list`, `exorig_tool_guide`, `exorig_tool_call`, `exorig_tool_run`, `exorig_connector_list`, `exorig_showcase_status`, `exorig_showcase_upload_media`, `exorig_showcase_upload_release`, `exorig_showcase_create_post`, `exorig_showcase_approve_draft`, and `exorig_account_overview`.
 
 ---
 
@@ -296,4 +296,24 @@ exorig showcase post list <project-id> --json
 exorig showcase post create <project-id> --title "v0.1.0 Release Notes" --body-file ./CHANGELOG.md --tags "release" [--publish] --json
 exorig showcase post update <project-id> <post-id> --publish --json
 exorig showcase post delete <project-id> <post-id> --json
+```
+
+### Project Milestone Checkpoints & 5–10h Cloud Foreman Cadence
+
+Capture human-reviewable project milestones with rich Markdown explanations, bound visual/playable artifacts, Git branch/commit provenance, and board task links (auto-authenticates inside Cloud Foreman / cloud workers via `EXORIG_BOARD_TOKEN` + `EXORIG_PROJECT_ID`, and also exposed as MCP tools `exorig_checkpoint_list`, `exorig_checkpoint_create`, and `exorig_checkpoint_promote_showcase`):
+- **5–10h Cloud Foreman Milestone Cadence Best Practice**:
+  - Aim for **one verified milestone checkpoint every 5–10 hours** of active autonomous work (default policy: `min_interval_hours=5`, `target_interval_hours=8`). Check `exorig checkpoint list --json` (or `exorig_checkpoint_list`) to see `hours_since_last`, `next_allowed_at`, and `milestone_due`.
+  - Do **not** spam commit-level updates as checkpoints — batch related board tasks until a meaningful, tested, visually verifiable increment is ready.
+  - Attach visual proof (screenshots, MP4 clips, rendered previews, or performance reports): passing a local file path to `--artifact` automatically calls presign + S3 PUT upload, while passing an existing `tenants/...` S3 artifact key binds it directly with zero re-upload.
+  - Creating before `min_interval_hours` returns `409 milestone_too_soon` with `remaining_hours` and `next_allowed_at`; wait until the cadence window opens unless an urgent release requires `--force` (`force: true`).
+  - Promote major milestones to the public Showcase CMS with `exorig checkpoint promote` (or `exorig_checkpoint_promote_showcase`) to stage a devlog post + gallery media in one step.
+```bash
+exorig checkpoint list [--project <project-id>] --json
+exorig checkpoint create --title "Playable combat loop v1" --explanation-file ./milestone.md \
+  --artifact ./preview.png --caption "Arena lighting pass" \
+  --artifact "tenants/<tid>/workers/<wid>/artifacts/capture.mp4" --caption "60fps gameplay clip" \
+  --branch feat/combat-loop --commit abc1234 --task tsk-101 [--force] [--project <project-id>] --json
+exorig checkpoint attach <checkpoint-id> --artifact ./benchmark.json --caption "Frame timings" [--project <project-id>] --json
+exorig checkpoint policy [--min-hours 5] [--target-hours 8] [--project <project-id>] --json
+exorig checkpoint promote <checkpoint-id> [--project <project-id>] --json
 ```

@@ -218,7 +218,11 @@ Commands:
   artifact list|upload|upload-dir      List or upload artifacts to S3 (auto-auths via EXORIG_BOARD_TOKEN inside workers)
   desktop open <worker-id> [flags]     Open remote desktop session in browser (alias: dcv open)
   dcv open <worker-id> [flags]         Open remote desktop session in browser (--no-browser, --json)
-  checkpoint list                      List semantic checkpoints
+  checkpoint list [--project <id>]     List project milestone checkpoints, cadence policy, and due status (auto-auths inside workers)
+  checkpoint create --title ...        Create a milestone checkpoint (--explanation|--explanation-file, --artifact, --branch, --commit, --task, --force)
+  checkpoint attach <id> --artifact .. Attach local files (auto-presigned) or S3 keys to an existing checkpoint
+  checkpoint policy [flags]            View or update project checkpoint cadence policy (--min-hours, --target-hours)
+  checkpoint promote <id>              Promote a milestone checkpoint to the project Showcase CMS (devlog + staged media)
   checkpoint export <id> [flags]       Export checkpoint to external Git PR branch
   board state|read|wait|watch|post     Per-project append-only event board (auto-auths inside workers)
   board task create|claim|renew|release|submit|review  Atomic leased tasks with VCS revision & lock paths
@@ -2884,49 +2888,6 @@ func runDCV(ctx context.Context, args []string, deps Dependencies) error {
 	return err
 }
 
-func runCheckpoint(ctx context.Context, args []string, deps Dependencies) error {
-	if len(args) == 0 {
-		return errors.New("checkpoint requires a subcommand: list | export")
-	}
-	switch args[0] {
-	case "list":
-		return runCheckpointList(ctx, args[1:], deps)
-	case "export":
-		return runCheckpointExport(ctx, args[1:], deps)
-	default:
-		return fmt.Errorf("unknown checkpoint subcommand %q (expected list or export)", args[0])
-	}
-}
-
-func runCheckpointList(ctx context.Context, args []string, deps Dependencies) error {
-	fs := flag.NewFlagSet("checkpoint list", flag.ContinueOnError)
-	fs.SetOutput(deps.ErrOut)
-	projectID := fs.String("project", "", "Optional project ID filter")
-	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	client, _, err := loadAuthenticatedClient(ctx, deps)
-	if err != nil {
-		return err
-	}
-	cps, err := client.ListCheckpointsByProject(ctx, strings.TrimSpace(*projectID))
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return writeJSON(deps.Out, cps)
-	}
-
-	tw := tabwriter.NewWriter(deps.Out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tREVISION\tTESTS\tAGENT\tINTENT")
-	for _, cp := range cps {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", cp.CheckpointID, cp.LoreRevision, cp.TestStatus, cp.Agent, cp.Intent)
-	}
-	return tw.Flush()
-}
-
 func runProject(ctx context.Context, args []string, deps Dependencies) error {
 	if len(args) == 0 {
 		return errors.New("project requires a subcommand: list | create | update | repo")
@@ -3668,45 +3629,6 @@ func readCredentialInput(mode, fromEnv, fromFile, provider string, deps Dependen
 	}
 	prompt := fmt.Sprintf("Enter %s %s (hidden): ", provider, mode)
 	return ReadSecret(deps.In, deps.ErrOut, prompt)
-}
-
-func runCheckpointExport(ctx context.Context, args []string, deps Dependencies) error {
-	cpID, flagArgs := extractLeadingPositional(args)
-	fs := flag.NewFlagSet("checkpoint export", flag.ContinueOnError)
-	fs.SetOutput(deps.ErrOut)
-	policy := fs.String("policy", "manifest-pointer", "Large file policy: inline|git-lfs|manifest-pointer")
-	targetGit := fs.String("target-git", "", "Optional target external Git URL")
-	asJSON := fs.Bool("json", deps.JSON, "Output JSON")
-	if err := fs.Parse(flagArgs); err != nil {
-		return err
-	}
-	if cpID == "" && fs.NArg() > 0 {
-		cpID = fs.Arg(0)
-	}
-	if cpID == "" {
-		return errors.New("usage: exorig checkpoint export <checkpoint-id> --policy inline|git-lfs|manifest-pointer")
-	}
-	if err := validateEnum("--policy", *policy, validPolicies); err != nil {
-		return err
-	}
-
-	client, _, err := loadAuthenticatedClient(ctx, deps)
-	if err != nil {
-		return err
-	}
-	result, err := client.ExportCheckpoint(ctx, cpID, api.ExportCheckpointRequest{
-		LargeFilePolicy: *policy,
-		TargetGitURL:    *targetGit,
-	})
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		return writeJSON(deps.Out, result)
-	}
-	fmt.Fprintf(deps.Out, "Exported checkpoint %s -> branch %s (policy=%s)\nPull Request: %s\n",
-		result.CheckpointID, result.Branch, result.LargeFilePolicy, result.PRURL)
-	return nil
 }
 
 func loadAuthenticatedClient(ctx context.Context, deps Dependencies) (*api.Client, *config.Session, error) {

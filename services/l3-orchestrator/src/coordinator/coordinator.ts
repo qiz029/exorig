@@ -18,6 +18,7 @@ import type {
   BoardEvent,
   BoardService,
 } from '../board/index.js';
+import type { CheckpointService } from '../checkpoints/index.js';
 import {
   GpuAmiNotConfiguredError,
   awsEc2HourlyRateUsd,
@@ -805,6 +806,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly workerStore: WorkerStore;
   private artifactService?: ArtifactService;
   private boardService?: BoardService;
+  private checkpointService?: CheckpointService;
   private publicApiBaseUrl: string;
   private readonly boardTokens = new Map<string, WorkerBoardAuthContext>();
   private readonly adapterRegistry: AdapterRegistry;
@@ -842,6 +844,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly hardStoppingRounds = new Set<string>();
   private snapshotTimer?: NodeJS.Timeout;
   private costMeterTimer?: NodeJS.Timeout;
+  private milestoneDueTimer?: NodeJS.Timeout;
 
   constructor(config: CoordinatorConfig) {
     super();
@@ -908,6 +911,10 @@ export class CoordinatorEngine extends EventEmitter {
 
   setArtifactService(service: ArtifactService): void {
     this.artifactService = service;
+  }
+
+  setCheckpointService(service: CheckpointService): void {
+    this.checkpointService = service;
   }
 
   setBoardService(service: BoardService, publicApiBaseUrl?: string): void {
@@ -1176,6 +1183,13 @@ export class CoordinatorEngine extends EventEmitter {
       }, intervalMs);
       this.costMeterTimer.unref?.();
     }
+
+    if (!this.milestoneDueTimer) {
+      this.milestoneDueTimer = setInterval(() => {
+        void this.runMilestoneDueSweep().catch(() => undefined);
+      }, 15 * 60_000);
+      this.milestoneDueTimer.unref?.();
+    }
   }
 
   stopBackgroundLoops(): void {
@@ -1186,6 +1200,10 @@ export class CoordinatorEngine extends EventEmitter {
     if (this.costMeterTimer) {
       clearInterval(this.costMeterTimer);
       this.costMeterTimer = undefined;
+    }
+    if (this.milestoneDueTimer) {
+      clearInterval(this.milestoneDueTimer);
+      this.milestoneDueTimer = undefined;
     }
     for (const pending of this.pendingForemanWakeups.values()) {
       clearTimeout(pending.timer);
@@ -1972,6 +1990,116 @@ export class CoordinatorEngine extends EventEmitter {
     return { restarted, alerted };
   }
 
+  /**
+   * Periodic milestone-due check (every 15 min in production sweep):
+   * emits `system.milestone_due` at most once per cadence window for each project
+   * with an active Cloud Foreman when elapsed >= target_interval_hours and approved
+   * tasks exist since the previous checkpoint.
+   */
+  async runMilestoneDueSweep(nowMs = Date.now()): Promise<string[]> {
+    if (!this.checkpointService || !this.boardService) {
+      return [];
+    }
+
+    const activeForemenByProject = new Map<
+      string,
+      { tenantId: string; projectId: string; foremanCreatedAt: string }
+    >();
+    for (const rt of this.workers.values()) {
+      if ((rt.record.role ?? 'worker') !== 'foreman') continue;
+      if (rt.record.state !== 'running') continue;
+      const projectId = rt.record.projectId ?? rt.record.project_id;
+      if (!projectId) continue;
+      const key = `${rt.record.tenantId}#${projectId}`;
+      if (!activeForemenByProject.has(key)) {
+        activeForemenByProject.set(key, {
+          tenantId: rt.record.tenantId,
+          projectId,
+          foremanCreatedAt: rt.record.createdAt,
+        });
+      }
+    }
+
+    const remindedProjects: string[] = [];
+    for (const { tenantId, projectId, foremanCreatedAt } of activeForemenByProject.values()) {
+      try {
+        const listRes = await this.checkpointService.listCheckpoints(
+          tenantId,
+          projectId,
+          nowMs,
+        );
+        const latest = listRes.checkpoints[0];
+        const latestMs = latest ? Date.parse(latest.created_at) : NaN;
+
+        const boardState = await this.boardService.getState(
+          {
+            actorId: 'system:exorig',
+            actorRole: 'owner',
+            tenantId,
+          },
+          projectId,
+          { nowMs },
+        );
+
+        const approvedSinceLast = boardState.completed_tasks
+          .filter((t) => {
+            if (t.status !== 'approved') return false;
+            if (Number.isFinite(latestMs)) {
+              const reviewedMs = Date.parse(t.reviewed_at ?? t.updated_at);
+              return Number.isFinite(reviewedMs) && reviewedMs > latestMs;
+            }
+            return true;
+          })
+          .sort((a, b) =>
+            (a.reviewed_at ?? a.updated_at).localeCompare(
+              b.reviewed_at ?? b.updated_at,
+            ),
+          );
+
+        const hasApprovedTasksSinceLast = approvedSinceLast.length > 0;
+        const projectStartAt =
+          approvedSinceLast[0]?.reviewed_at ??
+          approvedSinceLast[0]?.updated_at ??
+          foremanCreatedAt;
+
+        const due = await this.checkpointService.isMilestoneDueForReminder(
+          tenantId,
+          projectId,
+          hasApprovedTasksSinceLast,
+          { nowMs, projectStartAt },
+        );
+        if (!due) continue;
+
+        const targetHours = listRes.policy.target_interval_hours;
+        const hoursDesc =
+          listRes.hours_since_last !== null
+            ? `${listRes.hours_since_last}h since last milestone`
+            : `>= ${targetHours}h elapsed`;
+
+        await this.boardService.emitSystemEvent(
+          tenantId,
+          projectId,
+          'system.milestone_due',
+          `Project milestone checkpoint is due (${hoursDesc}; target ${targetHours}h; ${approvedSinceLast.length} approved task(s) since last checkpoint). Prepare visual/artifact evidence and publish a milestone checkpoint.`,
+          {
+            data: {
+              project_id: projectId,
+              approved_task_count: approvedSinceLast.length,
+              approved_task_ids: approvedSinceLast.map((t) => t.task_id),
+              target_interval_hours: targetHours,
+              hours_since_last: listRes.hours_since_last,
+            },
+          },
+        );
+        remindedProjects.push(projectId);
+      } catch {
+        // Non-fatal per-project sweep error
+      }
+    }
+
+    return remindedProjects;
+  }
+
   private handleBoardEventForForeman(evt: BoardEvent): void {
     // Track board activity for any worker that posted the event
     if (evt.actor_id.startsWith('worker:')) {
@@ -1989,7 +2117,8 @@ export class CoordinatorEngine extends EventEmitter {
       evt.type === 'system.worker_unreachable' ||
       evt.type === 'system.budget_warning' ||
       evt.type === 'system.budget_exceeded' ||
-      evt.type === 'system.ttl_warning';
+      evt.type === 'system.ttl_warning' ||
+      evt.type === 'system.milestone_due';
     if (!shouldWake) return;
 
     const summary = `[seq #${evt.seq} ${evt.type} by ${evt.actor_id}] ${evt.message ?? ''}`.trim();

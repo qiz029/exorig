@@ -14,6 +14,14 @@ import {
   type BoardEvent,
 } from '../board/index.js';
 import {
+  CheckpointError,
+  CheckpointService,
+  type AttachCheckpointArtifactsInput,
+  type CheckpointActor,
+  type CreateCheckpointInput,
+  type UpdateCheckpointPolicyInput,
+} from '../checkpoints/index.js';
+import {
   ConnectorError,
   ConnectorService,
   type CreateConnectorInput,
@@ -110,6 +118,7 @@ export interface ControlPlaneServerConfig {
   githubService?: GitHubService;
   artifactService?: ArtifactService;
   boardService?: BoardService;
+  checkpointService?: CheckpointService;
   connectorService?: ConnectorService;
   showcaseService?: ShowcaseService;
   authConfig?: PublicAuthConfig;
@@ -383,6 +392,7 @@ export class ControlPlaneServer {
   private readonly githubService?: GitHubService;
   private readonly artifactService: ArtifactService;
   private readonly boardService: BoardService;
+  private readonly checkpointService: CheckpointService;
   private readonly connectorService: ConnectorService;
   private readonly showcaseService: ShowcaseService;
   private readonly authConfig?: PublicAuthConfig;
@@ -407,6 +417,9 @@ export class ControlPlaneServer {
     this.artifactService = config.artifactService ?? new ArtifactService();
     this.coordinator.setArtifactService(this.artifactService);
     this.boardService = config.boardService ?? new BoardService();
+    this.checkpointService =
+      config.checkpointService ??
+      new CheckpointService({ artifactService: this.artifactService });
     this.connectorService = config.connectorService ?? new ConnectorService();
     this.showcaseService =
       config.showcaseService ??
@@ -424,6 +437,74 @@ export class ControlPlaneServer {
     this.publicApiBaseUrl =
       config.publicApiBaseUrl?.trim().replace(/\/+$/, '') || undefined;
     this.coordinator.setBoardService(this.boardService, this.publicApiBaseUrl);
+    if (!this.checkpointService.hasEnrichContext()) {
+      this.checkpointService.setEnrichContext(
+        async ({ tenantId, projectId, previousCheckpointAt }) => {
+          let round: number | undefined;
+          let approvedTaskIds: string[] = [];
+          let earliestApprovedAt: string | undefined;
+          let spendUsd: number | undefined;
+          let projectCreatedAt: string | undefined;
+
+          try {
+            const state = await this.boardService.getState(
+              { actorId: 'system:exorig', actorRole: 'owner', tenantId },
+              projectId,
+            );
+            round = state.current_round;
+            spendUsd =
+              state.round_state?.total_spent_usd ?? state.round_state?.spent_usd;
+            const prevMs = previousCheckpointAt
+              ? Date.parse(previousCheckpointAt)
+              : NaN;
+            const approved = state.completed_tasks
+              .filter((t) => {
+                if (t.status !== 'approved') return false;
+                if (Number.isFinite(prevMs)) {
+                  const ts = Date.parse(t.reviewed_at ?? t.updated_at);
+                  return Number.isFinite(ts) && ts > prevMs;
+                }
+                return true;
+              })
+              .sort((a, b) =>
+                (a.reviewed_at ?? a.updated_at).localeCompare(
+                  b.reviewed_at ?? b.updated_at,
+                ),
+              );
+            approvedTaskIds = approved.map((t) => t.task_id);
+            earliestApprovedAt =
+              approved[0]?.reviewed_at ?? approved[0]?.updated_at;
+          } catch {
+            // Board state optional
+          }
+
+          if (this.projectService) {
+            try {
+              const proj = await this.projectService.getProject(
+                tenantId,
+                projectId,
+              );
+              projectCreatedAt = proj.created_at;
+            } catch {
+              // Project lookup optional
+            }
+          }
+
+          return {
+            ...(round !== undefined ? { round } : {}),
+            approved_task_ids: approvedTaskIds,
+            ...(earliestApprovedAt
+              ? { earliest_approved_task_at: earliestApprovedAt }
+              : {}),
+            ...(projectCreatedAt
+              ? { project_created_at: projectCreatedAt }
+              : {}),
+            ...(spendUsd !== undefined ? { spend_usd: spendUsd } : {}),
+          };
+        },
+      );
+    }
+    this.coordinator.setCheckpointService(this.checkpointService);
     this.boardService.setHooks({
       listActiveWorkers: (tId, pId) =>
         this.coordinator.listProjectActiveWorkersForBoard(tId, pId),
@@ -1426,6 +1507,56 @@ export class ControlPlaneServer {
           }
         }
 
+        const workerCheckpointsMatch = path.match(
+          /^\/api\/v1\/projects\/([^/]+)\/checkpoints(\/.*)?$/,
+        );
+        if (workerCheckpointsMatch) {
+          if (!isForeman) {
+            sendJson(
+              res,
+              403,
+              {
+                error:
+                  'Only owners and Cloud Foremen may access project milestone checkpoints',
+                code: 'forbidden',
+              },
+              cors,
+            );
+            return;
+          }
+          const reqProjectId = decodeURIComponent(workerCheckpointsMatch[1]);
+          const cpSubPath = workerCheckpointsMatch[2] ?? '';
+          if (reqProjectId !== bound.projectId) {
+            sendJson(
+              res,
+              403,
+              {
+                error: `Foreman bound to project "${bound.projectId}" cannot access checkpoints for project "${reqProjectId}"`,
+                code: 'project_scope_mismatch',
+              },
+              cors,
+            );
+            return;
+          }
+          const foremanCheckpointActor: CheckpointActor = {
+            actor_id: `worker:${bound.workerId}`,
+            role: 'foreman',
+            tenant_id: bound.tenantId,
+            project_id: bound.projectId,
+            worker_id: bound.workerId,
+          };
+          await this.handleCheckpointsRoute(
+            req,
+            res,
+            method,
+            reqProjectId,
+            cpSubPath,
+            foremanCheckpointActor,
+            cors,
+          );
+          return;
+        }
+
         const workerBoardMatch = path.match(
           /^\/api\/v1\/projects\/([^/]+)\/board(\/.*)?$/,
         );
@@ -2244,6 +2375,24 @@ export class ControlPlaneServer {
       }
 
       if (method === 'GET' && path === '/api/v1/checkpoints') {
+        const projectIdQuery = (
+          url.searchParams.get('project_id') ??
+          url.searchParams.get('projectId') ??
+          ''
+        ).trim();
+        if (projectIdQuery) {
+          const listing = await this.checkpointService.listCheckpoints(
+            tenantId,
+            projectIdQuery,
+          );
+          sendJson(
+            res,
+            200,
+            { tenant_id: tenantId, ...listing },
+            cors,
+          );
+          return;
+        }
         const checkpoints = await this.fetchL2Collection(
           '/v1/checkpoints',
           tenantId,
@@ -2297,6 +2446,32 @@ export class ControlPlaneServer {
           reqProjectId,
           boardSubPath,
           userActor,
+          cors,
+        );
+        return;
+      }
+
+      // --- Per-Project Milestone Checkpoints routes (preserve POST .../checkpoints/:cpId/export) ---
+      const checkpointsRouteMatch = path.match(
+        /^\/api\/v1\/projects\/([^/]+)\/checkpoints(\/.*)?$/,
+      );
+      if (
+        checkpointsRouteMatch &&
+        !(
+          method === 'POST' &&
+          /^\/[^/]+\/export$/.test(checkpointsRouteMatch[2] ?? '')
+        )
+      ) {
+        const reqProjectId = decodeURIComponent(checkpointsRouteMatch[1]);
+        const cpSubPath = checkpointsRouteMatch[2] ?? '';
+        const cpActor = await this.buildUserCheckpointActor(claims, tenantId);
+        await this.handleCheckpointsRoute(
+          req,
+          res,
+          method,
+          reqProjectId,
+          cpSubPath,
+          cpActor,
           cors,
         );
         return;
@@ -3256,6 +3431,33 @@ export class ControlPlaneServer {
         return;
       }
       if (err instanceof ShowcaseError) {
+        sendJson(
+          res,
+          err.statusCode,
+          {
+            error: err.message,
+            code: err.code,
+            ...(err.details ?? {}),
+          },
+          cors,
+        );
+        return;
+      }
+      if (err instanceof CheckpointError) {
+        if (err.statusCode === 409 && err.code === 'milestone_too_soon') {
+          sendJson(
+            res,
+            409,
+            {
+              error: err.code,
+              code: err.code,
+              message: err.message,
+              ...(err.details ?? {}),
+            },
+            cors,
+          );
+          return;
+        }
         sendJson(
           res,
           err.statusCode,
@@ -4310,6 +4512,160 @@ export class ControlPlaneServer {
       actorRole,
       tenantId,
     };
+  }
+
+  private async buildUserCheckpointActor(
+    claims: AuthClaims,
+    tenantId: string,
+  ): Promise<CheckpointActor> {
+    const roleRaw = (claims.role ?? '').trim().toLowerCase();
+    let isOwner =
+      roleRaw === 'admin' || roleRaw === 'owner' || roleRaw === '';
+    if (!isOwner && this.tenantService) {
+      const tenant = await this.tenantService
+        .getTenantRecordById(tenantId)
+        .catch(() => undefined);
+      if (tenant && tenant.owner_sub === claims.sub) {
+        isOwner = true;
+      }
+    }
+    return {
+      actor_id: `user:${claims.sub}`,
+      role: isOwner ? 'owner' : 'worker',
+      tenant_id: tenantId,
+    };
+  }
+
+  private async handleCheckpointsRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    projectId: string,
+    subPath: string,
+    actor: CheckpointActor,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    if (actor.role !== 'owner' && actor.role !== 'foreman') {
+      throw new CheckpointError(
+        `Role "${actor.role}" is not authorized to access project milestone checkpoints`,
+        403,
+        'forbidden',
+      );
+    }
+    if (
+      actor.role === 'foreman' &&
+      (!actor.project_id || actor.project_id !== projectId)
+    ) {
+      throw new CheckpointError(
+        `Foreman bound to project "${actor.project_id ?? 'none'}" cannot access checkpoints for project "${projectId}"`,
+        403,
+        'project_scope_mismatch',
+      );
+    }
+
+    if (method === 'GET' && subPath === '') {
+      const listing = await this.checkpointService.listCheckpoints(
+        actor.tenant_id,
+        projectId,
+      );
+      sendJson(res, 200, listing, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '') {
+      const body = await readJsonBody<CreateCheckpointInput>(req);
+      const checkpoint = await this.checkpointService.createCheckpoint(
+        actor.tenant_id,
+        projectId,
+        actor,
+        body,
+      );
+      const policy = await this.checkpointService.getPolicy(
+        actor.tenant_id,
+        projectId,
+      );
+      sendJson(res, 201, { checkpoint, policy }, cors);
+      return;
+    }
+
+    if (method === 'POST' && subPath === '/presign') {
+      const body = await readJsonBody<{
+        filename?: string;
+        content_type?: string;
+        contentType?: string;
+      }>(req);
+      const presigned = await this.checkpointService.presignUpload(
+        actor.tenant_id,
+        projectId,
+        actor,
+        body.filename ?? '',
+        body.content_type ?? body.contentType,
+      );
+      sendJson(res, 200, presigned, cors);
+      return;
+    }
+
+    if (method === 'PATCH' && subPath === '/policy') {
+      const body = await readJsonBody<UpdateCheckpointPolicyInput>(req);
+      const policy = await this.checkpointService.updatePolicy(
+        actor.tenant_id,
+        projectId,
+        body,
+        actor,
+      );
+      sendJson(res, 200, { policy }, cors);
+      return;
+    }
+
+    const attachMatch = subPath.match(/^\/([^/]+)\/artifacts$/);
+    if (method === 'POST' && attachMatch) {
+      const cpId = decodeURIComponent(attachMatch[1]);
+      const body = await readJsonBody<AttachCheckpointArtifactsInput>(req);
+      const checkpoint = await this.checkpointService.attachArtifacts(
+        actor.tenant_id,
+        projectId,
+        cpId,
+        actor,
+        body.artifacts,
+      );
+      sendJson(res, 200, { checkpoint }, cors);
+      return;
+    }
+
+    const promoteMatch = subPath.match(/^\/([^/]+)\/promote-showcase$/);
+    if (method === 'POST' && promoteMatch) {
+      const cpId = decodeURIComponent(promoteMatch[1]);
+      const proj = this.projectService
+        ? await this.projectService
+            .getProject(actor.tenant_id, projectId)
+            .catch(() => undefined)
+        : undefined;
+      const result = await this.checkpointService.promoteToShowcaseDraft(
+        actor.tenant_id,
+        projectId,
+        cpId,
+        actor,
+        this.showcaseService,
+        proj?.name,
+      );
+      sendJson(res, 201, result, cors);
+      return;
+    }
+
+    const cpIdMatch = subPath.match(/^\/([^/]+)$/);
+    if (method === 'DELETE' && cpIdMatch) {
+      const cpId = decodeURIComponent(cpIdMatch[1]);
+      const deleted = await this.checkpointService.deleteCheckpoint(
+        actor.tenant_id,
+        projectId,
+        cpId,
+        actor,
+      );
+      sendJson(res, 200, deleted, cors);
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Checkpoint route not found' }, cors);
   }
 
   private async handleBoardRoute(

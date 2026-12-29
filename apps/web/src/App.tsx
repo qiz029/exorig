@@ -29,7 +29,7 @@ import { createEmptyLiveDataset, createInitialDemoDataset } from './api/demoData
 import { AcpStreamPanel } from './components/AcpStreamPanel';
 import { BoardPanel } from './components/BoardPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
-import { CheckpointsPanel } from './components/CheckpointsPanel';
+import { CheckpointsPanel, type ProjectWorkerArtifactOption } from './components/CheckpointsPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { ConnectorsPanel } from './components/ConnectorsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
@@ -61,11 +61,14 @@ import type {
   BoardStateResponse,
   BoardTask,
   ByokProviderStatus,
+  CheckpointArtifactInput,
+  CheckpointCadencePolicy,
   ConnectorAuditEntry,
   ConnectorRecord,
   ConnectorTemplate,
   CreateConnectorInput,
   CreateCredentialInput,
+  CreateProjectCheckpointInput,
   CreateProjectInput,
   CredentialProfileMetadata,
   CredentialProvider,
@@ -73,10 +76,11 @@ import type {
   FileLock,
   GitHubAccessibleRepo,
   GitHubConnectionStatus,
-  LargeFilePolicy,
   ListWorkerArtifactsResponse,
   Project,
+  ProjectCheckpointRecord,
   ProjectRepoMount,
+  PromoteCheckpointShowcaseResponse,
   PullWorkerArtifactResponse,
   PullWorkerArtifactsDirResponse,
   InterruptWorkerResponse,
@@ -99,6 +103,35 @@ type ConsoleTab = 'studio' | 'board' | 'showcase' | 'connectors' | 'checkpoints'
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
+}
+
+function adaptDemoCheckpoints(items: SemanticCheckpoint[]): ProjectCheckpointRecord[] {
+  return items.map((cp, idx) => {
+    const hoursAgo = 6.4 + idx * 8;
+    const createdAt = new Date(Date.now() - hoursAgo * 3600 * 1000).toISOString();
+    return {
+      checkpoint_id: cp.checkpoint_id,
+      project_id: cp.project_id || 'prj-render-01',
+      title: cp.intent,
+      explanation_md: `## Summary\n${cp.summary}\n\n- Changed **${cp.changed_files}** files on \`${cp.branch}\`\n- Verification status: \`${cp.test_status}\``,
+      author_role: 'foreman',
+      author_label: 'Cloud Foreman',
+      created_at: createdAt,
+      window_hours: 6.4,
+      round_id: idx + 1,
+      branch: cp.branch,
+      commit_shas: cp.revision ? [cp.revision] : [],
+      task_ids: cp.task_id ? [cp.task_id] : [],
+      spend_usd: 12.4,
+      artifacts: cp.previews.map((p) => ({
+        key: p.artifact_uri,
+        filename: p.artifact_uri.split('/').pop() || `${p.id}.png`,
+        content_type: p.kind === 'recording' ? 'video/mp4' : 'image/png',
+        kind: p.kind === 'recording' ? 'video' : 'image',
+        caption: `${p.label} (${p.metrics})`,
+      })),
+    };
+  });
 }
 
 export const ConsoleShell: React.FC = () => {
@@ -145,7 +178,19 @@ export const ConsoleShell: React.FC = () => {
   const [workers, setWorkers] = useState<WorkerRecord[]>(initialData.workers);
   const [events, setEvents] = useState<ActivityEvent[]>(initialData.events);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>(initialData.approvals);
-  const [checkpoints, setCheckpoints] = useState<SemanticCheckpoint[]>(initialData.checkpoints);
+  const [checkpoints, setCheckpoints] = useState<ProjectCheckpointRecord[]>(() =>
+    adaptDemoCheckpoints(initialData.checkpoints),
+  );
+  const [checkpointPolicy, setCheckpointPolicy] = useState<CheckpointCadencePolicy>({
+    min_interval_hours: 5,
+    target_interval_hours: 8,
+  });
+  const [checkpointHoursSinceLast, setCheckpointHoursSinceLast] = useState<number | null>(
+    initialData.checkpoints.length > 0 ? 6.4 : null,
+  );
+  const [checkpointNextAllowedAt, setCheckpointNextAllowedAt] = useState<string | null>(null);
+  const [checkpointMilestoneDue, setCheckpointMilestoneDue] = useState<boolean>(false);
+  const [checkpointsLoading, setCheckpointsLoading] = useState<boolean>(false);
   const [locks, setLocks] = useState<FileLock[]>(initialData.locks);
   const [studioBoardState, setStudioBoardState] = useState<BoardStateResponse | null>(null);
   const [studioBoardEvents, setStudioBoardEvents] = useState<BoardEvent[]>([]);
@@ -166,7 +211,7 @@ export const ConsoleShell: React.FC = () => {
       showcase: tx('Showcase', '公开展示'),
       repos: tx('Repos', '代码仓库'),
       connectors: tx('Connectors', '工具代理'),
-      checkpoints: tx('Checkpoints', '检查点'),
+      checkpoints: tx('Checkpoints', '里程碑'),
       settings: tx('Settings', '设置'),
     };
     const projName =
@@ -190,7 +235,11 @@ export const ConsoleShell: React.FC = () => {
     setWorkers(initialData.workers);
     setEvents(initialData.events);
     setApprovals(initialData.approvals);
-    setCheckpoints(initialData.checkpoints);
+    setCheckpoints(adaptDemoCheckpoints(initialData.checkpoints));
+    setCheckpointPolicy({ min_interval_hours: 5, target_interval_hours: 8 });
+    setCheckpointHoursSinceLast(initialData.checkpoints.length > 0 ? 6.4 : null);
+    setCheckpointNextAllowedAt(null);
+    setCheckpointMilestoneDue(false);
     setLocks(initialData.locks);
   }, [initialData]);
 
@@ -217,9 +266,8 @@ export const ConsoleShell: React.FC = () => {
       apiClient.listProjects(),
       apiClient.listWorkers(),
       apiClient.listApprovals(),
-      apiClient.listCheckpoints(),
       apiClient.listFileLocks(),
-    ]).then(([tRes, bRes, byokRes, credRes, ghStRes, ghRepoRes, pRes, wRes, aRes, cRes, lRes]) => {
+    ]).then(([tRes, bRes, byokRes, credRes, ghStRes, ghRepoRes, pRes, wRes, aRes, lRes]) => {
       if (cancelled) return;
       if (bRes.status === 'fulfilled') setBudget(bRes.value);
       if (tRes.status === 'fulfilled') {
@@ -245,7 +293,6 @@ export const ConsoleShell: React.FC = () => {
       }
       if (wRes.status === 'fulfilled') setWorkers(wRes.value);
       if (aRes.status === 'fulfilled') setApprovals(aRes.value);
-      if (cRes.status === 'fulfilled') setCheckpoints(cRes.value);
       if (lRes.status === 'fulfilled') setLocks(lRes.value);
     });
     return () => {
@@ -437,6 +484,82 @@ export const ConsoleShell: React.FC = () => {
     if (!activeProject) return locks;
     return locks.filter((l) => !l.project_id || l.project_id === activeProject.project_id);
   }, [activeProject, locks]);
+
+  const refreshProjectCheckpoints = useCallback(async () => {
+    if (!apiClient || !activeProject || session?.needs_onboarding) return;
+    setCheckpointsLoading(true);
+    try {
+      const [cpRes, locksRes] = await Promise.allSettled([
+        apiClient.listProjectCheckpoints(activeProject.project_id),
+        apiClient.listFileLocks(),
+      ]);
+      if (cpRes.status === 'fulfilled') {
+        setCheckpoints(cpRes.value.checkpoints);
+        setCheckpointPolicy(cpRes.value.policy);
+        setCheckpointHoursSinceLast(cpRes.value.hours_since_last);
+        setCheckpointNextAllowedAt(cpRes.value.next_allowed_at);
+        setCheckpointMilestoneDue(cpRes.value.milestone_due);
+      }
+      if (locksRes.status === 'fulfilled') {
+        setLocks(locksRes.value);
+      }
+    } finally {
+      setCheckpointsLoading(false);
+    }
+  }, [apiClient, activeProject, session?.needs_onboarding]);
+
+  // Fetch real Wave 39 project milestone checkpoints when activeProject changes or checkpoints tab opens
+  useEffect(() => {
+    if (!apiClient || !activeProject || session?.needs_onboarding) return;
+    let cancelled = false;
+    setCheckpointsLoading(true);
+    void apiClient
+      .listProjectCheckpoints(activeProject.project_id)
+      .then((res) => {
+        if (cancelled) return;
+        setCheckpoints(res.checkpoints);
+        setCheckpointPolicy(res.policy);
+        setCheckpointHoursSinceLast(res.hours_since_last);
+        setCheckpointNextAllowedAt(res.next_allowed_at);
+        setCheckpointMilestoneDue(res.milestone_due);
+      })
+      .catch(() => {
+        // non-fatal if checkpoints endpoint is not yet populated
+      })
+      .finally(() => {
+        if (!cancelled) setCheckpointsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, activeProject?.project_id, activeTab === 'checkpoints', session?.needs_onboarding]);
+
+  const handleLoadProjectWorkerArtifacts = useCallback(async (): Promise<
+    ProjectWorkerArtifactOption[]
+  > => {
+    if (!apiClient) return [];
+    const results = await Promise.allSettled(
+      projectWorkers.map(async (w) => {
+        const listed = await apiClient.listWorkerArtifacts(w.worker_id);
+        return listed.artifacts.map((art) => ({
+          ...art,
+          worker_id: w.worker_id,
+          worker_name: w.name,
+        }));
+      }),
+    );
+    const seen = new Set<string>();
+    const merged: ProjectWorkerArtifactOption[] = [];
+    for (const res of results) {
+      if (res.status !== 'fulfilled') continue;
+      for (const item of res.value) {
+        if (seen.has(item.key)) continue;
+        seen.add(item.key);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }, [apiClient, projectWorkers]);
 
   if (routePath.startsWith('/docs')) {
     return (
@@ -1593,48 +1716,282 @@ export const ConsoleShell: React.FC = () => {
     );
   };
 
-  const handleExportCheckpoint = (
-    checkpointId: string,
-    repos: ProjectRepoMount[],
-    overridePolicy?: LargeFilePolicy,
-  ) => {
+  const handleCreateProjectCheckpoint = async (
+    input: CreateProjectCheckpointInput,
+  ): Promise<{ checkpoint: ProjectCheckpointRecord; policy?: CheckpointCadencePolicy }> => {
+    const pid = activeProject?.project_id || 'prj-default';
     if (apiClient && activeProject) {
-      void apiClient
-        .exportCheckpoint(checkpointId, activeProject.project_id, repos, overridePolicy)
-        .then((exports) => {
-          setCheckpoints((prev) =>
-            prev.map((cp) => (cp.checkpoint_id === checkpointId ? { ...cp, exported_prs: exports } : cp)),
-          );
-          notify(
-            isZh
-              ? `已将检查点 ${checkpointId} 导出至 GitHub PR。`
-              : `Exported ${checkpointId} to GitHub PRs.`,
-          );
-        })
-        .catch((err: unknown) =>
-          notify(err instanceof Error ? err.message : tx('Export failed', '导出失败')),
-        );
-      return;
+      const res = await apiClient.createProjectCheckpoint(activeProject.project_id, input);
+      setCheckpoints((prev) => [
+        res.checkpoint,
+        ...prev.filter((c) => c.checkpoint_id !== res.checkpoint.checkpoint_id),
+      ]);
+      if (res.policy) setCheckpointPolicy(res.policy);
+      setCheckpointHoursSinceLast(0);
+      setCheckpointMilestoneDue(false);
+      const minH = res.policy?.min_interval_hours ?? checkpointPolicy.min_interval_hours;
+      setCheckpointNextAllowedAt(new Date(Date.now() + minH * 3600 * 1000).toISOString());
+      notify(
+        isZh
+          ? `已记录里程碑「${res.checkpoint.title}」。`
+          : `Recorded milestone "${res.checkpoint.title}".`,
+      );
+      return res;
     }
 
-    const simulated = repos.map((r, idx) => ({
-      repo_id: r.repo_id,
-      alias: r.alias,
-      git_url: r.git_url,
-      mount_path: r.mount_path,
-      skipped: false,
-      branch: `exorig/cp-${checkpointId}`,
-      pr_url: `${r.git_url.replace(/\.git$/, '')}/pull/${185 + idx}`,
-      policy: overridePolicy ?? r.large_file_policy,
-    }));
-    setCheckpoints((prev) =>
-      prev.map((cp) => (cp.checkpoint_id === checkpointId ? { ...cp, exported_prs: simulated } : cp)),
+    // Demo / local fallback with cadence enforcement
+    if (
+      !input.force &&
+      checkpointHoursSinceLast !== null &&
+      checkpointHoursSinceLast < checkpointPolicy.min_interval_hours
+    ) {
+      const remaining = Math.max(0.1, checkpointPolicy.min_interval_hours - checkpointHoursSinceLast);
+      throw new ApiError(409, 'Milestone cooldown active', {
+        code: 'milestone_too_soon',
+        details: {
+          error: 'milestone_too_soon',
+          message: isZh
+            ? `距上次里程碑不足 ${checkpointPolicy.min_interval_hours} 小时，还需等待 ${remaining.toFixed(1)} 小时。`
+            : `Only ${checkpointHoursSinceLast.toFixed(1)}h elapsed; wait ${remaining.toFixed(1)}h or force-create as owner.`,
+          min_interval_hours: checkpointPolicy.min_interval_hours,
+          remaining_hours: remaining,
+          next_allowed_at: new Date(Date.now() + remaining * 3600 * 1000).toISOString(),
+        },
+      });
+    }
+
+    const demoRecord: ProjectCheckpointRecord = {
+      checkpoint_id: `cp-${Math.random().toString(36).slice(2, 10)}`,
+      project_id: pid,
+      title: input.title,
+      explanation_md: input.explanation_md,
+      author_role: 'owner',
+      author_label: session.user.name || tx('Owner', '项目负责人'),
+      created_at: new Date().toISOString(),
+      window_hours: checkpointHoursSinceLast ?? undefined,
+      branch: input.branch,
+      commit_shas: input.commit_shas,
+      task_ids: input.task_ids,
+      spend_usd: input.spend_usd,
+      forced: Boolean(input.force),
+      artifacts: (input.artifacts ?? []).map((a) => ({
+        key: a.key,
+        filename: a.filename || a.key.split('/').pop() || 'artifact',
+        content_type: a.content_type || 'application/octet-stream',
+        size_bytes: a.size_bytes,
+        worker_id: a.worker_id,
+        caption: a.caption,
+      })),
+    };
+    setCheckpoints((prev) => [demoRecord, ...prev]);
+    setCheckpointHoursSinceLast(0);
+    setCheckpointMilestoneDue(false);
+    setCheckpointNextAllowedAt(
+      new Date(Date.now() + checkpointPolicy.min_interval_hours * 3600 * 1000).toISOString(),
     );
     notify(
       isZh
-        ? `已将 ${checkpointId} 导出至 ${simulated.length} 个仓库 PR。`
-        : `Exported ${checkpointId} across ${simulated.length} repository PR(s).`,
+        ? `已记录里程碑「${demoRecord.title}」（演示）。`
+        : `Recorded milestone "${demoRecord.title}" (demo).`,
     );
+    return { checkpoint: demoRecord, policy: checkpointPolicy };
+  };
+
+  const handlePresignAndUploadCheckpointArtifact = async (
+    file: File,
+  ): Promise<CheckpointArtifactInput & { preview_url?: string }> => {
+    const contentType = file.type || 'application/octet-stream';
+    if (apiClient && activeProject) {
+      const presigned = await apiClient.presignCheckpointArtifact(activeProject.project_id, {
+        filename: file.name,
+        content_type: contentType,
+      });
+      await apiClient.uploadCheckpointArtifactToS3(
+        presigned.upload_url,
+        file,
+        presigned.content_type || contentType,
+      );
+      return {
+        key: presigned.key,
+        filename: presigned.filename || file.name,
+        content_type: presigned.content_type || contentType,
+        size_bytes: file.size,
+        preview_url: typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : undefined,
+      };
+    }
+
+    return {
+      key: `demo/checkpoints/${Date.now()}-${file.name}`,
+      filename: file.name,
+      content_type: contentType,
+      size_bytes: file.size,
+      preview_url:
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : undefined,
+    };
+  };
+
+  const handleAttachCheckpointArtifacts = async (
+    cpId: string,
+    artifacts: CheckpointArtifactInput[],
+  ): Promise<ProjectCheckpointRecord> => {
+    if (apiClient && activeProject) {
+      const res = await apiClient.attachCheckpointArtifacts(
+        activeProject.project_id,
+        cpId,
+        artifacts,
+      );
+      setCheckpoints((prev) =>
+        prev.map((c) => (c.checkpoint_id === cpId ? res.checkpoint : c)),
+      );
+      notify(
+        isZh
+          ? `已追加 ${artifacts.length} 个里程碑产物。`
+          : `Attached ${artifacts.length} artifact(s) to milestone.`,
+      );
+      return res.checkpoint;
+    }
+
+    let updated: ProjectCheckpointRecord | null = null;
+    setCheckpoints((prev) =>
+      prev.map((c) => {
+        if (c.checkpoint_id !== cpId) return c;
+        const merged = [
+          ...c.artifacts,
+          ...artifacts.map((a) => ({
+            key: a.key,
+            filename: a.filename || a.key.split('/').pop() || 'artifact',
+            content_type: a.content_type || 'application/octet-stream',
+            size_bytes: a.size_bytes,
+            worker_id: a.worker_id,
+            caption: a.caption,
+          })),
+        ];
+        updated = { ...c, artifacts: merged };
+        return updated;
+      }),
+    );
+    notify(
+      isZh
+        ? `已追加 ${artifacts.length} 个产物（演示）。`
+        : `Attached ${artifacts.length} artifact(s) (demo).`,
+    );
+    return (
+      updated ??
+      checkpoints.find((c) => c.checkpoint_id === cpId) ?? {
+        checkpoint_id: cpId,
+        project_id: activeProject?.project_id || 'prj-default',
+        title: '',
+        explanation_md: '',
+        created_at: new Date().toISOString(),
+        artifacts: [],
+      }
+    );
+  };
+
+  const handleUpdateCheckpointPolicy = async (patch: {
+    min_interval_hours?: number;
+    target_interval_hours?: number;
+  }): Promise<CheckpointCadencePolicy> => {
+    if (apiClient && activeProject) {
+      const res = await apiClient.updateCheckpointPolicy(activeProject.project_id, patch);
+      setCheckpointPolicy(res.policy);
+      if (checkpointHoursSinceLast !== null) {
+        setCheckpointMilestoneDue(checkpointHoursSinceLast >= res.policy.target_interval_hours);
+      }
+      notify(
+        isZh
+          ? `里程碑节奏已更新：最小 ${res.policy.min_interval_hours}h · 目标 ${res.policy.target_interval_hours}h。`
+          : `Updated cadence policy: Min ${res.policy.min_interval_hours}h · Target ${res.policy.target_interval_hours}h.`,
+      );
+      return res.policy;
+    }
+
+    const nextPolicy: CheckpointCadencePolicy = {
+      min_interval_hours: patch.min_interval_hours ?? checkpointPolicy.min_interval_hours,
+      target_interval_hours: patch.target_interval_hours ?? checkpointPolicy.target_interval_hours,
+      updated_at: new Date().toISOString(),
+    };
+    setCheckpointPolicy(nextPolicy);
+    if (checkpointHoursSinceLast !== null) {
+      setCheckpointMilestoneDue(checkpointHoursSinceLast >= nextPolicy.target_interval_hours);
+    }
+    notify(
+      isZh
+        ? `里程碑节奏已更新（演示）：最小 ${nextPolicy.min_interval_hours}h · 目标 ${nextPolicy.target_interval_hours}h。`
+        : `Updated cadence policy (demo): Min ${nextPolicy.min_interval_hours}h · Target ${nextPolicy.target_interval_hours}h.`,
+    );
+    return nextPolicy;
+  };
+
+  const handlePromoteCheckpointToShowcase = async (
+    cpId: string,
+  ): Promise<PromoteCheckpointShowcaseResponse> => {
+    if (apiClient && activeProject) {
+      const res = await apiClient.promoteCheckpointToShowcase(activeProject.project_id, cpId);
+      setCheckpoints((prev) =>
+        prev.map((c) => (c.checkpoint_id === cpId ? res.checkpoint : c)),
+      );
+      notify(
+        isZh
+          ? `已转存为展示页草稿（含 ${res.staged_media_count} 个媒体文件）。`
+          : `Promoted milestone to Showcase draft (${res.staged_media_count} media staged).`,
+      );
+      return res;
+    }
+
+    const target = checkpoints.find((c) => c.checkpoint_id === cpId);
+    const postId = `post-${Math.random().toString(36).slice(2, 8)}`;
+    const updated: ProjectCheckpointRecord = target
+      ? {
+          ...target,
+          promoted_showcase_post_id: postId,
+          promoted_at: new Date().toISOString(),
+        }
+      : {
+          checkpoint_id: cpId,
+          project_id: activeProject?.project_id || 'prj-default',
+          title: 'Milestone',
+          explanation_md: '',
+          created_at: new Date().toISOString(),
+          artifacts: [],
+          promoted_showcase_post_id: postId,
+          promoted_at: new Date().toISOString(),
+        };
+    setCheckpoints((prev) => prev.map((c) => (c.checkpoint_id === cpId ? updated : c)));
+    const stagedMediaCount = updated.artifacts.length;
+    notify(
+      isZh
+        ? `已转存为展示页草稿（演示，${stagedMediaCount} 个媒体文件）。`
+        : `Promoted to Showcase draft (demo, ${stagedMediaCount} media staged).`,
+    );
+    return {
+      checkpoint: updated,
+      post: {
+        post_id: postId,
+        slug: cpId,
+        title: updated.title,
+        body_markdown: updated.explanation_md,
+        status: 'draft',
+        tags: ['milestone'],
+      },
+      staged_media_count: stagedMediaCount,
+    };
+  };
+
+  const handleDeleteProjectCheckpoint = async (cpId: string): Promise<void> => {
+    if (apiClient && activeProject) {
+      await apiClient.deleteProjectCheckpoint(activeProject.project_id, cpId);
+      setCheckpoints((prev) => prev.filter((c) => c.checkpoint_id !== cpId));
+      void refreshProjectCheckpoints();
+      notify(tx('Deleted milestone checkpoint.', '已删除该里程碑检查点。'));
+      return;
+    }
+    setCheckpoints((prev) => prev.filter((c) => c.checkpoint_id !== cpId));
+    notify(tx('Deleted milestone checkpoint (demo).', '已删除该里程碑检查点（演示）。'));
   };
 
   const handleSimulateBudgetLevel = (pct: number) => {
@@ -1712,7 +2069,7 @@ export const ConsoleShell: React.FC = () => {
     {
       id: 'checkpoints',
       group: 'INFRASTRUCTURE',
-      label: tx('Checkpoints', '检查点'),
+      label: tx('Checkpoints', '里程碑'),
       icon: <Layers className="w-4 h-4" />,
       badge: projectCheckpoints.length || undefined,
     },
@@ -2774,10 +3131,23 @@ export const ConsoleShell: React.FC = () => {
 
           {activeTab === 'checkpoints' && (
             <CheckpointsPanel
+              projectId={activeProject?.project_id}
+              projectName={activeProject?.name}
               checkpoints={projectCheckpoints}
+              policy={checkpointPolicy}
+              hoursSinceLast={checkpointHoursSinceLast}
+              nextAllowedAt={checkpointNextAllowedAt}
+              milestoneDue={checkpointMilestoneDue}
+              loading={checkpointsLoading}
               locks={projectLocks}
-              projectRepos={activeProject?.repos ?? []}
-              onExportCheckpoint={handleExportCheckpoint}
+              onLoadWorkerArtifacts={handleLoadProjectWorkerArtifacts}
+              onCreateCheckpoint={handleCreateProjectCheckpoint}
+              onPresignAndUpload={handlePresignAndUploadCheckpointArtifact}
+              onAttachArtifacts={handleAttachCheckpointArtifacts}
+              onUpdatePolicy={handleUpdateCheckpointPolicy}
+              onPromoteToShowcase={handlePromoteCheckpointToShowcase}
+              onDeleteCheckpoint={handleDeleteProjectCheckpoint}
+              onRefresh={refreshProjectCheckpoints}
             />
           )}
 

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
@@ -890,6 +891,94 @@ export class ShowcaseService {
       upload_url: uploadUrl,
       expires_in_seconds: PRESIGN_UPLOAD_TTL_SECONDS,
     };
+  }
+
+  async stageMediaFromTenantArtifact(
+    tenantId: string,
+    projectId: string,
+    input: {
+      source_s3_key: string;
+      filename: string;
+      kind?: ShowcaseMediaKind;
+      content_type?: string;
+      size_bytes?: number;
+      title?: string;
+      caption?: string;
+      uploaded_by?: string;
+    },
+    projectDefaultName?: string,
+  ): Promise<{ media: ShowcaseMediaItem; showcase: ProjectShowcaseRecord }> {
+    const tenantPrefix = `tenants/${tenantId}/`;
+    const sourceKey = assertValidStorageKey(input.source_s3_key, tenantPrefix);
+    const safeFilename = sanitizeStorageKeySegment(input.filename, 'filename');
+    const contentType =
+      input.content_type?.trim() || inferArtifactContentType(safeFilename);
+    const kind =
+      input.kind && VALID_MEDIA_KINDS.has(input.kind)
+        ? input.kind
+        : inferMediaKind(safeFilename, contentType);
+
+    const mediaId = `med_${crypto.randomBytes(6).toString('hex')}`;
+    const destKey = `${buildShowcaseMediaPrefix(tenantId, projectId)}${mediaId}-${safeFilename}`;
+
+    if (this.bucket && this.s3) {
+      const encodedSource = `${this.bucket}/${encodeURIComponent(sourceKey).replace(/%2F/g, '/')}`;
+      await this.s3.send(
+        new CopyObjectCommand({
+          Bucket: this.bucket,
+          CopySource: encodedSource,
+          Key: destKey,
+          ContentType: contentType,
+          MetadataDirective: 'REPLACE',
+        }),
+      );
+    }
+
+    let existing = await this.store.getProjectShowcase(tenantId, projectId);
+    if (!existing) {
+      await this.upsertProjectShowcase(
+        tenantId,
+        projectId,
+        {},
+        projectDefaultName,
+      );
+      existing = (await this.store.getProjectShowcase(tenantId, projectId))!;
+    }
+
+    const sizeBytes =
+      typeof input.size_bytes === 'number' &&
+      Number.isFinite(input.size_bytes) &&
+      input.size_bytes >= 0
+        ? Math.floor(input.size_bytes)
+        : 0;
+
+    const item: ShowcaseMediaItem = {
+      media_id: mediaId,
+      kind,
+      ...(input.title?.trim() ? { title: input.title.trim().slice(0, 120) } : {}),
+      ...(input.caption?.trim()
+        ? { caption: input.caption.trim().slice(0, 400) }
+        : {}),
+      s3_key: destKey,
+      content_type: contentType,
+      size_bytes: sizeBytes,
+      order: existing.media.length,
+      status: 'draft',
+      ...(input.uploaded_by ? { uploaded_by: input.uploaded_by } : {}),
+      created_at: new Date().toISOString(),
+    };
+
+    const nextMedia = [...existing.media, item].sort((a, b) => a.order - b.order);
+    const updated: ProjectShowcaseRecord = {
+      ...existing,
+      media: nextMedia,
+      updated_at: new Date().toISOString(),
+    };
+    await this.store.putProjectShowcase(updated);
+    const hydrated = await this.hydrateOwnerProjectShowcase(updated);
+    const hydratedItem =
+      hydrated.media.find((m) => m.media_id === mediaId) ?? item;
+    return { media: hydratedItem, showcase: hydrated };
   }
 
   async registerMedia(

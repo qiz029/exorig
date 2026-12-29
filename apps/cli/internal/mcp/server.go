@@ -857,7 +857,8 @@ func (s *Server) listTools() []toolDefinition {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 	}
-	return append(tools, showcaseToolDefinitions()...)
+	tools = append(tools, showcaseToolDefinitions()...)
+	return append(tools, checkpointToolDefinitions()...)
 }
 
 func (s *Server) loadClient(ctx context.Context) (*api.Client, *config.Session, error) {
@@ -987,6 +988,9 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	}
 	if strings.HasPrefix(name, "exorig_showcase_") {
 		return s.dispatchShowcaseTool(ctx, name, args)
+	}
+	if strings.HasPrefix(name, "exorig_checkpoint_") {
+		return s.dispatchCheckpointTool(ctx, name, args)
 	}
 	if name == "exorig_tool_list" || name == "exorig_tool_guide" || name == "exorig_tool_call" || name == "exorig_tool_run" {
 		return s.dispatchProxyTool(ctx, name, args)

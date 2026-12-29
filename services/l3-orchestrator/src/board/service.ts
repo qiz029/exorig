@@ -1637,7 +1637,8 @@ export class BoardService extends EventEmitter {
       | 'system.ttl_extended'
       | 'system.foreman_auto_resumed'
       | 'system.foreman_stalled_restarted'
-      | 'system.foreman_alert',
+      | 'system.foreman_alert'
+      | 'system.milestone_due',
     message: string,
     opts?: {
       round?: number;

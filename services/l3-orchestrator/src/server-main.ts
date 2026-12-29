@@ -6,6 +6,12 @@ import {
   type BoardStore,
 } from './board/index.js';
 import {
+  CheckpointService,
+  DynamoCheckpointStore,
+  InMemoryCheckpointStore,
+  type CheckpointStore,
+} from './checkpoints/index.js';
+import {
   AwsSecretsManagerToolSecretStore,
   ConnectorService,
   DynamoDbConnectorStore,
@@ -526,11 +532,20 @@ async function main(): Promise<void> {
     getTenant: (tid) => tenantService.getTenantRecordById(tid),
   });
 
+  const checkpointStore: CheckpointStore = tenantsTable
+    ? new DynamoCheckpointStore({ tableName: tenantsTable, region })
+    : new InMemoryCheckpointStore();
+  const checkpointService = new CheckpointService({
+    store: checkpointStore,
+    artifactService,
+  });
+
   coordinator.setArtifactService(artifactService);
   coordinator.setBoardService(
     boardService,
     process.env.EXORIG_PUBLIC_API_URL || 'https://api.exorig.dev',
   );
+  coordinator.setCheckpointService(checkpointService);
   const hydratedWorkers = await coordinator.hydrate();
   coordinator.startBackgroundLoops();
 
@@ -560,6 +575,7 @@ async function main(): Promise<void> {
     githubService,
     artifactService,
     boardService,
+    checkpointService,
     connectorService,
     showcaseService,
     authConfig: publicAuthConfig,
