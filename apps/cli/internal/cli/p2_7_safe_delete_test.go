@@ -110,3 +110,46 @@ func TestP27SafeWorkerDeleteUnpushedGuardAndForceCleanupCLI(t *testing.T) {
 		t.Fatalf("unexpected force query sequence: %#v", forceQueries)
 	}
 }
+
+func TestWorkerDeleteNonAWSProviderDoesNotClaimEBSRemoved(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":             "deleted",
+			"worker_id":          "wrk-modal-1",
+			"provider":           "modal",
+			"cleanup_verified":   true,
+			"checked_volume_ids": []string{},
+			"deleted_volume_ids": []string{},
+		})
+	}))
+	defer srv.Close()
+
+	sessPath := filepath.Join(t.TempDir(), "session.json")
+	if err := config.SaveSession(sessPath, &config.Session{
+		AccessToken: "jwt-modal-del",
+		ExpiresAt:   time.Now().Add(time.Hour),
+		TenantID:    "tenant-modal",
+		APIBaseURL:  srv.URL,
+	}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	deps := Dependencies{
+		Out:         &out,
+		ErrOut:      &errOut,
+		SessionPath: sessPath,
+		HTTPClient:  srv.Client(),
+	}
+	if err := Execute(context.Background(), []string{"worker", "delete", "wrk-modal-1"}, deps); err != nil {
+		t.Fatalf("worker delete modal failed: %v", err)
+	}
+	if strings.Contains(out.String(), "EBS") {
+		t.Fatalf("non-AWS Modal worker delete must not claim EBS volumes removed, got: %q", out.String())
+	}
+	if !strings.Contains(out.String(), "Modal sandbox terminated") {
+		t.Fatalf("expected Modal sandbox terminated confirmation, got: %q", out.String())
+	}
+}

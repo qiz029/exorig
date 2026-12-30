@@ -8,7 +8,7 @@ import (
 
 // Build-time metadata populated via -ldflags "-X github.com/exorig/cli/internal/version.Version=..."
 var (
-	Version               = "0.1.21"
+	Version               = "0.1.22"
 	Commit                = "none"
 	BuiltAt               = "unknown"
 	DefaultReleaseBaseURL = "https://app.exorig.dev"

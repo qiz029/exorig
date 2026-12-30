@@ -1976,6 +1976,7 @@ func (e *UnpushedCommitsError) Error() string {
 type DestroyWorkerResult struct {
 	Status           string   `json:"status"`
 	WorkerID         string   `json:"worker_id"`
+	Provider         string   `json:"provider,omitempty"`
 	Deleted          bool     `json:"deleted,omitempty"`
 	Force            bool     `json:"force,omitempty"`
 	CleanupVerified  bool     `json:"cleanup_verified,omitempty"`

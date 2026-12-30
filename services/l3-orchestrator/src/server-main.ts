@@ -249,6 +249,7 @@ async function main(): Promise<void> {
       region,
       budgetGate,
       defaultSubnetId: workerSubnets[0],
+      defaultSubnetIds: workerSubnets.length > 0 ? workerSubnets : undefined,
       defaultSecurityGroupIds:
         workerSgIds.length > 0 ? workerSgIds : undefined,
       defaultIamInstanceProfileArn:

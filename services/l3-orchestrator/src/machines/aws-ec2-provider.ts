@@ -53,6 +53,8 @@ export interface AwsEc2MachineProviderConfig {
   ssmClient?: Pick<SSMClient, 'send'>;
   budgetGate: L0BudgetGate;
   defaultSubnetId?: string;
+  /** Ordered list of subnet IDs across multiple AZs in the same region for automatic capacity failover. */
+  defaultSubnetIds?: string[];
   defaultSecurityGroupIds?: string[];
   defaultIamInstanceProfileArn?: string;
   /** Default Windows Golden AMI ID (env EXORIG_WINDOWS_AMI_ID). */
@@ -99,20 +101,40 @@ const COMPUTE_TO_INSTANCE_TYPE: Record<ComputeClass, _InstanceType> = {
   'gpu-a10g': 'g5.xlarge',
 };
 
+const AZ_CAPACITY_ERROR_PATTERNS = [
+  'insufficientinstancecapacity',
+  'insufficientcapacity',
+  'spotmaxpricetoolow',
+  'unsupported',
+];
+
 const SPOT_FALLBACK_ERROR_PATTERNS = [
   'insufficientinstancecapacity',
+  'insufficientcapacity',
   'maxspotinstancecountexceeded',
   'spotmaxpricetoolow',
+  'unsupported',
   'unauthorizedoperation',
   'accessdenied',
   'explicit deny',
   'service control policy',
 ];
 
+function isAzCapacityError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; code?: string; message?: string };
+  const text = `${e.name ?? ''} ${e.Code ?? ''} ${e.code ?? ''} ${e.message ?? ''}`.toLowerCase();
+  // Account-level vCPU quota errors won't be resolved by switching AZs
+  if (text.includes('vcpulimitexceeded') || text.includes('maxspotinstancecountexceeded')) {
+    return false;
+  }
+  return AZ_CAPACITY_ERROR_PATTERNS.some((p) => text.includes(p));
+}
+
 function isSpotCapacityError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  const e = err as { name?: string; Code?: string; message?: string };
-  const text = `${e.name ?? ''} ${e.Code ?? ''} ${e.message ?? ''}`.toLowerCase();
+  const e = err as { name?: string; Code?: string; code?: string; message?: string };
+  const text = `${e.name ?? ''} ${e.Code ?? ''} ${e.code ?? ''} ${e.message ?? ''}`.toLowerCase();
   return SPOT_FALLBACK_ERROR_PATTERNS.some((p) => text.includes(p));
 }
 
@@ -542,13 +564,29 @@ export class AwsEc2MachineProvider implements MachineProvider {
       ...(spec.workerId ? [{ Key: 'WorkerId', Value: spec.workerId }] : []),
     ];
 
-    const subnetId = spec.subnetId ?? this.config.defaultSubnetId;
+    const candidateSubnets: Array<string | undefined> = [];
+    const seenSubnets = new Set<string>();
+    for (const rawSub of [
+      spec.subnetId,
+      ...(this.config.defaultSubnetIds ?? []),
+      this.config.defaultSubnetId,
+    ]) {
+      const s = rawSub?.trim();
+      if (s && !seenSubnets.has(s)) {
+        seenSubnets.add(s);
+        candidateSubnets.push(s);
+      }
+    }
+    if (candidateSubnets.length === 0) {
+      candidateSubnets.push(undefined);
+    }
+
     const securityGroupIds =
       spec.securityGroupIds ?? this.config.defaultSecurityGroupIds;
     const profileArn =
       spec.iamInstanceProfileArn ?? this.config.defaultIamInstanceProfileArn;
 
-    const input: RunInstancesCommandInput = {
+    const baseInput: RunInstancesCommandInput = {
       ImageId: amiId,
       InstanceType: instanceType,
       MinCount: 1,
@@ -558,7 +596,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
         HttpTokens: 'required',
         HttpPutResponseHopLimit: 2,
       },
-      SubnetId: subnetId,
+      SubnetId: candidateSubnets[0],
       SecurityGroupIds: securityGroupIds,
       IamInstanceProfile: profileArn ? { Arn: profileArn } : undefined,
       UserData: userDataBase64,
@@ -588,37 +626,69 @@ export class AwsEc2MachineProvider implements MachineProvider {
             ],
           }
         : {}),
-      InstanceMarketOptions:
-        effectivePricing === 'spot'
-          ? {
-              MarketType: 'spot',
-              SpotOptions: {
-                SpotInstanceType: 'one-time',
-                InstanceInterruptionBehavior: 'terminate',
-              },
-            }
-          : undefined,
       TagSpecifications: [
         { ResourceType: 'instance', Tags: tags },
         { ResourceType: 'volume', Tags: tags },
       ],
     };
 
+    const runAcrossSubnets = async (
+      pricing: 'spot' | 'on-demand',
+    ): Promise<{
+      output: { Instances?: Array<{ InstanceId?: string; PrivateIpAddress?: string; Placement?: { AvailabilityZone?: string } }> };
+      azFailoverUsed: boolean;
+    }> => {
+      let lastErr: unknown;
+      for (let i = 0; i < candidateSubnets.length; i += 1) {
+        const sub = candidateSubnets[i];
+        const attemptInput: RunInstancesCommandInput = {
+          ...baseInput,
+          SubnetId: sub,
+          InstanceMarketOptions:
+            pricing === 'spot'
+              ? {
+                  MarketType: 'spot',
+                  SpotOptions: {
+                    SpotInstanceType: 'one-time',
+                    InstanceInterruptionBehavior: 'terminate',
+                  },
+                }
+              : undefined,
+        };
+        try {
+          const out = await this.ec2.send(new RunInstancesCommand(attemptInput));
+          return { output: out, azFailoverUsed: i > 0 };
+        } catch (err) {
+          lastErr = err;
+          if (i < candidateSubnets.length - 1 && isAzCapacityError(err)) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.warn(
+              `[aws-ec2-provider] ${pricing} ${instanceType} unavailable in subnet ${sub ?? '(default)'} (${errMsg}); retrying next AZ subnet ${candidateSubnets[i + 1]}...`,
+            );
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr;
+    };
+
     let actualPricing = effectivePricing;
     let spotFallbackUsed = false;
+    let azFailoverUsed = false;
     let output;
     try {
-      output = await this.ec2.send(new RunInstancesCommand(input));
+      const attempt = await runAcrossSubnets(effectivePricing);
+      output = attempt.output;
+      azFailoverUsed = attempt.azFailoverUsed;
     } catch (err) {
       if (effectivePricing === 'spot' && isSpotCapacityError(err)) {
-        // Automatic Spot -> On-Demand fallback when Spot capacity is unavailable or denied by SCP/IAM
+        // Automatic Spot -> On-Demand fallback across all AZ subnets when Spot capacity is unavailable across every AZ
         actualPricing = 'on-demand';
         spotFallbackUsed = true;
-        const onDemandInput: RunInstancesCommandInput = {
-          ...input,
-          InstanceMarketOptions: undefined,
-        };
-        output = await this.ec2.send(new RunInstancesCommand(onDemandInput));
+        const fallbackAttempt = await runAcrossSubnets('on-demand');
+        output = fallbackAttempt.output;
+        azFailoverUsed = fallbackAttempt.azFailoverUsed;
       } else {
         throw err;
       }
@@ -637,8 +707,12 @@ export class AwsEc2MachineProvider implements MachineProvider {
       : undefined;
 
     const resolvedRoutingReason = spotFallbackUsed
-      ? 'aws_ec2_spot_fallback_on_demand'
-      : 'explicit_aws_ec2';
+      ? azFailoverUsed
+        ? 'aws_ec2_spot_fallback_on_demand_az_failover'
+        : 'aws_ec2_spot_fallback_on_demand'
+      : azFailoverUsed
+        ? 'aws_ec2_az_failover'
+        : 'explicit_aws_ec2';
 
     // Persist machineId, sidecar token, and desktop credentials IMMEDIATELY after RunInstances
     // (before multi-minute IP/healthz polling) so a Hub restart never orphans this EC2 instance.
@@ -646,7 +720,7 @@ export class AwsEc2MachineProvider implements MachineProvider {
       await hooks.onAllocated({
         machineId: instance.InstanceId,
         actualProvider: 'aws-ec2',
-        ...(spotFallbackUsed ? { routingReason: resolvedRoutingReason } : {}),
+        ...(spotFallbackUsed || azFailoverUsed ? { routingReason: resolvedRoutingReason } : {}),
         privateIp,
         sidecarHttpUrl: initialHttpUrl,
         sidecarWsUrl: initialWsUrl,

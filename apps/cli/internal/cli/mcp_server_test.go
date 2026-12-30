@@ -18,8 +18,8 @@ import (
 )
 
 func TestCLIWave40McpServerCRUDTestAndSync(t *testing.T) {
-	if version.Version != "0.1.21" {
-		t.Fatalf("expected CLI version 0.1.21, got %q", version.Version)
+	if version.Version != "0.1.22" {
+		t.Fatalf("expected CLI version 0.1.22, got %q", version.Version)
 	}
 
 	var createdReq map[string]any

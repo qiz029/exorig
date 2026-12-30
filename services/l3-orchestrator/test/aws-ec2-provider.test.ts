@@ -154,4 +154,125 @@ describe('AwsEc2MachineProvider', () => {
       'expected TerminateInstancesCommand to be issued during destroy',
     );
   });
+
+  it('automatically fails over to sibling AZ subnets on InsufficientInstanceCapacity and preserves Spot before On-Demand fallback', async () => {
+    const budgetGate = new InMemoryBudgetGate();
+    const runAttempts: Array<{ subnetId?: string; marketType?: string }> = [];
+
+    const mockEc2 = {
+      send: async (cmd: unknown) => {
+        if (cmd instanceof RunInstancesCommand) {
+          const input = cmd.input;
+          runAttempts.push({
+            subnetId: input.SubnetId,
+            marketType: input.InstanceMarketOptions?.MarketType,
+          });
+          // Simulate us-east-2a out of g6.xlarge capacity, us-east-2b succeeds on Spot!
+          if (input.SubnetId === 'subnet-2a') {
+            const err = new Error('We currently do not have sufficient g6.xlarge capacity in the Availability Zone you requested (us-east-2a).');
+            err.name = 'InsufficientInstanceCapacity';
+            throw err;
+          }
+          return {
+            Instances: [
+              {
+                InstanceId: 'i-az-failover-2b',
+                PrivateIpAddress: '10.42.16.42',
+                Placement: { AvailabilityZone: 'us-east-2b' },
+              },
+            ],
+          };
+        }
+        return {};
+      },
+    };
+
+    const provider = new AwsEc2MachineProvider({
+      region: 'us-east-2',
+      budgetGate,
+      ec2Client: mockEc2 as unknown as EC2Client,
+      defaultSubnetId: 'subnet-2a',
+      defaultSubnetIds: ['subnet-2a', 'subnet-2b', 'subnet-2c'],
+      defaultLinuxGpuAmiId: 'ami-linux-gpu-123',
+      waitForSidecarHealth: false,
+      waitForTerminate: false,
+    });
+
+    const allocatedReasons: string[] = [];
+    const handle = await provider.spawn(
+      'tnt-az',
+      {
+        os: 'linux',
+        compute: 'gpu-l4',
+        display: 'headless',
+        pricing: 'spot',
+        ttlIdleMinutes: 60,
+        ttlMaxMinutes: 240,
+      },
+      {
+        onAllocated: (info) => {
+          if (info.routingReason) allocatedReasons.push(info.routingReason);
+        },
+      },
+    );
+
+    assert.equal(handle.machineId, 'i-az-failover-2b');
+    assert.deepEqual(runAttempts, [
+      { subnetId: 'subnet-2a', marketType: 'spot' },
+      { subnetId: 'subnet-2b', marketType: 'spot' },
+    ]);
+    assert.deepEqual(allocatedReasons, ['aws_ec2_az_failover']);
+  });
+
+  it('falls back to On-Demand across all AZ subnets when Spot capacity is unavailable in every AZ', async () => {
+    const budgetGate = new InMemoryBudgetGate();
+    const runAttempts: Array<{ subnetId?: string; marketType?: string }> = [];
+
+    const mockEc2 = {
+      send: async (cmd: unknown) => {
+        if (cmd instanceof RunInstancesCommand) {
+          const input = cmd.input;
+          const market = input.InstanceMarketOptions?.MarketType ?? 'on-demand';
+          runAttempts.push({ subnetId: input.SubnetId, marketType: market });
+          if (market === 'spot' || input.SubnetId === 'subnet-2a') {
+            const err = new Error('Insufficient capacity');
+            err.name = 'InsufficientInstanceCapacity';
+            throw err;
+          }
+          return {
+            Instances: [{ InstanceId: 'i-od-2b', PrivateIpAddress: '10.42.16.88' }],
+          };
+        }
+        return {};
+      },
+    };
+
+    const provider = new AwsEc2MachineProvider({
+      region: 'us-east-2',
+      budgetGate,
+      ec2Client: mockEc2 as unknown as EC2Client,
+      defaultSubnetIds: ['subnet-2a', 'subnet-2b', 'subnet-2c'],
+      defaultLinuxGpuAmiId: 'ami-linux-gpu-123',
+      waitForSidecarHealth: false,
+      waitForTerminate: false,
+    });
+
+    const handle = await provider.spawn('tnt-az', {
+      os: 'linux',
+      compute: 'gpu-l4',
+      display: 'headless',
+      pricing: 'spot',
+      ttlIdleMinutes: 60,
+      ttlMaxMinutes: 240,
+    });
+
+    assert.equal(handle.machineId, 'i-od-2b');
+    assert.deepEqual(runAttempts, [
+      { subnetId: 'subnet-2a', marketType: 'spot' },
+      { subnetId: 'subnet-2b', marketType: 'spot' },
+      { subnetId: 'subnet-2c', marketType: 'spot' },
+      { subnetId: 'subnet-2a', marketType: 'on-demand' },
+      { subnetId: 'subnet-2b', marketType: 'on-demand' },
+    ]);
+  });
 });

@@ -2306,7 +2306,15 @@ func runWorkerDelete(ctx context.Context, args []string, deps Dependencies) erro
 			workerID, strings.Join(res.DeletedVolumeIDs, ", "))
 		return nil
 	}
-	fmt.Fprintf(deps.Out, "Deleted worker %s (instance terminated, EBS volumes verified removed)\n", workerID)
+	provider := strings.ToLower(strings.TrimSpace(res.Provider))
+	switch provider {
+	case "modal":
+		fmt.Fprintf(deps.Out, "Deleted worker %s (Modal sandbox terminated)\n", workerID)
+	case "", "aws-ec2":
+		fmt.Fprintf(deps.Out, "Deleted worker %s (instance terminated, EBS volumes verified removed)\n", workerID)
+	default:
+		fmt.Fprintf(deps.Out, "Deleted worker %s (%s machine terminated)\n", workerID, provider)
+	}
 	return nil
 }
 

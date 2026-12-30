@@ -185,6 +185,7 @@ export interface DestroyWorkerResult {
   destroyed: true;
   workerId: string;
   worker_id: string;
+  provider?: string;
   force: boolean;
   cleanup_verified: boolean;
   instance_state?: string;
@@ -4473,6 +4474,10 @@ export class CoordinatorEngine extends EventEmitter {
     options?: { force?: boolean },
   ): Promise<DestroyWorkerResult> {
     const rt = this.requireWorker(tenantId, workerId);
+    const provider =
+      rt.record.actualProvider ??
+      rt.record.actual_provider ??
+      rt.record.machineSpec?.provider;
     const force = Boolean(options?.force);
 
     // P2-7 Unpushed commits guard: inspect running sidecar BEFORE stopping or terminating!
@@ -4521,6 +4526,7 @@ export class CoordinatorEngine extends EventEmitter {
       destroyed: true,
       workerId,
       worker_id: workerId,
+      ...(provider ? { provider } : {}),
       force,
       cleanup_verified: destroyResult?.verified ?? true,
       ...(destroyResult?.instanceState
