@@ -24,7 +24,7 @@ import {
   SpotlightCard,
   STAGGER_ITEM,
 } from './MotionPrimitives';
-import type { ConsoleTab } from './consoleNavigation';
+import { filterProjects, type ConsoleTab } from './consoleNavigation';
 
 interface Props {
   view: 'overview' | 'projects';
@@ -134,19 +134,11 @@ export function WorkspaceHome({
   const { tx, isZh } = useI18n();
   const overview = view === 'overview';
   const [query, setQuery] = useState('');
-  const needle = query.trim().toLowerCase();
   const byId = new Map(projects.map((p) => [p.project_id, p]));
   const counts = new Map<string, number>();
   for (const w of running)
     if (w.project_id) counts.set(w.project_id, (counts.get(w.project_id) ?? 0) + 1);
-  const filtered = projects.filter(
-    (p) =>
-      !needle ||
-      [p.name, p.slug, p.description, ...p.repos.map((r) => r.alias)]
-        .join(' ')
-        .toLowerCase()
-        .includes(needle),
-  );
+  const filtered = filterProjects(projects, query);
   const visible = overview
     ? filtered
         .sort(

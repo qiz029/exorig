@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { LayoutGroup, motion } from 'motion/react';
-import { Plus, ChevronDown, X, LogOut, Folder, ChevronsUpDown } from 'lucide-react';
+import { X, LogOut, ChevronsUpDown } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { navigation, scopes, type Scope, type ConsoleTab } from './consoleNavigation';
 import { EXORIG_PILL_SPRING, ScaleBar } from './MotionPrimitives';
 import { ExoRigWordmark } from './ExoRigLogo';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { LanguageToggle } from './LanguageToggle';
 import { formatUsd } from '../utils/numericInput';
 import type { Project, WorkspaceBudgetUsage } from '../types/exorig';
@@ -123,46 +124,16 @@ export function ConsoleSidebar(p: Props) {
           }
         >
           {tx(scopes[scope][0], scopes[scope][1])}
-          {project && p.project && (
-            <button
-              type="button"
-              aria-label={tx('New project', '新建项目')}
-              title={tx('New project', '新建项目')}
-              onClick={add}
-              className="rounded p-1 hover:bg-violet-300/15"
-            >
-              <Plus size={15} />
-            </button>
-          )}
         </div>
         {project &&
           (p.project ? (
-            <div className="relative mb-1.5">
-              <Folder
-                size={15}
-                className="pointer-events-none absolute top-3 left-2.5 text-violet-300"
-              />
-              <select
-                aria-label={tx('Switch active project', '切换当前项目')}
-                value={p.project.project_id}
-                title={p.project.name}
-                onChange={(e) => {
-                  const next = p.projects.find((x) => x.project_id === e.target.value);
-                  if (next) p.selectProject(next);
-                }}
-                className="h-10 w-full cursor-pointer appearance-none truncate rounded-lg border border-violet-300/20 bg-[#171725] pr-7 pl-8 text-[13px] font-semibold text-white transition hover:border-violet-300/50 focus-visible:outline-violet-300"
-              >
-                {p.projects.map((x) => (
-                  <option key={x.project_id} value={x.project_id}>
-                    {x.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                size={14}
-                className="pointer-events-none absolute top-3.5 right-2 text-violet-200"
-              />
-            </div>
+            <ProjectSwitcher
+              projects={p.projects}
+              current={p.project}
+              onSelect={p.selectProject}
+              onBrowse={() => go('projects')}
+              onNew={add}
+            />
           ) : p.projectStatus === 'loading' ? (
             <div role="status" className="animate-pulse px-2 py-2 text-xs text-slate-400">
               {tx('Loading projects…', '正在加载项目…')}
@@ -178,7 +149,7 @@ export function ConsoleSidebar(p: Props) {
             </button>
           ))}
         {(!project || p.project) && (
-          <div className={project ? 'ml-4 border-l border-violet-300/20 pl-2' : 'space-y-0.5'}>
+          <div className={project ? 'ml-5 border-l border-violet-300/20 pl-2' : 'space-y-0.5'}>
             {navigation
               .filter((item) => item.scope === scope)
               .map(({ id, label, icon: Icon }) => {

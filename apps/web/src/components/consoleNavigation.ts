@@ -1,3 +1,4 @@
+import type { Project } from '../types/exorig';
 import {
   LayoutDashboard,
   Folders,
@@ -119,4 +120,16 @@ export function pageContext(tab: ConsoleTab, workspace: string, project?: string
       : requested;
   const projectScoped = item.scope === 'project';
   return { item, projectScoped, parent: projectScoped && project ? project : workspace };
+}
+
+export function filterProjects(projects: Project[], query: string) {
+  const needle = query.trim().toLowerCase();
+  return projects.filter(
+    (p) =>
+      !needle ||
+      [p.name, p.slug, p.description, ...p.repos.map((r) => r.alias)]
+        .join(' ')
+        .toLowerCase()
+        .includes(needle),
+  );
 }

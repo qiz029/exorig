@@ -2,7 +2,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi } from 'vitest';
 import { createInitialDemoDataset } from '../src/api/demoData';
 import { I18nProvider } from '../src/i18n/I18nContext';
-import { navigation, pageContext, type ConsoleTab } from '../src/components/consoleNavigation';
+import {
+  filterProjects,
+  navigation,
+  pageContext,
+  type ConsoleTab,
+} from '../src/components/consoleNavigation';
 import { ConsoleSidebar } from '../src/components/ConsoleSidebar';
 import { CommandPalette } from '../src/components/CommandPalette';
 import { WorkspaceHome } from '../src/components/WorkspaceHome';
@@ -72,11 +77,38 @@ describe('Console navigation and workspace scope', () => {
     expect(html.slice(html.indexOf('data-scope="account"'))).toContain('用量与账单');
   });
 
+  it('connects the project switcher to a searchable list with one current selection', () => {
+    const html = sidebar('studio');
+    expect(html).not.toContain('<select');
+    expect(html).toContain('aria-haspopup="dialog"');
+    expect(html).toContain('popover="auto"');
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('role="listbox"');
+    expect(html.match(/role="option"/g)).toHaveLength(data.projects.length);
+    expect(html.match(/aria-selected="true"/g)).toHaveLength(1);
+    expect(html).toContain('app, assets');
+    expect(html).toContain('新建项目');
+  });
+
+  it('finds projects by name, slug or repository alias without reordering the sidebar', () => {
+    const project = { ...one, name: '万象夜市', slug: 'night-market', description: undefined };
+    const list = [two, project];
+    expect(filterProjects(list, '夜市')).toEqual([project]);
+    expect(filterProjects(list, ' NIGHT-MARKET ')).toEqual([project]);
+    expect(filterProjects(list, 'Assets')).toEqual([project]);
+    expect(filterProjects(list, 'unmatched')).toEqual([]);
+    const all = filterProjects(list, '  ');
+    expect(all).toEqual(list);
+    all.reverse();
+    expect(list[0]).toBe(two);
+  });
+
   it('lets an empty workspace access the library and create a first project', () => {
     const html = sidebar('assets', true);
     expect(html).toContain('创建第一个项目');
     expect(html).toContain('共享素材库');
     expect(html).not.toContain('data-tab="studio"');
+    expect(html).not.toContain('data-testid="project-switcher"');
     expect(pageContext('board', workspace).item.id).toBe('projects');
     expect(pageContext('assets', workspace).item.id).toBe('assets');
   });
