@@ -12,6 +12,7 @@ export interface Item {
   bytes: number;
   downloads: number;
   preview?: string;
+  formats?: string[];
 }
 export interface Entry {
   path: string;

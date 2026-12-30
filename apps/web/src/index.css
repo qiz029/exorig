@@ -440,3 +440,27 @@
 @media (prefers-reduced-motion: reduce) {
   .project-popover { transition: none !important; }
 }
+
+/* Decorative covers for packages without a supported image preview. */
+.asset-cover {
+  background-color: #0b1019;
+  background-image:
+    radial-gradient(ellipse at 50% 60%, color-mix(in srgb, currentColor 14%, transparent), transparent 78%),
+    radial-gradient(circle, color-mix(in srgb, currentColor 13%, transparent) .8px, transparent 1px);
+  background-size: 100% 100%, 14px 14px;
+  background-position: center;
+}
+.asset-cover > svg {
+  filter: drop-shadow(0 0 9px color-mix(in srgb, currentColor 16%, transparent));
+  transition: transform 320ms cubic-bezier(.32, .72, 0, 1);
+}
+.asset-tile:hover .asset-cover > svg { transform: scale(1.055); }
+@media (prefers-reduced-motion: reduce) {
+  .asset-tile:hover .asset-cover > svg { transform: none; }
+}
+
+.asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 254px), 1fr));
+  gap: 16px;
+}
