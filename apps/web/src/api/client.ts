@@ -66,6 +66,8 @@ import type {
   ShowcaseMediaItem,
   ShowcaseMediaKind,
   ShowcaseOverviewResponse,
+  ShowcaseDesignChange,
+  ShowcaseDesignState,
   ShowcasePost,
   ShowcasePresignResponse,
   ShowcaseProfileAssetSlot,
@@ -1750,6 +1752,13 @@ export class ExoRigApiClient {
         (raw.profile?.handle ? `https://${raw.profile.handle}.exorig.dev` : ''),
       projects,
     };
+  }
+
+  async updateShowcaseDesign(change: ShowcaseDesignChange): Promise<ShowcaseDesignState> {
+    return this.request<ShowcaseDesignState>('/api/v1/showcase/design', {
+      method: 'PUT',
+      body: JSON.stringify(change),
+    });
   }
 
   async updateShowcaseProfile(patch: {

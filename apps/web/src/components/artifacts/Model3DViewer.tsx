@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { Mesh, Material } from 'three';
 import { AlertTriangle, Box, Download, Grid3X3, Loader2, RotateCcw, RotateCw } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 
@@ -6,6 +7,7 @@ interface Model3DViewerProps {
   url: string;
   filename?: string;
   embeddedOnly?: boolean;
+  initialAutoRotate?: boolean;
   heightClass?: string;
 }
 
@@ -30,16 +32,19 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   url,
   filename,
   embeddedOnly = false,
+  initialAutoRotate = true,
   heightClass = 'h-[440px]',
 }) => {
   const { tx } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const liveControlsRef = useRef<LiveThreeControls | null>(null);
   const wireframeRef = useRef(false);
-  const autoRotateRef = useRef(true);
+  const [autoRotate, setAutoRotate] = useState(
+    () => initialAutoRotate && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+  );
+  const autoRotateRef = useRef(autoRotate);
 
   const [wireframe, setWireframe] = useState(false);
-  const [autoRotate, setAutoRotate] = useState(true);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<{ en: string; zh: string } | null>(null);
 
@@ -57,6 +62,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
     let disposed = false;
     let rafId = 0;
     let resizeObserver: ResizeObserver | null = null;
+    let visibilityObserver: IntersectionObserver | null = null;
     let cleanupThree: (() => void) | null = null;
 
     setStatus('loading');
@@ -90,8 +96,8 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         ]);
         if (disposed || !containerRef.current) return;
 
-        const width = Math.max(containerRef.current.clientWidth || 640, 320);
-        const height = Math.max(containerRef.current.clientHeight || 420, 260);
+        const width = host.clientWidth || 640;
+        const height = host.clientHeight || 420;
 
         const scene = new THREE.Scene();
         scene.background = new THREE.Color('#080A0F');
@@ -138,25 +144,58 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
 
         const initialCamPos = camera.position.clone();
         const initialTarget = controls.target.clone();
-        const meshMaterials: Array<{ wireframe?: boolean }> = [];
+        let visible = true;
+        let ready = false;
+        let lastFrame = 0;
+        const requestFrame = () => {
+          if (!ready || !visible || disposed || rafId) return;
+          rafId = window.requestAnimationFrame((now) => {
+            rafId = 0;
+            if (disposed || !visible) return;
+            const dt = Math.min((now - lastFrame) / 1000, 0.05);
+            lastFrame = now;
+            // OrbitControls fires "change" until damping settles. A still scene
+            // can then sleep until the next interaction or resize.
+            controls.update(dt);
+            renderer.render(scene, camera);
+            if (controls.autoRotate) requestFrame();
+          });
+        };
+        controls.addEventListener('change', requestFrame);
+        if (typeof IntersectionObserver !== 'undefined') {
+          visibilityObserver = new IntersectionObserver(([entry]) => {
+            visible = entry.isIntersecting;
+            if (visible) requestFrame();
+          });
+          visibilityObserver.observe(host);
+        }
+
+        const surfaces = new Map<Mesh, Material | Material[]>();
+        const wire = new THREE.MeshBasicMaterial({
+          color: 0x67e8f9,
+          wireframe: true,
+          toneMapped: false,
+          side: THREE.DoubleSide,
+        });
 
         const applyWireframe = (enabled: boolean) => {
-          for (const mat of meshMaterials) {
-            if ('wireframe' in mat) {
-              mat.wireframe = enabled;
-            }
-          }
+          surfaces.forEach((material, mesh) => {
+            mesh.material = enabled ? wire : material;
+          });
+          requestFrame();
         };
 
         liveControlsRef.current = {
           setWireframe: applyWireframe,
           setAutoRotate: (enabled: boolean) => {
             controls.autoRotate = enabled;
+            requestFrame();
           },
           resetView: () => {
             camera.position.copy(initialCamPos);
             controls.target.copy(initialTarget);
             controls.update();
+            requestFrame();
           },
         };
 
@@ -164,7 +203,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         if (embeddedOnly) {
           manager.setURLModifier((request) => {
             if (request === url || /^(blob:|data:)/.test(request)) return request;
-            throw new Error('Library previews require an embedded GLB');
+            throw new Error('Preview requires a self-contained glTF file');
           });
         }
         const loader = new GLTFLoader(manager);
@@ -175,30 +214,31 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             if (disposed) return;
             const root = gltf.scene;
             const box = new THREE.Box3().setFromObject(root);
+            if (box.isEmpty()) {
+              setStatus('error');
+              setErrorMessage({
+                en: 'This scene has no visible geometry.',
+                zh: '这个场景没有可显示的几何体。',
+              });
+              return;
+            }
             const size = box.getSize(new THREE.Vector3());
             const center = box.getCenter(new THREE.Vector3());
             const maxDim = Math.max(size.x, size.y, size.z, 0.001);
 
             // Center horizontally and rest base cleanly on studio grid y=0
-            root.position.set(-center.x, -box.min.y, -center.z);
+            root.position.sub(new THREE.Vector3(center.x, box.min.y, center.z));
             scene.add(root);
 
             root.traverse((obj) => {
-              const mesh = obj as { isMesh?: boolean; material?: unknown };
-              if (!mesh.isMesh || !mesh.material) return;
-              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-              for (const m of mats) {
-                if (m && typeof m === 'object') {
-                  meshMaterials.push(m as { wireframe?: boolean });
-                }
-              }
+              if (obj instanceof THREE.Mesh) surfaces.set(obj, obj.material);
             });
             applyWireframe(wireframeRef.current);
 
             const fovRad = (camera.fov * Math.PI) / 180;
-            const dist = Math.max((maxDim / (2 * Math.tan(fovRad / 2))) * 1.65, 1.2);
+            const dist = (maxDim * 0.825) / (Math.tan(fovRad / 2) * Math.min(1, camera.aspect));
             const targetY = size.y * 0.45;
-            camera.near = Math.max(maxDim / 1000, 0.005);
+            camera.near = maxDim / 1000;
             camera.far = Math.max(dist * 20, 500);
             camera.position.set(dist * 0.72, targetY + dist * 0.42, dist * 0.85);
             camera.updateProjectionMatrix();
@@ -208,6 +248,8 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
 
             initialCamPos.copy(camera.position);
             initialTarget.copy(controls.target);
+            ready = true;
+            requestFrame();
             setStatus('ready');
           },
           undefined,
@@ -215,36 +257,40 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
             if (disposed) return;
             setStatus('error');
             setErrorMessage(
-              loadErr instanceof Error
+              embeddedOnly
                 ? {
-                    en: `Failed to load 3D model: ${loadErr.message}`,
-                    zh: `加载 3D 模型失败：${loadErr.message}`,
+                    en: 'Preview needs a GLB or glTF file with all textures and buffers embedded.',
+                    zh: '请使用内嵌全部贴图和数据的 GLB 或 glTF 文件预览。也可以下载到本地查看。',
                   }
-                : {
-                    en: 'Failed to load 3D model from artifact storage.',
-                    zh: '无法从产物存储加载 3D 模型。',
-                  },
+                : loadErr instanceof Error
+                  ? {
+                      en: `Failed to load 3D model: ${loadErr.message}`,
+                      zh: `加载 3D 模型失败：${loadErr.message}`,
+                    }
+                  : {
+                      en: 'Failed to load 3D model from artifact storage.',
+                      zh: '无法从产物存储加载 3D 模型。',
+                    },
             );
           },
         );
-
-        const animate = () => {
-          if (disposed) return;
-          rafId = window.requestAnimationFrame(animate);
-          controls.update();
-          renderer.render(scene, camera);
-        };
-        animate();
 
         if (typeof ResizeObserver !== 'undefined') {
           resizeObserver = new ResizeObserver((entries) => {
             const entry = entries[0];
             if (!entry || disposed) return;
-            const nextW = Math.max(Math.floor(entry.contentRect.width), 320);
-            const nextH = Math.max(Math.floor(entry.contentRect.height), 240);
+            const nextW = Math.floor(entry.contentRect.width);
+            const nextH = Math.floor(entry.contentRect.height);
+            if (!nextW || !nextH) return;
+            const scale = Math.min(1, camera.aspect) / Math.min(1, nextW / nextH);
+            if (ready && scale !== 1) {
+              camera.position.sub(controls.target).multiplyScalar(scale).add(controls.target);
+              initialCamPos.sub(initialTarget).multiplyScalar(scale).add(initialTarget);
+            }
             camera.aspect = nextW / nextH;
             camera.updateProjectionMatrix();
             renderer.setSize(nextW, nextH);
+            requestFrame();
           });
           resizeObserver.observe(containerRef.current);
         }
@@ -252,7 +298,23 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
         cleanupThree = () => {
           if (rafId) window.cancelAnimationFrame(rafId);
           resizeObserver?.disconnect();
+          visibilityObserver?.disconnect();
+          controls.removeEventListener('change', requestFrame);
           controls.dispose();
+          const materials = new Set<Material>();
+          surfaces.forEach((original, mesh) => {
+            mesh.geometry.dispose();
+            if (mesh instanceof THREE.SkinnedMesh) mesh.skeleton.dispose();
+            for (const mat of Array.isArray(original) ? original : [original]) materials.add(mat);
+          });
+          for (const mat of materials) {
+            for (const value of Object.values(mat)) {
+              if (value instanceof THREE.Texture) value.dispose();
+            }
+            mat.dispose();
+          }
+          grid.dispose();
+          wire.dispose();
           renderer.dispose();
           if (renderer.domElement.parentNode) {
             renderer.domElement.parentNode.removeChild(renderer.domElement);
@@ -344,11 +406,16 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
           >
             <AlertTriangle className="w-6 h-6 text-amber-400" />
             <div className="space-y-1 max-w-md">
-              <div className="text-xs font-semibold text-white">{tx('3D Viewport Unavailable', '3D 视口不可用')}</div>
+              <div className="text-xs font-semibold text-white">
+                {tx('3D Viewport Unavailable', '3D 视口不可用')}
+              </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
                 {errorMessage
                   ? tx(errorMessage.en, errorMessage.zh)
-                  : tx('Unable to render this 3D model in the browser.', '无法在浏览器中渲染此 3D 模型。')}
+                  : tx(
+                      'Unable to render this 3D model in the browser.',
+                      '无法在浏览器中渲染此 3D 模型。',
+                    )}
               </p>
             </div>
             <a
@@ -365,7 +432,15 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
 
         {status === 'ready' && (
           <div className="pointer-events-none absolute bottom-2.5 left-3 px-2 py-0.5 rounded bg-black/55 border border-white/[0.08] text-[10px] font-mono text-slate-400">
-            {tx('Drag to orbit · Scroll to zoom · Right-drag to pan', '左键拖动旋转 · 滚轮缩放 · 右键拖动平移')}
+            <span className="hidden sm:inline">
+              {tx(
+                'Drag to orbit · Scroll to zoom · Right-drag to pan',
+                '左键拖动旋转 · 滚轮缩放 · 右键拖动平移',
+              )}
+            </span>
+            <span className="sm:hidden">
+              {tx('Drag to orbit · Pinch to zoom', '拖动旋转 · 双指缩放')}
+            </span>
           </div>
         )}
       </div>

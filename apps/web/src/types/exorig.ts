@@ -986,7 +986,77 @@ export type ShowcaseItemStatus = 'draft' | 'published';
 export type AgentPublishMode = 'disabled' | 'draft_only' | 'publish';
 export type ShowcaseProfileAssetSlot = 'avatar' | 'banner';
 
+export type ShowcaseSection =
+  | 'spotlight'
+  | 'projects'
+  | 'artworks'
+  | 'updates'
+  | 'about'
+  | 'links';
+
+export interface PublicDesign {
+  version: 1;
+  palette: 'midnight' | 'paper' | 'plum' | 'forest' | 'ember' | 'ocean';
+  accent: string;
+  background_color?: string;
+  font: 'sans' | 'serif' | 'mono';
+  texture: 'aurora' | 'grid' | 'stars' | 'plain';
+  wallpaper?: 'off' | 'banner' | 'project' | 'image';
+  corners: 'sharp' | 'soft' | 'round';
+  motion: 'smooth' | 'quiet';
+  hero: 'wide' | 'split' | 'center';
+  backdrop: 'project' | 'banner' | 'art' | 'image';
+  focal_x?: number;
+  focal_y: number;
+  gallery: 'grid' | 'mosaic' | 'list';
+  sections: ShowcaseSection[];
+  titles?: Partial<Record<ShowcaseSection, string>>;
+  headline?: string;
+  intro?: string;
+  action_label?: string;
+  about?: string;
+  links?: { label: string; url: string }[];
+}
+
+export interface ShowcaseImageRef {
+  project_id: string;
+  media_id: string;
+}
+
+export interface ShowcaseDesign extends PublicDesign {
+  hero_image?: ShowcaseImageRef;
+  wallpaper_image?: ShowcaseImageRef;
+  featured_project_id?: string;
+  project_order?: string[];
+  artwork_order?: ShowcaseImageRef[];
+}
+
+export interface ShowcaseDesignState {
+  revision: number;
+  live?: ShowcaseDesign;
+  draft?: ShowcaseDesign;
+}
+
+export type ShowcaseDesignChange =
+  | { action: 'draft' | 'publish'; revision: number; design: ShowcaseDesign }
+  | { action: 'discard' | 'classic'; revision: number };
+
+export interface ShowcaseArtwork {
+  project_slug: string;
+  url: string;
+  title?: string;
+  caption?: string;
+}
+
+export interface ShowcaseUpdate {
+  project_slug: string;
+  post_slug: string;
+  title: string;
+  date: string;
+}
+
 export interface TenantShowcaseProfile {
+  design_state?: ShowcaseDesignState;
   tenant_id?: string;
   handle: string;
   display_name: string;
@@ -1094,7 +1164,13 @@ export interface PublicProjectCard {
 }
 
 export interface PublicSiteResponse {
+  featured_slug?: string;
+  updates?: ShowcaseUpdate[];
+  artworks?: ShowcaseArtwork[];
   profile: {
+    design?: PublicDesign;
+    hero_image_url?: string;
+    wallpaper_image_url?: string;
     handle: string;
     display_name: string;
     bio?: string;

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
+import { LayoutGroup, motion } from 'motion/react';
 import {
   ArrowLeft,
   Box,
@@ -16,23 +16,25 @@ import {
   Loader2,
   Maximize2,
   Sparkles,
-  X,
 } from 'lucide-react';
-import {
-  fetchPublicShowcaseProject,
-  fetchPublicShowcaseSite,
-} from '../api/client';
+import { fetchPublicShowcaseProject, fetchPublicShowcaseSite } from '../api/client';
 import type {
   PublicProjectDetailResponse,
   PublicSiteResponse,
-  ShowcaseMediaItem,
   ShowcaseReleasePlatform,
 } from '../types/exorig';
 import { getPublicShowcaseApiBaseUrl } from '../utils/hostRouting';
 import { useI18n } from '../i18n/I18nContext';
 import { ExoRigMark } from './ExoRigLogo';
 import { LanguageToggle } from './LanguageToggle';
-import { DURATION_FAST, DURATION_PANEL, EXORIG_EASE, EXORIG_SPRING } from './MotionPrimitives';
+import { ShowcaseHome, SpaceFrame, SpaceFooter, SpaceHeader } from './showcase/ShowcaseHome';
+import { projectHref, wallpaperImage } from './showcase/design';
+import { ArtworkViewer } from './showcase/ArtworkWall';
+import { DURATION_PANEL, EXORIG_EASE } from './MotionPrimitives';
+
+const Model3DViewer = React.lazy(() =>
+  import('./artifacts/Model3DViewer').then(({ Model3DViewer }) => ({ default: Model3DViewer })),
+);
 
 interface PublicShowcaseAppProps {
   handle: string;
@@ -113,7 +115,8 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [errorFallbackKind, setErrorFallbackKind] = useState<'project' | 'site' | null>(null);
   const [activeMediaId, setActiveMediaId] = useState<string | null>(null);
-  const [lightboxMedia, setLightboxMedia] = useState<ShowcaseMediaItem | null>(null);
+  const [lightboxMedia, setLightboxMedia] = useState<string | null>(null);
+  const [modelId, setModelId] = useState<string | null>(null);
   const [expandedPostId, setExpandedPostId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -122,6 +125,10 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
       const p = window.location.pathname;
       const stripped = basePath && p.startsWith(basePath) ? p.slice(basePath.length) : p;
       const segs = stripped.split('/').filter(Boolean);
+      setActiveMediaId(null);
+      setModelId(null);
+      setLightboxMedia(null);
+      setExpandedPostId(null);
       setActiveSlug(segs[0] ? decodeURIComponent(segs[0]) : undefined);
     };
     window.addEventListener('popstate', onPopState);
@@ -210,20 +217,22 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
     initialProjectDetail,
   ]);
 
-  const navigateToSlug = (slug?: string) => {
+  const navigateToSlug = (slug?: string, post?: string) => {
+    if (slug !== activeSlug) setLoading(true);
+    setModelId(null);
     setActiveSlug(slug);
     setActiveMediaId(null);
     setLightboxMedia(null);
     setExpandedPostId(null);
     if (typeof window !== 'undefined' && window.history?.pushState) {
-      const nextUrl = slug
-        ? `${basePath}/${encodeURIComponent(slug)}`
-        : basePath || '/';
+      const nextUrl = slug ? projectHref(basePath, slug, post) : basePath || '/';
       window.history.pushState({}, '', nextUrl);
+      window.scrollTo?.(0, 0);
     }
   };
 
-  const activeProfile = projectDetail?.profile ?? site?.profile;
+  const activeProfile = activeSlug ? (projectDetail?.profile ?? site?.profile) : site?.profile;
+  const design = activeProfile?.design?.version === 1 ? activeProfile.design : undefined;
   const project = projectDetail?.project;
 
   useEffect(() => {
@@ -235,9 +244,28 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
       document.title = `${displayName} (@${activeProfile?.handle || handle}) — ExoRig`;
     }
   }, [activeSlug, project?.title, activeProfile?.display_name, activeProfile?.handle, handle]);
+  useEffect(() => {
+    if (loading || !activeSlug || project?.slug !== activeSlug || typeof document === 'undefined')
+      return;
+    const showPost = () => {
+      const post = project.posts?.find(
+        (p) => p.status !== 'draft' && location.hash === '#update-' + encodeURIComponent(p.slug),
+      );
+      if (!post) return;
+      setExpandedPostId(post.post_id);
+      document.getElementById('update-' + post.slug)?.scrollIntoView({ block: 'start' });
+    };
+    showPost();
+    window.addEventListener('hashchange', showPost);
+    return () => window.removeEventListener('hashchange', showPost);
+  }, [loading, activeSlug, project]);
+
   const orderedMedia = project
     ? [...project.media].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
     : [];
+  const photos = orderedMedia.flatMap((m) =>
+    m.kind === 'image' && m.url ? [{ ...m, url: m.url }] : [],
+  );
   const publishedPosts = project?.posts
     ? [...project.posts].filter((p) => p.status !== 'draft')
     : [];
@@ -254,11 +282,16 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
         ? tx('Showcase site not found', '未找到该作品主页')
         : null);
 
-  return (
-    <div
-      data-testid="public-showcase-app"
-      className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col"
-    >
+  if (design && site && !activeSlug && !loading && !resolvedError) {
+    return (
+      <main data-testid="public-showcase-app">
+        <ShowcaseHome design={design} site={site} basePath={basePath} onVisit={navigateToSlug} />
+      </main>
+    );
+  }
+
+  const classicHeader = (
+    <>
       {/* Top Ambient Accent Bar */}
       <div
         className="h-1 w-full bg-gradient-to-r from-cyan-400/70 via-emerald-400/60 to-violet-500/70"
@@ -340,9 +373,11 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           </div>
         </div>
       </header>
+    </>
+  );
 
-      {/* Main Content with Album <-> Project Detail Shared-Element Continuity (C4) */}
-      <LayoutGroup id="public-showcase-continuity">
+  const body = (
+    <LayoutGroup id="public-showcase-continuity">
       <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-8">
         {loading ? (
           <div className="exorig-panel rounded-lg p-12 flex flex-col items-center justify-center gap-3 text-xs font-mono text-slate-400">
@@ -419,7 +454,12 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 data-testid="public-media-gallery"
                 className="exorig-panel rounded-lg overflow-hidden"
               >
-                <div className="relative bg-[#05070B] aspect-[16/9] max-h-[540px] w-full flex items-center justify-center overflow-hidden">
+                <div
+                  className={
+                    'relative bg-[#05070B] w-full flex items-center justify-center overflow-hidden ' +
+                    (selectedMedia.kind === 'model' ? 'min-h-64' : 'aspect-[16/9] max-h-[540px]')
+                  }
+                >
                   {selectedMedia.kind === 'video' && selectedMedia.url ? (
                     <video
                       key={selectedMedia.media_id}
@@ -427,6 +467,34 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                       controls
                       className="w-full h-full object-contain"
                     />
+                  ) : selectedMedia.kind === 'model' &&
+                    selectedMedia.url &&
+                    modelId === selectedMedia.media_id ? (
+                    <div className="w-full p-3">
+                      <React.Suspense
+                        fallback={
+                          <div role="status" className="p-9 text-sm text-slate-300">
+                            {tx('Loading 3D view…', '正在加载 3D 视图…')}
+                          </div>
+                        }
+                      >
+                        <Model3DViewer
+                          embeddedOnly
+                          initialAutoRotate={design?.motion !== 'quiet'}
+                          heightClass="h-[clamp(260px,52dvh,540px)]"
+                          url={selectedMedia.url}
+                        />
+                      </React.Suspense>
+                      <a
+                        href={selectedMedia.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-3 inline-flex items-center gap-2 text-xs text-cyan-200"
+                      >
+                        <Download size={14} />
+                        {tx('Download 3D Model', '下载 3D 模型')}
+                      </a>
+                    </div>
                   ) : selectedMedia.kind === 'model' ? (
                     <div className="flex flex-col items-center justify-center gap-3 p-8 text-center">
                       <div className="h-14 w-14 rounded-lg bg-violet-500/15 border border-violet-400/40 flex items-center justify-center text-violet-300">
@@ -440,6 +508,20 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                           {selectedMedia.content_type} · {formatFileSize(selectedMedia.size_bytes)}
                         </div>
                       </div>
+                      {selectedMedia.url &&
+                        design &&
+                        (/^model\/gltf(?:-(?:binary|json)|\+json)\b/i.test(
+                          selectedMedia.content_type,
+                        ) ||
+                          /\.gl(?:b|tf)(?:[?#]|$)/i.test(selectedMedia.url)) && (
+                          <button
+                            type="button"
+                            className="rounded-md bg-cyan-300 px-4 py-2 text-xs font-semibold text-slate-950"
+                            onClick={() => setModelId(selectedMedia.media_id)}
+                          >
+                            {tx('View in 3D', '查看 3D 模型')}
+                          </button>
+                        )}
                       {selectedMedia.url && (
                         <a
                           href={selectedMedia.url}
@@ -462,11 +544,11 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                       <button
                         type="button"
                         aria-label={tx('Open fullscreen preview', '全屏预览')}
-                        onClick={() => setLightboxMedia(selectedMedia)}
+                        onClick={() => setLightboxMedia(selectedMedia.media_id)}
                         className="absolute bottom-3 right-3 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-black/75 hover:bg-black/90 border border-white/[0.15] text-[11px] font-mono text-slate-200 cursor-pointer"
                       >
                         <Maximize2 className="w-3 h-3 text-cyan-400" />
-                        {tx('Fullscreen', '全屏查看')}
+                        {tx('Fullscreen', '全屏预览')}
                       </button>
                     </>
                   ) : null}
@@ -545,7 +627,9 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Download className="w-4 h-4 text-emerald-400" />
-                    <h2 className="text-xs font-semibold text-white">{tx('Downloads', '版本下载')}</h2>
+                    <h2 className="text-xs font-semibold text-white">
+                      {tx('Downloads', '版本下载')}
+                    </h2>
                   </div>
                   <span className="font-mono text-[11px] tabular-nums text-slate-500">
                     {isZh
@@ -557,7 +641,10 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 <div className="p-4 space-y-2.5">
                   {project.releases.length === 0 ? (
                     <div className="text-xs text-slate-500 text-center py-4">
-                      {tx('No downloadable builds published yet.', '暂未发布可供下载的客户端构建。')}
+                      {tx(
+                        'No downloadable builds published yet.',
+                        '暂未发布可供下载的客户端构建。',
+                      )}
                     </div>
                   ) : (
                     project.releases.map((rel) => {
@@ -639,13 +726,13 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                 <div className="p-4 space-y-3">
                   {publishedPosts.map((post, idx) => {
                     const isExpanded =
-                      expandedPostId === post.post_id ||
-                      (expandedPostId === null && idx === 0);
+                      expandedPostId === post.post_id || (expandedPostId === null && idx === 0);
                     const dateStr = post.published_at || post.updated_at || post.created_at;
                     const formattedDate = dateStr ? dateStr.slice(0, 10) : '';
                     return (
                       <article
                         key={post.post_id}
+                        id={'update-' + post.slug}
                         data-testid={`public-post-${post.slug}`}
                         className="exorig-well rounded-md overflow-hidden"
                       >
@@ -653,15 +740,11 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
                           type="button"
                           aria-expanded={isExpanded}
                           data-testid={`public-post-toggle-${post.slug}`}
-                          onClick={() =>
-                            setExpandedPostId(isExpanded ? '__none__' : post.post_id)
-                          }
+                          onClick={() => setExpandedPostId(isExpanded ? '__none__' : post.post_id)}
                           className="w-full px-4 py-3 flex items-start justify-between gap-3 text-left hover:bg-white/[0.02] transition cursor-pointer"
                         >
                           <div className="space-y-1 min-w-0">
-                            <h3 className="text-sm font-semibold text-white">
-                              {post.title}
-                            </h3>
+                            <h3 className="text-sm font-semibold text-white">{post.title}</h3>
                             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
                               {formattedDate && (
                                 <span className="inline-flex items-center gap-1">
@@ -842,44 +925,49 @@ export const PublicShowcaseApp: React.FC<PublicShowcaseAppProps> = ({
           </div>
         )}
       </main>
-      </LayoutGroup>
 
-      {/* Spring-Animated Fullscreen Image Lightbox */}
-      <AnimatePresence>
-        {lightboxMedia && lightboxMedia.url && (
-          <motion.div
-            key="public-media-lightbox"
-            data-testid="public-media-lightbox"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: DURATION_FAST, ease: EXORIG_EASE }}
-            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
-            onClick={() => setLightboxMedia(null)}
-          >
-            <button
-              type="button"
-              aria-label={tx('Close fullscreen preview', '关闭全屏预览')}
-              onClick={() => setLightboxMedia(null)}
-              className="absolute top-4 right-4 p-2 rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-white cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <motion.img
-              src={lightboxMedia.url}
-              alt={lightboxMedia.title || tx('Preview', '预览')}
-              initial={{ opacity: 0, scale: 0.94 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              transition={EXORIG_SPRING}
-              className="max-h-[90vh] max-w-[92vw] object-contain rounded-lg"
-              onClick={(e) => e.stopPropagation()}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {lightboxMedia && (
+        <ArtworkViewer
+          detail
+          classic={!design}
+          images={photos}
+          index={photos.findIndex((m) => m.media_id === lightboxMedia)}
+          onSelect={(index) => {
+            setActiveMediaId(photos[index].media_id);
+            setLightboxMedia(photos[index].media_id);
+          }}
+          onClose={() => setLightboxMedia(null)}
+        />
+      )}
+    </LayoutGroup>
+  );
 
-      {/* Subtle Footer */}
+  if (design && activeProfile) {
+    return (
+      <div data-testid="public-showcase-app">
+        <SpaceFrame
+          design={design}
+          wallpaper={wallpaperImage(
+            design,
+            activeProfile,
+            orderedMedia.find((m) => m.kind === 'image')?.url,
+          )}
+        >
+          <SpaceHeader profile={activeProfile} onHome={() => navigateToSlug()} />
+          {body}
+          <SpaceFooter profile={activeProfile} />
+        </SpaceFrame>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="public-showcase-app"
+      className="min-h-screen bg-[#07090E] text-slate-100 flex flex-col"
+    >
+      {classicHeader}
+      {body}
       <footer className="border-t border-white/[0.06] py-5 px-5 text-center text-[11px] font-mono text-slate-500">
         <a
           href="https://exorig.dev"

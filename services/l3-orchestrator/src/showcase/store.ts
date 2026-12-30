@@ -5,6 +5,7 @@ import {
   GetCommand,
   PutCommand,
   ScanCommand,
+  TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
   ShowcaseError,
@@ -12,6 +13,7 @@ import {
   type ProjectShowcaseRecord,
   type ShowcaseMediaItem,
   type ShowcasePost,
+  type ShowcaseDesignState,
   type ShowcaseReleaseItem,
   type TenantShowcaseProfile,
 } from './types.js';
@@ -39,9 +41,26 @@ export function showcaseProjectPk(tenantId: string, projectId: string): string {
   return `SHOWCASE_PROJ#${tenantId}#${projectId}`;
 }
 
+// null requires creation. Existing profiles must match the snapshot read by the caller.
+type ProfileSnapshot = Pick<
+  TenantShowcaseProfile,
+  'handle' | 'updated_at'
+> | null;
+
+function profileConflict() {
+  return new ShowcaseError(
+    'Showcase profile changed. Refresh before saving.',
+    409,
+    'design_conflict',
+  );
+}
+
 export interface ShowcaseStore {
   getProfile(tenantId: string): Promise<TenantShowcaseProfile | undefined>;
-  putProfile(profile: TenantShowcaseProfile): Promise<void>;
+  putProfile(
+    profile: TenantShowcaseProfile,
+    previous?: ProfileSnapshot,
+  ): Promise<void>;
   getTenantIdByHandle(handle: string): Promise<string | undefined>;
   /** Atomically claims a handle for tenantId; throws 409 handle_taken if already claimed by another tenant. */
   claimHandle(handle: string, tenantId: string): Promise<void>;
@@ -71,7 +90,30 @@ export class InMemoryShowcaseStore implements ShowcaseStore {
     return found ? structuredClone(found) : undefined;
   }
 
-  async putProfile(profile: TenantShowcaseProfile): Promise<void> {
+  async putProfile(
+    profile: TenantShowcaseProfile,
+    previous?: ProfileSnapshot,
+  ): Promise<void> {
+    const current = this.profiles.get(profile.tenant_id);
+    if (
+      previous === null
+        ? current
+        : previous && current?.updated_at !== previous.updated_at
+    ) {
+      throw profileConflict();
+    }
+    if (previous !== undefined && previous?.handle !== profile.handle) {
+      const owner = this.handles.get(profile.handle);
+      if (owner && owner !== profile.tenant_id)
+        throw new ShowcaseError(
+          'Handle "' + profile.handle + '" is already taken',
+          409,
+          'handle_taken',
+        );
+      this.handles.set(profile.handle, profile.tenant_id);
+      if (previous && this.handles.get(previous.handle) === profile.tenant_id)
+        this.handles.delete(previous.handle);
+    }
     this.profiles.set(profile.tenant_id, structuredClone(profile));
   }
 
@@ -171,24 +213,104 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
       new GetCommand({
         TableName: this.tableName,
         Key: { tenant_id: showcaseProfilePk(tenantId) },
+        ConsistentRead: true,
       }),
     );
     if (!res.Item) return undefined;
     return this.toProfile(res.Item);
   }
 
-  async putProfile(profile: TenantShowcaseProfile): Promise<void> {
-    await this.doc.send(
-      new PutCommand({
-        TableName: this.tableName,
-        Item: {
-          ...profile,
-          tenant_id: showcaseProfilePk(profile.tenant_id),
-          owner_tenant_id: profile.tenant_id,
-          item_type: 'showcase_profile',
-        },
-      }),
-    );
+  async putProfile(
+    profile: TenantShowcaseProfile,
+    previous?: ProfileSnapshot,
+  ): Promise<void> {
+    const put = {
+      TableName: this.tableName,
+      Item: {
+        ...profile,
+        tenant_id: showcaseProfilePk(profile.tenant_id),
+        owner_tenant_id: profile.tenant_id,
+        item_type: 'showcase_profile',
+      },
+      ...(previous === null
+        ? { ConditionExpression: 'attribute_not_exists(tenant_id)' }
+        : previous
+          ? {
+              ConditionExpression: 'updated_at = :previous',
+              ExpressionAttributeValues: { ':previous': previous.updated_at },
+            }
+          : {}),
+    };
+
+    try {
+      if (previous === undefined || previous?.handle === profile.handle) {
+        await this.doc.send(new PutCommand(put));
+        return;
+      }
+      // Claim, save and release in a single transaction. A conflicting draft save
+      // must never reserve a new handle or invalidate the current site address.
+      await this.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            { Put: put },
+            { Put: this.handleClaim(profile.handle, profile.tenant_id) },
+            ...(previous
+              ? [
+                  {
+                    Delete: {
+                      TableName: this.tableName,
+                      Key: { tenant_id: showcaseHandlePk(previous.handle) },
+                      ConditionExpression:
+                        'attribute_not_exists(tenant_id) OR owner_tenant_id = :owner',
+                      ExpressionAttributeValues: {
+                        ':owner': profile.tenant_id,
+                      },
+                    },
+                  },
+                ]
+              : []),
+          ],
+        }),
+      );
+    } catch (error) {
+      const e = error as {
+        name?: string;
+        CancellationReasons?: { Code?: string }[];
+      };
+      if (e?.name === 'ConditionalCheckFailedException')
+        throw profileConflict();
+      if (e?.name === 'TransactionCanceledException') {
+        const reasons = e.CancellationReasons ?? [];
+        if (
+          reasons[0]?.Code === 'ConditionalCheckFailed' ||
+          reasons.some((r) => r.Code === 'TransactionConflict')
+        )
+          throw profileConflict();
+        if (reasons[1]?.Code === 'ConditionalCheckFailed')
+          throw new ShowcaseError(
+            'Handle "' + profile.handle + '" is already taken',
+            409,
+            'handle_taken',
+          );
+      }
+      throw error;
+    }
+  }
+
+  private handleClaim(normalized: string, tenantId: string) {
+    return {
+      TableName: this.tableName,
+      Item: {
+        tenant_id: showcaseHandlePk(normalized),
+        owner_tenant_id: tenantId,
+        handle: normalized,
+        item_type: 'showcase_handle',
+        claimed_at: new Date().toISOString(),
+      },
+      ConditionExpression:
+        'attribute_not_exists(tenant_id) OR owner_tenant_id = :tid',
+      ExpressionAttributeValues: { ':tid': tenantId },
+    };
   }
 
   async getTenantIdByHandle(handle: string): Promise<string | undefined> {
@@ -196,6 +318,7 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
       new GetCommand({
         TableName: this.tableName,
         Key: { tenant_id: showcaseHandlePk(handle) },
+        ConsistentRead: true,
       }),
     );
     if (!res.Item) return undefined;
@@ -207,21 +330,7 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
     const normalized = handle.trim().toLowerCase();
     try {
       await this.doc.send(
-        new PutCommand({
-          TableName: this.tableName,
-          Item: {
-            tenant_id: showcaseHandlePk(normalized),
-            owner_tenant_id: tenantId,
-            handle: normalized,
-            item_type: 'showcase_handle',
-            claimed_at: new Date().toISOString(),
-          },
-          ConditionExpression:
-            'attribute_not_exists(tenant_id) OR owner_tenant_id = :tid',
-          ExpressionAttributeValues: {
-            ':tid': tenantId,
-          },
-        }),
+        new PutCommand(this.handleClaim(normalized, tenantId)),
       );
     } catch (err) {
       const name =
@@ -269,6 +378,7 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
       new GetCommand({
         TableName: this.tableName,
         Key: { tenant_id: showcaseProjectPk(tenantId, projectId) },
+        ConsistentRead: true,
       }),
     );
     if (!res.Item) return undefined;
@@ -284,6 +394,8 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
       const res = await this.doc.send(
         new ScanCommand({
           TableName: this.tableName,
+          // Publication checks must see a completed withdrawal before signing a new URL.
+          ConsistentRead: true,
           FilterExpression: 'item_type = :type AND owner_tenant_id = :tid',
           ExpressionAttributeValues: {
             ':type': 'showcase_project',
@@ -296,8 +408,7 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
         items.push(this.toProjectShowcase(raw));
       }
       exclusiveStartKey = res.LastEvaluatedKey as
-        | Record<string, unknown>
-        | undefined;
+        Record<string, unknown> | undefined;
     } while (exclusiveStartKey);
 
     items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -338,6 +449,9 @@ export class DynamoDbShowcaseStore implements ShowcaseStore {
     return {
       tenant_id: String(raw.owner_tenant_id ?? ''),
       handle: String(raw.handle ?? ''),
+      ...(raw.design_state && typeof raw.design_state === 'object'
+        ? { design_state: raw.design_state as ShowcaseDesignState }
+        : {}),
       display_name: String(raw.display_name ?? ''),
       ...(typeof raw.bio === 'string' && raw.bio ? { bio: raw.bio } : {}),
       ...(typeof raw.avatar_url === 'string' && raw.avatar_url

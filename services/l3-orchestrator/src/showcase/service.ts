@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { changeDesign, publicDesign } from './design.js';
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -39,6 +40,9 @@ import {
   type PublicReleaseItem,
   type PublicShowcaseProfile,
   type PublicSiteResponse,
+  type ShowcaseUpdate,
+  type ShowcaseArtwork,
+  type ShowcaseImageRef,
   type RegisterProfileAssetInput,
   type RegisterShowcaseMediaInput,
   type RegisterShowcaseReleaseInput,
@@ -104,6 +108,13 @@ function inferMediaKind(filename: string, contentType?: string): ShowcaseMediaKi
     return 'model';
   }
   return 'image';
+}
+
+// Conditional profile writes use this timestamp as a compare-and-swap token.
+function nextProfileTime(current: TenantShowcaseProfile): string {
+  return new Date(
+    Math.max(Date.now(), (Date.parse(current.updated_at) || 0) + 1),
+  ).toISOString();
 }
 
 function isPublishedItem(item: { status?: ShowcaseItemStatus }): boolean {
@@ -451,35 +462,36 @@ export class ShowcaseService {
       tenant.owner_email || tenant.name,
       tenant.tenant_id,
     );
-    let claimedHandle = baseHandle;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const candidate =
+    for (let attempt = 0; ; attempt++) {
+      const handle =
         attempt === 0
           ? baseHandle
           : `${baseHandle.slice(0, 27)}-${crypto.randomBytes(2).toString('hex')}`;
+      const now = new Date().toISOString();
+      const profile: TenantShowcaseProfile = {
+        tenant_id: tenant.tenant_id,
+        handle,
+        display_name: (tenant.name || handle).trim(),
+        created_at: now,
+        updated_at: now,
+      };
       try {
-        await this.store.claimHandle(candidate, tenant.tenant_id);
-        claimedHandle = candidate;
-        break;
+        await this.store.putProfile(profile, null);
+        return this.hydrateOwnerProfile(profile);
       } catch (err) {
-        if (err instanceof ShowcaseError && err.code === 'handle_taken') {
-          if (attempt === 7) throw err;
+        if (
+          err instanceof ShowcaseError &&
+          err.code === 'handle_taken' &&
+          attempt < 7
+        )
           continue;
+        if (err instanceof ShowcaseError && err.code === 'design_conflict') {
+          const created = await this.store.getProfile(tenant.tenant_id);
+          if (created) return this.hydrateOwnerProfile(created);
         }
         throw err;
       }
     }
-
-    const now = new Date().toISOString();
-    const profile: TenantShowcaseProfile = {
-      tenant_id: tenant.tenant_id,
-      handle: claimedHandle,
-      display_name: (tenant.name || claimedHandle).trim(),
-      created_at: now,
-      updated_at: now,
-    };
-    await this.store.putProfile(profile);
-    return this.hydrateOwnerProfile(profile);
   }
 
   async getOrCreateProfileForTenant(
@@ -501,26 +513,41 @@ export class ShowcaseService {
     });
   }
 
+  private async profileForWrite(
+    tenantId: string,
+    email?: string,
+  ): Promise<TenantShowcaseProfile> {
+    const existing = await this.store.getProfile(tenantId);
+    if (existing) return existing;
+    // The owner view includes expiring signed image URLs. Only persist the raw record.
+    await this.getOrCreateProfileForTenant(tenantId, email);
+    return (await this.store.getProfile(tenantId))!;
+  }
+
+  async updateDesign(tenantId: string, input: unknown, email?: string) {
+    const current = await this.profileForWrite(tenantId, email);
+    const state = changeDesign(current.design_state, input);
+    await this.store.putProfile(
+      {
+        ...current,
+        design_state: state,
+        updated_at: nextProfileTime(current),
+      },
+      current,
+    );
+    return state;
+  }
+
   async updateProfile(
     tenantId: string,
     patch: UpdateShowcaseProfileInput,
     fallbackNameOrEmail?: string,
   ): Promise<TenantShowcaseProfile> {
-    const hydrated = await this.getOrCreateProfileForTenant(
-      tenantId,
-      fallbackNameOrEmail,
-    );
-    const current =
-      (await this.store.getProfile(tenantId)) ?? hydrated;
-    let nextHandle = current.handle;
-    if (patch.handle !== undefined) {
-      const validated = validateShowcaseHandle(patch.handle);
-      if (validated !== current.handle) {
-        await this.store.claimHandle(validated, tenantId);
-        nextHandle = validated;
-      }
-    }
-
+    const current = await this.profileForWrite(tenantId, fallbackNameOrEmail);
+    const nextHandle =
+      patch.handle !== undefined
+        ? validateShowcaseHandle(patch.handle)
+        : current.handle;
     const nextDisplayName =
       patch.display_name !== undefined
         ? patch.display_name.trim()
@@ -563,16 +590,9 @@ export class ShowcaseService {
       ...(patch.banner_url !== undefined ? { banner_s3_key: undefined } : {}),
       website_url: nextWebsiteUrl,
       accent_color: nextAccentColor ? nextAccentColor.slice(0, 32) : undefined,
-      updated_at: new Date().toISOString(),
+      updated_at: nextProfileTime(current),
     };
-    await this.store.putProfile(updated);
-
-    if (nextHandle !== current.handle) {
-      await this.store
-        .releaseHandle(current.handle, tenantId)
-        .catch(() => undefined);
-    }
-
+    await this.store.putProfile(updated, current);
     return this.hydrateOwnerProfile(updated);
   }
 
@@ -666,8 +686,7 @@ export class ShowcaseService {
       );
     }
 
-    await this.getOrCreateProfileForTenant(tenantId, fallbackNameOrEmail);
-    const current = (await this.store.getProfile(tenantId))!;
+    const current = await this.profileForWrite(tenantId, fallbackNameOrEmail);
     const oldKey =
       slot === 'avatar' ? current.avatar_s3_key : current.banner_s3_key;
     const updated: TenantShowcaseProfile = {
@@ -675,9 +694,9 @@ export class ShowcaseService {
       ...(slot === 'avatar'
         ? { avatar_s3_key: s3Key, avatar_url: undefined }
         : { banner_s3_key: s3Key, banner_url: undefined }),
-      updated_at: new Date().toISOString(),
+      updated_at: nextProfileTime(current),
     };
-    await this.store.putProfile(updated);
+    await this.store.putProfile(updated, current);
     if (oldKey && oldKey !== s3Key) {
       await this.deleteS3ObjectBestEffort(oldKey);
     }
@@ -697,8 +716,7 @@ export class ShowcaseService {
         'invalid_slot',
       );
     }
-    await this.getOrCreateProfileForTenant(tenantId, fallbackNameOrEmail);
-    const current = (await this.store.getProfile(tenantId))!;
+    const current = await this.profileForWrite(tenantId, fallbackNameOrEmail);
     const oldKey =
       slot === 'avatar' ? current.avatar_s3_key : current.banner_s3_key;
     const updated: TenantShowcaseProfile = {
@@ -706,9 +724,9 @@ export class ShowcaseService {
       ...(slot === 'avatar'
         ? { avatar_s3_key: undefined, avatar_url: undefined }
         : { banner_s3_key: undefined, banner_url: undefined }),
-      updated_at: new Date().toISOString(),
+      updated_at: nextProfileTime(current),
     };
-    await this.store.putProfile(updated);
+    await this.store.putProfile(updated, current);
     if (oldKey) {
       await this.deleteS3ObjectBestEffort(oldKey);
     }
@@ -1663,7 +1681,8 @@ export class ShowcaseService {
 
     const claimedTenantId = await this.store.getTenantIdByHandle(handle);
     if (claimedTenantId) {
-      return this.store.getProfile(claimedTenantId);
+      const profile = await this.store.getProfile(claimedTenantId);
+      return profile?.handle === handle ? profile : undefined;
     }
 
     // Lazily materialize a tenant's derived default handle if they haven't opened Showcase yet
@@ -1677,8 +1696,10 @@ export class ShowcaseService {
         }
         const derived = deriveDefaultHandle(t.name, t.tenant_id);
         if (derived === handle) {
-          await this.ensureTenantProfile(t);
-          return this.store.getProfile(t.tenant_id);
+          const created = await this.ensureTenantProfile(t);
+          return created.handle === handle
+            ? this.store.getProfile(t.tenant_id)
+            : undefined;
         }
       }
     }
@@ -1688,9 +1709,37 @@ export class ShowcaseService {
 
   private async toPublicProfile(
     profile: TenantShowcaseProfile,
+    records: ProjectShowcaseRecord[],
   ): Promise<PublicShowcaseProfile> {
-    const urls = await this.resolveProfileAssetUrls(profile);
+    const live = profile.design_state?.live;
+    // References, not expiring URLs, live in the design. Recheck publication
+    // against the tenant's records on every visitor request.
+    const resolveImage = (ref?: ShowcaseImageRef) => {
+      if (!ref) return;
+      const project = records.find(
+        (p) => p.published && p.project_id === ref.project_id,
+      );
+      const image = project?.media.find(
+        (m) =>
+          m.kind === 'image' &&
+          m.media_id === ref.media_id &&
+          isPublishedItem(m),
+      );
+      return image ? this.presignGet(image.s3_key) : undefined;
+    };
+    const [urls, heroImage, wallpaperImage] = await Promise.all([
+      this.resolveProfileAssetUrls(profile),
+      live?.backdrop === 'image' && live.sections.includes('spotlight')
+        ? resolveImage(live.hero_image)
+        : undefined,
+      live?.wallpaper === 'image'
+        ? resolveImage(live.wallpaper_image)
+        : undefined,
+    ]);
     return {
+      ...(live ? { design: publicDesign(live) } : {}),
+      ...(heroImage ? { hero_image_url: heroImage } : {}),
+      ...(wallpaperImage ? { wallpaper_image_url: wallpaperImage } : {}),
       handle: profile.handle,
       display_name: profile.display_name,
       ...(profile.bio ? { bio: profile.bio } : {}),
@@ -1714,19 +1763,68 @@ export class ShowcaseService {
 
     const records = await this.store.listProjectShowcases(profile.tenant_id);
     const publishedRecords = records.filter((r) => r.published === true);
+    const design = profile.design_state?.live;
+    const order = new Map(design?.project_order?.map((id, i) => [id, i]));
+    if (order.size)
+      publishedRecords.sort(
+        (a, b) =>
+          (order.get(a.project_id) ?? Infinity) -
+          (order.get(b.project_id) ?? Infinity),
+      );
+    const featured =
+      design?.sections.includes('spotlight') && design.featured_project_id
+        ? publishedRecords.find(
+            (p) => p.project_id === design.featured_project_id,
+          )
+        : undefined;
+    const updates: ShowcaseUpdate[] = [];
     const cards: PublicProjectCard[] = [];
+    const artworkOrder = design?.sections.includes('artworks')
+      ? (design.artwork_order ?? [])
+      : [];
+    const selection = new Map<number, ShowcaseArtwork>();
 
     for (const rec of publishedRecords) {
       const pubMedia = rec.media
         .filter(isPublishedItem)
         .sort((a, b) => a.order - b.order);
+      if (design?.sections.includes('updates')) {
+        for (const post of rec.posts ?? []) {
+          if (post.status === 'published')
+            updates.push({
+              project_slug: rec.slug,
+              post_slug: post.slug,
+              title: post.title,
+              date: post.published_at ?? post.created_at,
+            });
+        }
+      }
       const pubReleases = rec.releases.filter(isPublishedItem);
       const coverItem =
-        pubMedia.find((m) => m.media_id === rec.cover_media_id) ??
-        pubMedia.find((m) => m.kind === 'image');
+        pubMedia.find(
+          (m) => m.media_id === rec.cover_media_id && m.kind === 'image',
+        ) ?? pubMedia.find((m) => m.kind === 'image');
       const coverUrl = coverItem
         ? await this.presignGet(coverItem.s3_key)
         : undefined;
+      // Resolve references only from this tenant's published images. Unpublishing a
+      // project or a single picture removes it from the wall without another publish.
+      for (const [position, ref] of artworkOrder.entries()) {
+        if (ref.project_id !== rec.project_id) continue;
+        const image = pubMedia.find(
+          (m) => m.media_id === ref.media_id && m.kind === 'image',
+        );
+        if (!image) continue;
+        const url =
+          image === coverItem ? coverUrl : await this.presignGet(image.s3_key);
+        if (url)
+          selection.set(position, {
+            project_slug: rec.slug,
+            url,
+            title: image.title,
+            caption: image.caption,
+          });
+      }
       const platformSet = new Set<ShowcaseReleasePlatform>();
       for (const rel of pubReleases) {
         platformSet.add(rel.platform);
@@ -1749,8 +1847,23 @@ export class ShowcaseService {
     }
 
     return {
-      profile: await this.toPublicProfile(profile),
+      profile: await this.toPublicProfile(profile, records),
       projects: cards,
+      ...(featured ? { featured_slug: featured.slug } : {}),
+      ...(selection.size
+        ? {
+            artworks: [...selection.entries()]
+              .sort(([a], [b]) => a - b)
+              .map(([, item]) => item),
+          }
+        : {}),
+      ...(updates.length
+        ? {
+            updates: updates
+              .sort((a, b) => b.date.localeCompare(a.date))
+              .slice(0, 6),
+          }
+        : {}),
     };
   }
 
@@ -1865,7 +1978,7 @@ export class ShowcaseService {
     };
 
     return {
-      profile: await this.toPublicProfile(profile),
+      profile: await this.toPublicProfile(profile, records),
       project: detail,
     };
   }
@@ -1914,7 +2027,7 @@ export class ShowcaseService {
       }
     }
     return {
-      profile: await this.toPublicProfile(profile),
+      profile: await this.toPublicProfile(profile, records),
       project_slug: rec.slug,
       project_title: rec.title,
       post: {

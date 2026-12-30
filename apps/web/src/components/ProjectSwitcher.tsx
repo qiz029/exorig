@@ -165,8 +165,7 @@ export function ProjectSwitcher({ current, projects, onSelect, onNew, onBrowse }
         type="button"
         popoverTarget={id}
         aria-haspopup="dialog"
-        aria-label={label}
-        aria-describedby={id + '-current'}
+        aria-label={current.name + ' · ' + label}
         aria-expanded={open}
         aria-controls={id}
         title={current.name}
@@ -192,7 +191,6 @@ export function ProjectSwitcher({ current, projects, onSelect, onNew, onBrowse }
         >
           <ProjectMark id={current.project_id} />
           <span
-            id={id + '-current'}
             className="line-clamp-2 break-words text-[13px] font-semibold leading-4 tracking-[-.01em] text-slate-100 [overflow-wrap:anywhere]"
           >
             {current.name}

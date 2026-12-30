@@ -34,6 +34,7 @@ import {
 } from '../utils/numericInput';
 
 interface TenantSettingsPanelProps {
+  focusBudget?: boolean;
   tenant: TenantProfile;
   isAdmin: boolean;
   invites: TenantInvite[];
@@ -115,8 +116,15 @@ const PROVIDER_SECTIONS: Array<{
   },
 ];
 
+// The budget link can be followed before this panel's lazy chunk arrives.
+function focusBudgetSection(section: HTMLElement | null) {
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: 'start' });
+}
+
 export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
   tenant,
+  focusBudget = false,
   isAdmin,
   invites,
   credentials,
@@ -803,6 +811,7 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
       {/* 2. Workspace Spend Cap & Concurrency Limits */}
       <section
         id="workspace-budget-settings"
+        ref={focusBudget ? focusBudgetSection : undefined}
         tabIndex={-1}
         className="exorig-panel scroll-mt-20 rounded-lg overflow-hidden focus-visible:outline-cyan-300"
       >

@@ -217,7 +217,7 @@ export function ConsoleSidebar(p: Props) {
     );
   }
   const content = (
-    <div className="flex h-full min-h-0 flex-col bg-[#0a0d13]">
+    <div className="console-rail flex h-full min-h-0 flex-col bg-[#0a0d13]">
       <div className="console-brand flex items-center justify-between gap-2 border-b border-white/[.065] px-4 py-3.5">
         <button
           onClick={() => go('overview')}
@@ -307,9 +307,17 @@ export function ConsoleSidebar(p: Props) {
           </div>
         </button>
         <div className="flex items-center gap-2 px-1">
-          <button onClick={() => go('settings')} className="min-w-0 flex-1 text-left">
-            <div className="truncate text-xs font-medium">{p.user.name}</div>
-            <div className="truncate text-[11px] text-slate-400">{p.user.email}</div>
+          <button
+            onClick={() => go('settings')}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          >
+            <span aria-hidden="true" className="console-monogram">
+              {Array.from((p.user.name || p.user.email || '?').trim())[0]}
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-xs font-medium">{p.user.name}</span>
+              <span className="block truncate text-[11px] text-slate-400">{p.user.email}</span>
+            </span>
           </button>
           <button
             type="button"

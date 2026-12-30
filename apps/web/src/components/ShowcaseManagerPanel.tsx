@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { DURATION_PANEL, EXORIG_EASE } from './MotionPrimitives';
+import { DesignEditor, type DesignSession } from './showcase/DesignEditor';
+import { HorizonArt } from './showcase/HorizonArt';
+import { ProjectChoice } from './showcase/EditorControls';
 import { useI18n } from '../i18n/I18nContext';
 import {
   ArrowLeft,
@@ -18,7 +21,10 @@ import {
   Image as ImageIcon,
   Loader2,
   Package,
+  Palette,
   Pencil,
+  UserRound,
+  PanelsTopLeft,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -31,6 +37,8 @@ import type {
   AgentPublishMode,
   Project,
   ProjectShowcaseRecord,
+  ShowcaseDesignChange,
+  ShowcaseDesignState,
   ShowcaseMediaKind,
   ShowcaseOverviewResponse,
   ShowcasePost,
@@ -43,6 +51,8 @@ interface ShowcaseManagerPanelProps {
   projects: Project[];
   activeProjectId?: string;
   onFetchOverview: () => Promise<ShowcaseOverviewResponse>;
+  designSession?: DesignSession;
+  onChangeDesign?: (change: ShowcaseDesignChange) => Promise<ShowcaseDesignState>;
   onUpdateProfile: (patch: {
     handle?: string;
     display_name?: string;
@@ -153,6 +163,8 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
   projects,
   activeProjectId,
   onFetchOverview,
+  onChangeDesign,
+  designSession,
   onUpdateProfile,
   onUploadProfileAsset,
   onDeleteProfileAsset,
@@ -178,6 +190,11 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
   const [profileError, setProfileError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const [page, setPage] = useState<'design' | 'profile' | 'projects'>('design');
+  const [projectTab, setProjectTab] = useState<'details' | 'media' | 'releases' | 'posts'>(
+    'details',
+  );
 
   // Profile form drafts
   const [handleDraft, setHandleDraft] = useState('');
@@ -809,70 +826,103 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
     overview?.public_url ||
     (handleDraft ? `https://${handleDraft}.exorig.dev` : 'https://exorig.dev');
 
+  const projectOptions = new Map(projects.map((p) => [p.project_id, p.name]));
+  for (const p of overview?.projects ?? []) {
+    if (!projectOptions.has(p.project_id))
+      projectOptions.set(p.project_id, p.project_name || p.title || p.project_id);
+  }
+
   const handleCopyUrl = async () => {
     try {
-      await navigator.clipboard?.writeText(publicUrl);
+      await navigator.clipboard.writeText(publicUrl);
     } catch {
-      // clipboard unavailable
+      setError(
+        tx(
+          'Clipboard unavailable. Copy the displayed URL instead.',
+          '无法访问剪贴板，请手动复制当前网址。',
+        ),
+      );
+      return;
     }
     setCopiedUrl(true);
     setTimeout(() => setCopiedUrl(false), 1800);
   };
 
   return (
-    <div data-testid="showcase-manager-panel" className="space-y-4">
-      {/* Live Public URL Hero */}
-      <section className="exorig-command-hero rounded-lg px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="h-9 w-9 rounded-md bg-cyan-400/12 border border-cyan-400/35 flex items-center justify-center text-cyan-300 shrink-0">
-            <Globe className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold text-white tracking-tight">
-                {tx('Public Project Showcase', '项目公开展示页')}
-              </h2>
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 border border-emerald-500/35 font-mono text-[10px] text-emerald-300">
-                {tx('Subdomain Live', '子域名已上线')}
-              </span>
-            </div>
-            <div
-              data-testid="showcase-public-url"
-              className="font-mono text-xs text-cyan-300 truncate mt-0.5"
-            >
+    <div data-testid="showcase-manager-panel" className="showcase-manager">
+      <section className="showcase-heading">
+        <div className="showcase-name">
+          <span>
+            <Globe size={21} />
+          </span>
+          <div>
+            <h2>{tx('Public showcase', '公开展示')}</h2>
+            <div data-testid="showcase-public-url" title={publicUrl}>
               {publicUrl}
             </div>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="design-tools">
           <button
             type="button"
+            className="design-button"
             onClick={() => void handleCopyUrl()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-slate-200 cursor-pointer"
+            disabled={!overview}
+            aria-label={copiedUrl ? tx('Copied', '已复制') : tx('Copy URL', '复制链接')}
           >
-            {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-cyan-400" />}
-            {copiedUrl ? tx('Copied', '已复制') : tx('Copy URL', '复制链接')}
+            {copiedUrl ? <Check size={15} /> : <Copy size={15} />}
+            <span>{copiedUrl ? tx('Copied', '已复制') : tx('Copy URL', '复制链接')}</span>
           </button>
-          <a
-            href={publicUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition"
-          >
-            {tx('Open Public Page', '打开公开展示页')}
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          {overview && (
+            <a
+              href={publicUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="design-button"
+              aria-label={tx('View live site', '查看线上主页')}
+            >
+              <span>{tx('View live site', '查看线上主页')}</span>
+              <ExternalLink size={14} />
+            </a>
+          )}
           <button
             type="button"
+            className="design-icon"
             onClick={() => void refresh()}
+            disabled={!!busyKey || loading}
+            aria-label={tx('Refresh showcase', '刷新公开展示页')}
             title={tx('Refresh showcase', '刷新公开展示页')}
-            className="p-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-slate-400 hover:text-white cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
           </button>
         </div>
       </section>
+      <div className="showcase-tabbar">
+        {(
+          [
+            ['design', tx('Site design', '空间设计'), Palette],
+            ['profile', tx('Profile', '主页资料'), UserRound],
+            ['projects', tx('Projects & posts', '作品与动态'), PanelsTopLeft],
+          ] as const
+        ).map(([id, title, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            data-showcase-tab={id}
+            aria-pressed={id === page}
+            onClick={() => setPage(id)}
+          >
+            <Icon size={15} />
+            {title}
+            {page === id && (
+              <motion.span
+                layoutId="showcase-page"
+                transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+              />
+            )}
+          </button>
+        ))}
+      </div>
 
       {error && (
         <div className="rounded-md border border-rose-500/35 bg-rose-500/[0.08] px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2">
@@ -887,12 +937,31 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
           <span>{tx('Loading showcase configuration...', '正在加载公开展示页配置…')}</span>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* Left: Site Profile Form */}
-          <section className="lg:col-span-4 exorig-panel rounded-lg overflow-hidden">
+        <>
+          {overview && (
+            <DesignEditor
+              active={page === 'design'}
+              overview={overview}
+              onProfile={() => setPage('profile')}
+              onMedia={() => {
+                setProjectTab('media');
+                setPage('projects');
+              }}
+              session={designSession}
+              onCommit={onChangeDesign}
+              onSaved={(design_state) =>
+                setOverview((prev) =>
+                  prev ? { ...prev, profile: { ...prev.profile, design_state } } : prev,
+                )
+              }
+            />
+          )}
+          <section hidden={page !== 'profile'} className="showcase-profile exorig-panel">
             <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-xs font-semibold text-white">{tx('Creator Site Profile', '创作者主页资料')}</h3>
+              <h3 className="text-xs font-semibold text-white">
+                {tx('Creator Site Profile', '创作者主页资料')}
+              </h3>
             </div>
 
             <form
@@ -910,12 +979,15 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               )}
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">{tx('Public Subdomain Handle', '公开子域名前缀')}</span>
+                <span className="text-slate-300 font-medium">
+                  {tx('Public Subdomain Handle', '公开子域名前缀')}
+                </span>
                 <div className="flex items-center rounded-md bg-[#080A0F] border border-white/[0.1] overflow-hidden focus-within:border-cyan-400/70">
                   <input
                     type="text"
                     data-testid="showcase-handle-input"
                     aria-label={tx('Showcase Handle', '展示页子域名前缀')}
+                    maxLength={32}
                     value={handleDraft}
                     onChange={(e) => setHandleDraft(e.target.value)}
                     placeholder={tx('your-handle', '输入英文标识，如 my-studio')}
@@ -932,6 +1004,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 <input
                   type="text"
                   aria-label={tx('Display Name', '显示名称')}
+                  maxLength={80}
                   value={displayNameDraft}
                   onChange={(e) => setDisplayNameDraft(e.target.value)}
                   placeholder={tx('Studio or Creator Name', '工作室或创作者名称')}
@@ -944,15 +1017,21 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 <textarea
                   rows={3}
                   aria-label={tx('Creator Bio', '创作者简介')}
+                  maxLength={500}
                   value={bioDraft}
                   onChange={(e) => setBioDraft(e.target.value)}
-                  placeholder={tx('Short description shown on your public album header', '显示在公开展示页顶部的简短介绍')}
+                  placeholder={tx(
+                    'Short description shown on your public album header',
+                    '显示在公开展示页顶部的简短介绍',
+                  )}
                   className="w-full px-3 py-1.5 rounded-md bg-[#080A0F] border border-white/[0.1] text-white focus:outline-none focus:border-cyan-400/70"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="text-slate-300 font-medium">{tx('Website URL (optional)', '官网链接（可选）')}</span>
+                <span className="text-slate-300 font-medium">
+                  {tx('Website URL (optional)', '官网链接（可选）')}
+                </span>
                 <input
                   type="text"
                   aria-label={tx('Website URL', '官网链接')}
@@ -968,7 +1047,9 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 disabled={busyKey === 'profile'}
                 className="w-full py-2 rounded-md bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer"
               >
-                {busyKey === 'profile' ? tx('Saving Profile...', '正在保存主页资料…') : tx('Save Site Profile', '保存主页资料')}
+                {busyKey === 'profile'
+                  ? tx('Saving Profile...', '正在保存主页资料…')
+                  : tx('Save Site Profile', '保存主页资料')}
               </button>
             </form>
 
@@ -978,35 +1059,65 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 data-testid="showcase-profile-assets"
                 className="px-4 pb-4 pt-3 border-t border-white/[0.07] space-y-3 text-xs"
               >
-                <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
-                  {tx('Brand Imagery', '品牌视觉资源')}
+                <div className="text-xs font-medium text-slate-200">
+                  {tx('Brand imagery', '品牌视觉资源')}
+                  <p className="mt-1 font-sans text-xs normal-case tracking-normal">
+                    {tx(
+                      'Avatar and banner changes go live immediately.',
+                      '上传或移除头像和横幅后，线上主页会立即更新。',
+                    )}
+                  </p>
                 </div>
 
-                {/* Avatar */}
-                <div className="exorig-well rounded-md p-2.5 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                <div className="showcase-profile-card">
+                  <div className="profile-art">
+                    {overview?.profile.banner_url ? (
+                      <img
+                        data-testid="showcase-banner-preview"
+                        src={overview.profile.banner_url}
+                        alt={tx('Banner preview', '横幅预览')}
+                      />
+                    ) : (
+                      <HorizonArt seed={overview?.profile.handle || 'exorig'} wide />
+                    )}
+                  </div>
+                  <div className="profile-signature">
                     {overview?.profile.avatar_url ? (
                       <img
                         data-testid="showcase-avatar-preview"
                         src={overview.profile.avatar_url}
                         alt={tx('Avatar preview', '头像预览')}
-                        className="h-10 w-10 rounded-md object-cover border border-white/[0.12] shrink-0"
                       />
                     ) : (
-                      <div className="h-10 w-10 rounded-md bg-[#080A0F] border border-white/[0.1] flex items-center justify-center text-slate-500 shrink-0">
-                        <ImageIcon className="w-4 h-4" />
-                      </div>
+                      <span aria-hidden="true">
+                        {Array.from(displayNameDraft.trim())[0] || '✦'}
+                      </span>
                     )}
+                    <div>
+                      <strong>{displayNameDraft || overview?.profile.display_name}</strong>
+                      <small>@{handleDraft || overview?.profile.handle}</small>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Avatar */}
+                <div className="exorig-well rounded-md p-2.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <UserRound size={18} className="text-slate-400 shrink-0" />
                     <div className="min-w-0">
                       <div className="font-medium text-white">{tx('Avatar', '头像')}</div>
-                      <div className="text-[10px] text-slate-400">{tx('Square PNG/JPG/WebP', '方形 PNG / JPG / WebP')}</div>
+                      <div className="text-[10px] text-slate-400">
+                        {tx('Square PNG/JPG/WebP', '方形 PNG / JPG / WebP')}
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     {onUploadProfileAsset && (
                       <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-slate-100 cursor-pointer">
                         <Upload className="w-3 h-3 text-cyan-400" />
-                        {busyKey === 'profile-asset:avatar' ? tx('Uploading...', '上传中…') : tx('Upload', '上传')}
+                        {busyKey === 'profile-asset:avatar'
+                          ? tx('Uploading...', '上传中…')
+                          : tx('Upload', '上传')}
                         <input
                           type="file"
                           data-testid="showcase-avatar-upload"
@@ -1036,15 +1147,24 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                 {/* Banner */}
                 <div className="exorig-well rounded-md p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-medium text-white">{tx('Header Banner', '顶部横幅')}</div>
-                      <div className="text-[10px] text-slate-400">{tx('Wide hero image (16:4)', '宽幅头图（16:4）')}</div>
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ImageIcon size={18} className="text-slate-400 shrink-0" />
+                      <div>
+                        <div className="font-medium text-white">
+                          {tx('Header Banner', '顶部横幅')}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {tx('Wide hero image (16:4)', '宽幅头图（16:4）')}
+                        </div>
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {onUploadProfileAsset && (
                         <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-slate-100 cursor-pointer">
                           <Upload className="w-3 h-3 text-cyan-400" />
-                          {busyKey === 'profile-asset:banner' ? tx('Uploading...', '上传中…') : tx('Upload', '上传')}
+                          {busyKey === 'profile-asset:banner'
+                            ? tx('Uploading...', '上传中…')
+                            : tx('Upload', '上传')}
                           <input
                             type="file"
                             data-testid="showcase-banner-upload"
@@ -1070,49 +1190,36 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                       )}
                     </div>
                   </div>
-                  {overview?.profile.banner_url && (
-                    <img
-                      data-testid="showcase-banner-preview"
-                      src={overview.profile.banner_url}
-                      alt={tx('Banner preview', '横幅预览')}
-                      className="w-full h-16 rounded object-cover border border-white/[0.1]"
-                    />
-                  )}
                 </div>
               </div>
             )}
           </section>
 
-          {/* Right: Project Showcase Editor, Media & Releases */}
-          <section className="lg:col-span-8 exorig-panel rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-white/[0.07] bg-white/[0.015] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-white">{tx('Project Showcase Editor', '项目公开展示页编辑')}</span>
-                <select
-                  aria-label={tx('Select project to edit showcase', '选择要编辑展示页的项目')}
+          <section hidden={page !== 'projects'} className="showcase-project exorig-panel">
+            <div className="showcase-project-bar">
+              <div>
+                <span className="text-xs text-slate-400">
+                  {tx('Editing project', '当前编辑作品')}
+                </span>
+                <ProjectChoice
                   value={selectedProjectId}
-                  onChange={(e) => handleSelectProject(e.target.value)}
-                  className="px-2.5 py-1 rounded-md bg-[#080A0F] border border-white/[0.1] font-mono text-xs text-slate-100 focus:outline-none focus:border-cyan-400/70"
-                >
-                  {(projects.length > 0
-                    ? projects.map((p) => ({ id: p.project_id, name: p.name }))
-                    : (overview?.projects ?? []).map((p) => ({
-                        id: p.project_id,
-                        name: p.title || p.project_id,
-                      }))
-                  ).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
+                  label={tx('Select project to edit showcase', '选择要编辑展示页的项目')}
+                  options={Array.from(projectOptions, ([id, name]) => ({ id, name }))}
+                  onSelect={handleSelectProject}
+                  disabled={!!busyKey}
+                />
               </div>
 
               <button
                 type="button"
                 data-testid="showcase-publish-toggle"
                 aria-pressed={publishedDraft}
-                disabled={busyKey === 'publish' || !selectedProjectId}
+                title={
+                  publishedDraft
+                    ? tx('Make this project private', '将此作品转为私有')
+                    : tx('Publish this project', '公开此作品')
+                }
+                disabled={!!busyKey || !selectedProjectId}
                 onClick={() => void handleTogglePublished()}
                 className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md border text-xs font-mono transition cursor-pointer ${
                   publishedDraft
@@ -1125,20 +1232,59 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                     publishedDraft ? 'bg-emerald-400' : 'bg-slate-500'
                   }`}
                 />
-                {publishedDraft ? tx('Published (Public)', '已公开') : tx('Draft (Private)', '草稿（仅自己可见）')}
+                {publishedDraft
+                  ? tx('Published (Public)', '已公开')
+                  : tx('Draft (Private)', '私有草稿')}
+                <span className="showcase-visibility-action">
+                  {publishedDraft
+                    ? tx('Make private', '转为私有')
+                    : tx('Publish project', '发布作品')}
+                </span>
               </button>
             </div>
 
-            <div className="p-4 space-y-5 text-xs">
+            {!selectedProjectId && (
+              <p className="p-6 text-center text-sm text-slate-400">
+                {tx(
+                  'Create a project to add a public page, media or updates.',
+                  '创建项目后，就可以在这里添加公开作品、媒体和日志。',
+                )}
+              </p>
+            )}
+            <div hidden={!selectedProjectId} className="showcase-project-tabs">
+              {(
+                [
+                  ['details', tx('Details', '介绍'), undefined],
+                  ['media', tx('Media', '媒体'), activeRecord?.media.length ?? 0],
+                  ['releases', tx('Builds', '版本'), activeRecord?.releases.length ?? 0],
+                  ['posts', tx('Posts', '日志'), activeRecord?.posts?.length ?? 0],
+                ] as const
+              ).map(([id, label, count]) => (
+                <button
+                  type="button"
+                  data-editor-tab={id}
+                  key={id}
+                  aria-pressed={id === projectTab}
+                  onClick={() => setProjectTab(id)}
+                >
+                  {label}
+                  {count !== undefined && <span>{count}</span>}
+                </button>
+              ))}
+            </div>
+            <div hidden={!selectedProjectId} className="showcase-project-form p-4 text-xs">
               {/* Metadata Form */}
               <form
+                hidden={projectTab !== 'details'}
                 data-testid="showcase-project-form"
                 onSubmit={(e) => void handleSaveProject(e)}
                 className="space-y-3"
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="block space-y-1">
-                    <span className="text-slate-300 font-medium">{tx('Project Title', '项目标题')}</span>
+                    <span className="text-slate-300 font-medium">
+                      {tx('Project Title', '项目标题')}
+                    </span>
                     <input
                       type="text"
                       aria-label={tx('Project Showcase Title', '项目展示标题')}
@@ -1149,7 +1295,9 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="text-slate-300 font-medium">{tx('Public URL Slug', '公开路径 Slug')}</span>
+                    <span className="text-slate-300 font-medium">
+                      {tx('Public URL Slug', '公开路径 Slug')}
+                    </span>
                     <input
                       type="text"
                       data-testid="showcase-project-slug-input"
@@ -1240,7 +1388,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               </form>
 
               {/* Media Gallery Manager */}
-              <div className="pt-4 border-t border-white/[0.07] space-y-3">
+              <div hidden={projectTab !== 'media'} className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-semibold text-white">
                     <ImageIcon className="w-4 h-4 text-cyan-400" />
@@ -1445,7 +1593,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               </div>
 
               {/* Client Releases Manager */}
-              <div className="pt-4 border-t border-white/[0.07] space-y-3">
+              <div hidden={projectTab !== 'releases'} className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-semibold text-white">
                     <Package className="w-4 h-4 text-emerald-400" />
@@ -1612,7 +1760,8 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               {(onCreatePost || onUpdatePost || (activeRecord?.posts?.length ?? 0) > 0) && (
                 <div
                   data-testid="showcase-posts-section"
-                  className="pt-4 border-t border-white/[0.07] space-y-3"
+                  hidden={projectTab !== 'posts'}
+                  className="space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-semibold text-white">
@@ -1815,7 +1964,7 @@ export const ShowcaseManagerPanel: React.FC<ShowcaseManagerPanelProps> = ({
               )}
             </div>
           </section>
-        </div>
+        </>
       )}
     </div>
   );

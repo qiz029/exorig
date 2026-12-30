@@ -2052,6 +2052,14 @@ export class ControlPlaneServer {
         return;
       }
 
+      if (path === '/api/v1/showcase/design' && method === 'PUT') {
+        await this.assertOwnerForShowcase(claims, tenantId);
+        const body = await readJsonBody<unknown>(req, 128 * 1024);
+        const design = await this.showcaseService.updateDesign(tenantId, body, claims.email);
+        sendJson(res, 200, design, cors);
+        return;
+      }
+
       if (path === '/api/v1/showcase/profile' && method === 'PATCH') {
         await this.assertOwnerForShowcase(claims, tenantId);
         const body = await readJsonBody<UpdateShowcaseProfileInput>(req);

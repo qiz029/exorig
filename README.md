@@ -46,7 +46,7 @@
 | **Zero-Leak Git, Secret Vault & External MCP Proxy** | Private Git credentials, external HTTP API keys, and Remote MCP Server tokens stay encrypted in AWS Secrets Manager and are injected exclusively by the Hub proxy — **never** written to worker disks, environment variables, or logs. |
 | **[Tenant Asset Library](ASSET_LIBRARY.md)** | Search bilingual metadata with BM25, share immutable multi-engine packages across projects, and let workers claim collection goals under daily limits. |
 | **5–10h Milestone Checkpoints** | Curated, low-noise project milestones with cadence protection (`5h` min / `8h` target reminder), Agent Markdown explanations, bound S3 artifacts (screenshots, MP4 recordings, 3D GLB models, perf reports), side-by-side milestone image diff, and 1-click Showcase draft promotion. |
-| **Built-in Public Showcases (`<handle>.exorig.dev`)** | Every tenant gets a dynamic subdomain portfolio with album galleries, multi-platform client release downloads, devlog updates, and `draft_only` agent staging. |
+| **Built-in Public Showcases (`<handle>.exorig.dev`)** | Each workspace has a customizable portfolio with a live designer, artwork galleries, interactive 3D previews, client downloads, devlogs and `draft_only` agent staging. |
 | **Bilingual Studio & Single-Binary CLI (`EN / 中文`)** | Full English & Simplified Chinese Web Console with `⌘K` Command Palette, alongside the cross-platform Go CLI (`exorig`) and built-in `exorig mcp` stdio server. |
 
 <br />
@@ -151,6 +151,17 @@ exorig checkpoint promote <checkpoint-id> --project <project-id>
 ```
 
 ---
+
+## Design a public showcase
+
+Open **Showcase → Site design** in the [web console](https://app.exorig.dev). The site at `https://<handle>.exorig.dev` belongs to the entire workspace. Its owner can feature work from several projects.
+
+1. Choose a template and adjust the colors, typography and motion. The console’s own **Appearance** menu changes only this browser.
+2. In **Hero**, choose the featured project and position the image. The hero and page background can use different images from published projects.
+3. In **Sections**, arrange projects, gallery images, updates, links and the studio introduction. Drag sections or use the arrow buttons. Empty sections stay hidden.
+4. Check the desktop and phone previews. **Save draft** keeps design changes private. **Publish design** applies the design to the public site. **Restore classic layout** clears the design and its saved draft while preserving all project content.
+
+Edit the studio identity in **Profile** and manage visibility in **Projects & posts**. These controls take effect independently of design drafts. Hiding a section leaves published projects accessible by URL. To remove a project or image from the public site, change its publication status. For interactive previews, use a self-contained GLB or glTF with embedded textures and buffers.
 
 ## Architecture
 

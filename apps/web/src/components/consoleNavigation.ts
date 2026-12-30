@@ -49,7 +49,7 @@ export const navigation = [
     scope: 'workspace',
     label: ['Showcase', '公开展示'],
     icon: Globe,
-    keywords: 'public media releases devlog 公开展示 媒体 版本 动态',
+    keywords: 'public media releases devlog portfolio site design theme 公开展示 主页 空间设计 装扮 画廊 主题 媒体 版本 动态',
   },
   {
     id: 'connectors',

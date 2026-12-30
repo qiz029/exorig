@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { MotionConfig, motion } from 'motion/react';
+import { AppearancePicker, readAppearance } from './components/ConsoleAppearance';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -18,15 +19,11 @@ import { CliAuthPage } from './auth/CliAuthPage';
 import { getApiBearerToken } from './auth/oidc';
 import { ApiError, ExoRigApiClient } from './api/client';
 import { createEmptyLiveDataset, createInitialDemoDataset } from './api/demoData';
-import { AcpStreamPanel } from './components/AcpStreamPanel';
-import { BoardPanel } from './components/BoardPanel';
 import { BudgetMeterPanel } from './components/BudgetMeterPanel';
-import { CheckpointsPanel, type ProjectWorkerArtifactOption } from './components/CheckpointsPanel';
+import type { ProjectWorkerArtifactOption } from './components/CheckpointsPanel';
 import { CommandPalette } from './components/CommandPalette';
-import { ConnectorsPanel } from './components/ConnectorsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
 import { DocsPage } from './components/DocsPage';
-import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConsoleSidebar } from './components/ConsoleSidebar';
 import { WorkspaceHome } from './components/WorkspaceHome';
 import { pageContext, type ConsoleTab } from './components/consoleNavigation';
@@ -38,11 +35,7 @@ import { InviteRedeemView } from './components/InviteRedeemView';
 import { LanguageToggle } from './components/LanguageToggle';
 import { LoginScreen } from './components/LoginScreen';
 import { NewProjectModal } from './components/NewProjectModal';
-import { ReposPanel } from './components/ReposPanel';
-import { AssetLibrary } from './components/AssetLibrary';
-import { ShowcaseManagerPanel } from './components/ShowcaseManagerPanel';
-import { TenantSettingsPanel } from './components/TenantSettingsPanel';
-import { WorkersGridPanel } from './components/WorkersGridPanel';
+import type { DesignSession } from './components/showcase/DesignEditor';
 import { useI18n } from './i18n/I18nContext';
 import type {
   AccountOverviewResponse,
@@ -97,6 +90,53 @@ import type {
   WorkspaceBudgetUsage,
 } from './types/exorig';
 
+// Keep large tools out of sign-in and the workspace overview.
+const AcpStreamPanel = React.lazy(() =>
+  import('./components/AcpStreamPanel').then((module) => ({
+    default: module.AcpStreamPanel,
+  })),
+);
+const BoardPanel = React.lazy(() =>
+  import('./components/BoardPanel').then((module) => ({
+    default: module.BoardPanel,
+  })),
+);
+const CheckpointsPanel = React.lazy(() =>
+  import('./components/CheckpointsPanel').then((module) => ({
+    default: module.CheckpointsPanel,
+  })),
+);
+const ConnectorsPanel = React.lazy(() =>
+  import('./components/ConnectorsPanel').then((module) => ({
+    default: module.ConnectorsPanel,
+  })),
+);
+const ReposPanel = React.lazy(() =>
+  import('./components/ReposPanel').then((module) => ({
+    default: module.ReposPanel,
+  })),
+);
+const TenantSettingsPanel = React.lazy(() =>
+  import('./components/TenantSettingsPanel').then((module) => ({
+    default: module.TenantSettingsPanel,
+  })),
+);
+const WorkersGridPanel = React.lazy(() =>
+  import('./components/WorkersGridPanel').then((module) => ({
+    default: module.WorkersGridPanel,
+  })),
+);
+const ShowcaseManagerPanel = React.lazy(() =>
+  import('./components/ShowcaseManagerPanel').then((module) => ({
+    default: module.ShowcaseManagerPanel,
+  })),
+);
+const AssetLibrary = React.lazy(() =>
+  import('./components/AssetLibrary').then((module) => ({
+    default: module.AssetLibrary,
+  })),
+);
+
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
 }
@@ -144,6 +184,7 @@ export const ConsoleShell: React.FC = () => {
     clearError,
   } = useAuth();
 
+  const [appearance, setAppearance] = useState(readAppearance);
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
   const [requestedTab, setActiveTab] = useState<ConsoleTab | 'budget-settings'>('overview');
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -152,11 +193,26 @@ export const ConsoleShell: React.FC = () => {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [requestSpawnOpen, setRequestSpawnOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [showcaseHandle, setShowcaseHandle] = useState<string>('');
+  const [showcaseTarget, setShowcaseTarget] = useState<{ tenantId: string; handle: string }>();
   const [toast, setToast] = useState<string | null>(null);
 
   const isDemo = session?.mode === 'demo' && isLocalHost;
   const tenantId = session?.user.tenant_id || '';
+  const showcaseHandle = showcaseTarget?.tenantId === tenantId ? showcaseTarget.handle : '';
+  const setShowcaseHandle = (handle: string) => setShowcaseTarget({ tenantId, handle });
+  const designSession = useMemo<DesignSession>(() => ({}), [tenantId, session?.user.sub]);
+
+  // The editor unmounts as users switch tools, but their unsaved edits
+  // remain in the authenticated workspace until saved or discarded.
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!designSession.edits) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [designSession]);
 
   // CRITICAL: Live OIDC workspaces ALWAYS initialize empty — never leak demo fixtures!
   const initialData = useMemo(
@@ -218,14 +274,7 @@ export const ConsoleShell: React.FC = () => {
   }, [currentTabLabel, parent, routePath, session, tx]);
 
   useEffect(() => {
-    if (routePath !== '/') return;
-    if (requestedTab === 'budget-settings') {
-      const limits = document.getElementById('workspace-budget-settings');
-      limits?.focus({ preventScroll: true });
-      limits?.scrollIntoView({ block: 'start' });
-    } else {
-      window.scrollTo(0, 0);
-    }
+    if (routePath === '/' && requestedTab !== 'budget-settings') window.scrollTo(0, 0);
   }, [pageKey, requestedTab, routePath]);
 
   // Reset dataset cleanly whenever auth mode or tenant changes
@@ -2043,7 +2092,7 @@ export const ConsoleShell: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#07090D] text-slate-100 flex">
+    <ConsoleFrame appearance={appearance}>
       <ConsoleSidebar
         active={activeTab}
         workspace={workspaceName}
@@ -2072,7 +2121,7 @@ export const ConsoleShell: React.FC = () => {
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 min-h-[56px] border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-3 sm:px-5 py-2 flex items-center justify-between gap-2">
+        <header className="console-top sticky top-0 z-30 min-h-[56px] border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-3 sm:px-5 py-2 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -2103,16 +2152,19 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               data-testid="command-palette-trigger"
-              aria-label={tx('Search commands', '搜索命令')}
+              title={tx('Search commands', '搜索命令')}
+              aria-keyshortcuts="Meta+k Control+k"
               onClick={() => setCommandPaletteOpen(true)}
               className="inline-flex items-center gap-2 p-2 sm:px-2.5 sm:py-1 rounded-md border border-white/[0.09] bg-[#080A0F] hover:border-white/[0.18] text-slate-400 hover:text-slate-200 text-xs transition cursor-pointer"
             >
               <Search className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{tx('Search', '搜索')}</span>
-              <kbd className="hidden sm:inline px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-slate-300">
+              <span className="sr-only xl:not-sr-only">{tx('Search', '搜索')}</span>
+              <kbd aria-hidden="true" className="hidden sm:inline px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-slate-300">
                 ⌘K
               </kbd>
             </button>
+
+            <AppearancePicker value={appearance} onChange={setAppearance} />
 
             {showcaseHandle && (
               <a
@@ -2168,7 +2220,7 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={handleEmergencyStopAll}
-              aria-label={tx('Stop all workspace machines', '停止工作空间的全部云主机')}
+              aria-label={tx('Stop all workspace machines', '全部停止（工作空间内的云主机）')}
               title={tx('Stop all workspace machines', '停止工作空间的全部云主机')}
               className="inline-flex items-center gap-1.5 p-2 sm:px-2.5 sm:py-1 rounded-md bg-rose-500/[0.08] hover:bg-rose-500/[0.16] border border-rose-500/30 hover:border-rose-500/45 text-rose-300 text-xs font-medium transition"
             >
@@ -2283,14 +2335,7 @@ export const ConsoleShell: React.FC = () => {
           )}
         </div>
 
-        <main className="p-3 sm:p-5 space-y-4 flex-1">
-          <motion.div
-            key={pageKey}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.18, ease: EXORIG_EASE }}
-            className="space-y-4"
-          >
+        <ConsolePage pageKey={pageKey}>
           {(activeTab === 'overview' || activeTab === 'projects') && (
             <WorkspaceHome
               key={tenantId}
@@ -2550,6 +2595,11 @@ export const ConsoleShell: React.FC = () => {
 
           {activeTab === 'showcase' && (
             <ShowcaseManagerPanel
+              key={session.user.tenant_id}
+              designSession={designSession}
+              onChangeDesign={
+                apiClient ? (change) => apiClient.updateShowcaseDesign(change) : undefined
+              }
               projects={projects}
               activeProjectId={activeProject?.project_id}
               onFetchOverview={async () => {
@@ -3078,6 +3128,7 @@ export const ConsoleShell: React.FC = () => {
             <div className="space-y-5">
               <TenantSettingsPanel
                 tenant={tenantProfile}
+                focusBudget={requestedTab === 'budget-settings'}
                 isAdmin={isAdmin}
                 invites={invites}
                 credentials={credentials}
@@ -3095,8 +3146,7 @@ export const ConsoleShell: React.FC = () => {
               />
             </div>
           )}
-          </motion.div>
-        </main>
+        </ConsolePage>
       </div>
 
       <NewProjectModal
@@ -3133,16 +3183,59 @@ export const ConsoleShell: React.FC = () => {
           notify(isZh ? `已在工作室中定位机器 ${wid}。` : `Focused machine ${wid} in Studio.`);
         }}
       />
-    </div>
+    </ConsoleFrame>
   );
 };
 
+function ConsolePage({ pageKey, children }: React.PropsWithChildren<{ pageKey: string }>) {
+  const { tx } = useI18n();
+  return (
+    <main className="p-3 sm:p-5 space-y-4 flex-1">
+      <motion.div
+        key={pageKey}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: EXORIG_EASE }}
+        className="space-y-4"
+      >
+        <React.Suspense
+          fallback={
+            <div role="status" className="workspace-loading">
+              <span className="sr-only">{tx('Loading workspace…', '正在载入工作空间…')}</span>
+              <div />
+              <div />
+              <div />
+            </div>
+          }
+        >
+          {children}
+        </React.Suspense>
+      </motion.div>
+    </main>
+  );
+}
+
+function ConsoleFrame({
+  appearance,
+  children,
+}: React.PropsWithChildren<{ appearance: ReturnType<typeof readAppearance> }>) {
+  return (
+    <MotionConfig reducedMotion={appearance.quiet ? 'always' : 'user'}>
+      <div
+        className="console-shell min-h-screen text-slate-100 flex"
+        data-scheme={appearance.theme}
+        data-quiet={appearance.quiet}
+      >
+        {children}
+      </div>
+    </MotionConfig>
+  );
+}
+
 export const App: React.FC = () => (
-  <ErrorBoundary>
-    <AuthProvider>
-      <ConsoleShell />
-    </AuthProvider>
-  </ErrorBoundary>
+  <AuthProvider>
+    <ConsoleShell />
+  </AuthProvider>
 );
 
 export default App;
