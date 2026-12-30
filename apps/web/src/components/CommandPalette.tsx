@@ -1,22 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
-  BookOpen,
-  ClipboardList,
   Copy,
   FolderGit2,
-  Globe,
   Languages,
-  Layers,
   Plus,
   Search,
   Server,
-  Sliders,
-  Sparkles,
-  Wrench,
   X,
 } from 'lucide-react';
+import { navigation, scopes, type ConsoleTab } from './consoleNavigation';
 import { useI18n } from '../i18n/I18nContext';
 import type { WorkerRecord } from '../types/exorig';
 import { DURATION_FAST, EXORIG_EASE } from './MotionPrimitives';
@@ -34,9 +28,8 @@ export interface CommandPaletteItem {
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (next: boolean) => void;
-  onNavigateTab: (
-    tab: 'studio' | 'board' | 'showcase' | 'repos' | 'connectors' | 'checkpoints' | 'settings',
-  ) => void;
+  onNavigateTab: (tab: ConsoleTab) => void;
+  projectName?: string | null;
   onOpenDocs: () => void;
   onSpawnMachine: () => void;
   onNewProject: () => void;
@@ -49,6 +42,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onOpenChange,
   onNavigateTab,
+  projectName,
   onOpenDocs,
   onSpawnMachine,
   onNewProject,
@@ -83,102 +77,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const items = useMemo<CommandPaletteItem[]>(() => {
-    const viewsGroup = tx('Views', '视图');
     const quickActionsGroup = tx('Quick Actions', '快捷操作');
     const activeMachinesGroup = tx('Active Machines', '运行中机器');
 
-    const viewItems: CommandPaletteItem[] = [
-      {
-        id: 'view-studio',
-        group: viewsGroup,
-        label: tx('Studio', '工作室'),
-        subtitle: tx(
-          'Live fleet, prompts, approvals & artifacts',
-          '实时机器集群、指令、审批与产物',
-        ),
-        keywords: 'studio workers fleet artifacts agents 工作室 集群 产物 智能体',
-        icon: <Sparkles className="w-4 h-4 text-cyan-400" />,
-        onSelect: () => onNavigateTab('studio'),
-      },
-      {
-        id: 'view-board',
-        group: viewsGroup,
-        label: tx('Board', '任务看板'),
-        subtitle: tx('Task queue, foreman rounds & reviews', '任务队列、总控轮次与审核'),
-        keywords: 'board tasks foreman review round 看板 任务 总控 审核 轮次',
-        icon: <ClipboardList className="w-4 h-4 text-cyan-400" />,
-        onSelect: () => onNavigateTab('board'),
-      },
-      {
-        id: 'view-showcase',
-        group: viewsGroup,
-        label: tx('Showcase', '公开展示'),
-        subtitle: tx(
-          'Public subdomain CMS, media, builds & updates',
-          '公开子域名内容管理、媒体、版本与动态',
-        ),
-        keywords: 'showcase public cms media releases devlog 公开展示 媒体 版本 动态',
-        icon: <Globe className="w-4 h-4 text-emerald-400" />,
-        onSelect: () => onNavigateTab('showcase'),
-      },
-      {
-        id: 'view-repos',
-        group: viewsGroup,
-        label: tx('Repos', '代码仓库'),
-        subtitle: tx(
-          'GitHub installations & project repositories',
-          'GitHub 应用安装与项目代码仓库',
-        ),
-        keywords: 'repos git github branch 代码仓库 仓库 分支',
-        icon: <FolderGit2 className="w-4 h-4 text-slate-300" />,
-        onSelect: () => onNavigateTab('repos'),
-      },
-      {
-        id: 'view-connectors',
-        group: viewsGroup,
-        label: tx('Connectors', '工具代理'),
-        subtitle: tx(
-          'Zero-leak external tool proxies & API vaults',
-          '零泄露外部工具代理与 API 密钥库',
-        ),
-        keywords: 'connectors tools proxy secrets api 工具代理 连接器 密钥',
-        icon: <Wrench className="w-4 h-4 text-slate-300" />,
-        onSelect: () => onNavigateTab('connectors'),
-      },
-      {
-        id: 'view-checkpoints',
-        group: viewsGroup,
-        label: tx('Checkpoints', '检查点'),
-        subtitle: tx('Snapshots & git PR exports', '状态快照与 Git PR 导出'),
-        keywords: 'checkpoints snapshots git pr export 检查点 快照 导出',
-        icon: <Layers className="w-4 h-4 text-slate-300" />,
-        onSelect: () => onNavigateTab('checkpoints'),
-      },
-      {
-        id: 'view-settings',
-        group: viewsGroup,
-        label: tx('Settings', '设置'),
-        subtitle: tx(
-          'Budget cap, AI accounts & workspace invites',
-          '预算上限、AI 账号与工作空间邀请',
-        ),
-        keywords: 'settings billing budget credentials invites 设置 预算 账单 账号 邀请',
-        icon: <Sliders className="w-4 h-4 text-slate-300" />,
-        onSelect: () => onNavigateTab('settings'),
-      },
-      {
-        id: 'view-docs',
-        group: viewsGroup,
-        label: tx('Docs', '文档'),
-        subtitle: tx(
-          'CLI installation, MCP guide & command reference',
-          'CLI 安装、MCP 指南与命令参考',
-        ),
-        keywords: 'docs cli install mcp help 文档 帮助 指南',
-        icon: <BookOpen className="w-4 h-4 text-cyan-400" />,
-        onSelect: onOpenDocs,
-      },
-    ];
+    const viewItems: CommandPaletteItem[] = navigation
+      .filter(({ scope }) => scope !== 'project' || projectName !== null)
+      .map(({ id, scope, label, keywords, icon: Icon }) => ({
+        id: 'view-' + id,
+        group: tx(scopes[scope][0], scopes[scope][1]),
+        label: tx(label[0], label[1]),
+        subtitle: scope === 'project' && projectName ? projectName : undefined,
+        keywords: [id, ...label, keywords].join(' '),
+        icon: <Icon className={scope === 'project' ? 'size-4 text-violet-300' : 'size-4 text-cyan-300'} />,
+        onSelect: () => id === 'docs' ? onOpenDocs() : onNavigateTab(id),
+      }));
 
     const quickActions: CommandPaletteItem[] = [
       {
@@ -240,12 +152,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onSelect: () => onInspectWorker(w.worker_id),
       }));
 
-    return [...viewItems, ...quickActions, ...workerItems];
+    const actions = projectName === null
+      ? quickActions.filter((item) => item.id !== 'action-spawn')
+      : quickActions;
+    return [...viewItems, ...actions, ...workerItems];
   }, [
     isZh,
     tx,
     toggleLocale,
     workers,
+    projectName,
     onNavigateTab,
     onOpenDocs,
     onSpawnMachine,
@@ -263,7 +179,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     });
   }, [items, query]);
 
-  const safeIdx = Math.min(selectedIndex, Math.max(0, filtered.length - 1));
+  const safeIdx = Math.max(0, Math.min(selectedIndex, filtered.length - 1));
+  const selectedButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open) selectedButton.current?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeIdx, query]);
 
   const runItem = (item: CommandPaletteItem) => {
     onOpenChange(false);
@@ -324,7 +244,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   'Jump to view, action, or machine...',
                   '跳转到视图、快捷操作或运行中机器...',
                 )}
-                className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                className="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none"
               />
               <button
                 type="button"
@@ -336,7 +256,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               </button>
             </div>
 
-            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+            <div className="max-h-[min(20rem,60dvh)] overflow-y-auto p-2 space-y-1">
               {filtered.length === 0 ? (
                 <div className="py-8 text-center text-xs font-mono text-slate-500">
                   {isZh ? `未找到匹配 “${query}” 的命令` : <>No matching commands for &ldquo;{query}&rdquo;</>}
@@ -356,6 +276,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       >
                         <button
                           type="button"
+                          ref={active ? selectedButton : undefined}
                           data-testid={`command-item-${item.id}`}
                           onMouseEnter={() => setSelectedIndex(idx)}
                           onClick={() => runItem(item)}

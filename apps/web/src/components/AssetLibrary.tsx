@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Box, Layers, Search, Upload, Download, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import {
+  assetBytes as bytes,
   upload,
   downloadPackage,
   zipLimit,
@@ -14,14 +15,6 @@ import {
 } from '../api/assets';
 import { Model3DViewer } from './artifacts/Model3DViewer';
 
-const bytes = (n: number) =>
-  n < 1024
-    ? n + ' B'
-    : n < 1048576
-      ? (n / 1024).toFixed(1) + ' KiB'
-      : n < 1073741824
-        ? (n / 1048576).toFixed(1) + ' MiB'
-        : (n / 1073741824).toFixed(2) + ' GiB';
 const field =
   'rounded-md border border-white/15 bg-[#0b1018] text-slate-100 px-3 py-2 min-w-0 outline-cyan-400';
 const button =
@@ -200,7 +193,10 @@ export function AssetLibrary({ client }: { client: Client | null }) {
       <header className="exorig-command-hero rounded-lg flex items-center flex-wrap gap-3 p-5">
         <Layers className="text-cyan-300" />
         <div className="mr-auto">
-          <h2 className="text-lg font-semibold">{tx('Asset library', '素材库')}</h2>
+          <h2 className="text-lg font-semibold">{tx('Shared assets', '共享素材库')}</h2>
+          <p className="mt-1 text-xs text-cyan-200/90">
+            {tx('All projects in this workspace share this library.', '此工作空间的所有项目共用一个素材库。')}
+          </p>
           {usage && (
             <p className="text-xs text-slate-400 mt-1">
               {bytes(usage.usage.bytes)} / {bytes(usage.policy.quota_bytes)} ·{' '}

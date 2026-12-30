@@ -50,6 +50,14 @@ async function digest(buffer: ArrayBuffer) {
   const value = await crypto.subtle.digest('SHA-256', buffer);
   return Array.from(new Uint8Array(value), (x) => x.toString(16).padStart(2, '0')).join('');
 }
+export const assetBytes = (n: number) =>
+  n < 1024
+    ? n + ' B'
+    : n < 1048576
+      ? (n / 1024).toFixed(1) + ' KiB'
+      : n < 1073741824
+        ? (n / 1048576).toFixed(1) + ' MiB'
+        : (n / 1073741824).toFixed(2) + ' GiB';
 export const zipLimit = 256 * 1024 ** 2;
 export async function downloadPackage(client: Client, item: Detail) {
   if (item.bytes > zipLimit) throw Error('Use exorig asset download for packages over 256 MiB');

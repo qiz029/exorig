@@ -1,25 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { LayoutGroup, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
   Circle,
-  ClipboardList,
-  DollarSign,
-  FolderGit2,
-  Globe,
-  Layers,
-  LogOut,
+  Menu,
   OctagonAlert,
   Plus,
   Search,
-  Sliders,
-  Sparkles,
   ToggleLeft,
   ToggleRight,
-  Wrench,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { CliAuthPage } from './auth/CliAuthPage';
@@ -35,11 +27,13 @@ import { ConnectorsPanel } from './components/ConnectorsPanel';
 import { DcvStreamModal } from './components/DcvStreamModal';
 import { DocsPage } from './components/DocsPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ExoRigWordmark } from './components/ExoRigLogo';
-import { EXORIG_EASE, EXORIG_PILL_SPRING, ScaleBar } from './components/MotionPrimitives';
+import { ConsoleSidebar } from './components/ConsoleSidebar';
+import { WorkspaceHome } from './components/WorkspaceHome';
+import { pageContext, type ConsoleTab } from './components/consoleNavigation';
+import { EXORIG_EASE } from './components/MotionPrimitives';
 import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
-import { EXORIG_GITHUB_REPO_URL, GitHubRepoLink } from './components/GitHubRepoLink';
+import { GitHubRepoLink } from './components/GitHubRepoLink';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LanguageToggle } from './components/LanguageToggle';
 import { LoginScreen } from './components/LoginScreen';
@@ -50,7 +44,6 @@ import { ShowcaseManagerPanel } from './components/ShowcaseManagerPanel';
 import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
 import { useI18n } from './i18n/I18nContext';
-import { formatUsd } from './utils/numericInput';
 import type {
   AccountOverviewResponse,
   ActivityEvent,
@@ -104,8 +97,6 @@ import type {
   WorkspaceBudgetUsage,
 } from './types/exorig';
 
-type ConsoleTab = 'studio' | 'board' | 'assets' | 'showcase' | 'connectors' | 'checkpoints' | 'repos' | 'settings';
-
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
 }
@@ -154,7 +145,9 @@ export const ConsoleShell: React.FC = () => {
   } = useAuth();
 
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
-  const [activeTab, setActiveTab] = useState<ConsoleTab>('studio');
+  const [requestedTab, setActiveTab] = useState<ConsoleTab | 'budget-settings'>('overview');
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [projectStatus, setProjectStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [selectedAgent, setSelectedAgent] = useState<AgentType>('claude-code');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [requestSpawnOpen, setRequestSpawnOpen] = useState(false);
@@ -202,36 +195,47 @@ export const ConsoleShell: React.FC = () => {
 
   const [dcvState, setDcvState] = useState<{ worker: WorkerRecord; ticket: DisplayStreamTicket } | null>(null);
 
-  // Dynamic browser tab title (<View> · <ProjectName> — ExoRig)
+  const activeProject = useMemo(
+    () => projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null,
+    [activeProjectId, projects],
+  );
+
+  const workspaceName = tenantProfile.name || budget.tenant_name || tx('Workspace', '工作空间');
+  const { item, projectScoped, parent } = pageContext(
+    requestedTab === 'budget-settings' ? 'settings' : requestedTab,
+    workspaceName,
+    activeProject?.name,
+  );
+  const activeTab = item.id;
+  const currentTabLabel = tx(item.label[0], item.label[1]);
+  const pageKey = projectScoped ? activeTab + '/' + activeProject?.project_id : activeTab;
+
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    if (routePath === '/docs') return;
-    if (!session) {
-      document.title = tx('Sign In — ExoRig', '登录 — ExoRig');
-      return;
+    if (routePath.startsWith('/docs')) return;
+    document.title = session
+      ? `${currentTabLabel} · ${parent} — ExoRig`
+      : tx('Sign In — ExoRig', '登录 — ExoRig');
+  }, [currentTabLabel, parent, routePath, session, tx]);
+
+  useEffect(() => {
+    if (routePath !== '/') return;
+    if (requestedTab === 'budget-settings') {
+      const limits = document.getElementById('workspace-budget-settings');
+      limits?.focus({ preventScroll: true });
+      limits?.scrollIntoView({ block: 'start' });
+    } else {
+      window.scrollTo(0, 0);
     }
-    const tabLabels: Record<ConsoleTab, string> = {
-      studio: tx('Studio', '工作室'),
-      board: tx('Board', '任务看板'),
-      assets: tx('Assets', '素材库'),
-      showcase: tx('Showcase', '公开展示'),
-      repos: tx('Repos', '代码仓库'),
-      connectors: tx('Connectors', '工具代理'),
-      checkpoints: tx('Checkpoints', '里程碑'),
-      settings: tx('Settings', '设置'),
-    };
-    const projName =
-      projects.find((p) => p.project_id === activeProjectId)?.name ||
-      projects[0]?.name ||
-      tx('Workspace', '工作空间');
-    document.title = `${tabLabels[activeTab]} · ${projName} — ExoRig`;
-  }, [activeTab, activeProjectId, projects, routePath, session, tx]);
+  }, [pageKey, requestedTab, routePath]);
 
   // Reset dataset cleanly whenever auth mode or tenant changes
   useEffect(() => {
     setBudget(initialData.budget);
     setTenantProfile(initialData.tenantProfile);
     setProjects(initialData.projects);
+    setProjectStatus(isDemo ? 'ready' : 'loading');
+    setActiveTab('overview');
+    setMobileOpen(false);
     setActiveProjectId(initialData.projects[0]?.project_id ?? '');
     setInvites(initialData.invites);
     setByokProviders(initialData.byokProviders);
@@ -247,7 +251,7 @@ export const ConsoleShell: React.FC = () => {
     setCheckpointNextAllowedAt(null);
     setCheckpointMilestoneDue(false);
     setLocks(initialData.locks);
-  }, [initialData]);
+  }, [initialData, isDemo]);
 
   const apiClient = useMemo(() => {
     if (!session || session.mode !== 'oidc' || !config.apiBaseUrl) return null;
@@ -291,6 +295,7 @@ export const ConsoleShell: React.FC = () => {
       if (credRes.status === 'fulfilled') setCredentials(credRes.value);
       if (ghStRes.status === 'fulfilled') setGitHubStatus(ghStRes.value);
       if (ghRepoRes.status === 'fulfilled') setGitHubRepos(ghRepoRes.value);
+      setProjectStatus(pRes.status === 'fulfilled' ? 'ready' : 'error');
       if (pRes.status === 'fulfilled') {
         setProjects(pRes.value);
         setActiveProjectId((curr) =>
@@ -332,9 +337,9 @@ export const ConsoleShell: React.FC = () => {
 
   // Hydrate & live-stream active project's Board state & events for Studio Foreman Command Center
   useEffect(() => {
-    if (!activeProjectId || session?.needs_onboarding) {
-      setStudioBoardState(null);
-      setStudioBoardEvents([]);
+    setStudioBoardState(null);
+    setStudioBoardEvents([]);
+    if (activeTab !== 'studio' || !activeProjectId || session?.needs_onboarding) {
       return;
     }
     if (!apiClient) {
@@ -382,7 +387,7 @@ export const ConsoleShell: React.FC = () => {
       cancelled = true;
       unsub?.();
     };
-  }, [apiClient, activeProjectId, session?.needs_onboarding]);
+  }, [apiClient, activeProjectId, activeTab, session?.needs_onboarding]);
 
   // Auto-refresh live workers & spend while any machine is booting asynchronously
   useEffect(() => {
@@ -460,11 +465,6 @@ export const ConsoleShell: React.FC = () => {
       unsubscribe();
     };
   }, [apiClient, session?.needs_onboarding, notify, isZh, tx]);
-
-  const activeProject = useMemo(
-    () => projects.find((p) => p.project_id === activeProjectId) ?? projects[0] ?? null,
-    [activeProjectId, projects],
-  );
 
   const projectWorkers = useMemo(() => {
     if (!activeProject) return workers;
@@ -641,13 +641,32 @@ export const ConsoleShell: React.FC = () => {
       ? `exorig login --auth-provider workos --authority ${config.authority || 'https://your-subdomain.authkit.app'} --client-id ${config.clientId || 'client_...'} --device`
       : 'exorig login';
 
+  const selectProject = (project: Project) => {
+    setActiveProjectId(project.project_id);
+    setSelectedAgent(project.default_agent);
+  };
+
+  const openStudio = (project: Project) => {
+    selectProject(project);
+    setActiveTab('studio');
+  };
+
+  const openSpawn = () => {
+    if (!activeProject) {
+      setNewProjectOpen(true);
+      return;
+    }
+    setActiveTab('studio');
+    setRequestSpawnOpen(true);
+  };
+
   // --- Handlers ---
   const handleCreateProject = async (input: CreateProjectInput) => {
     if (apiClient) {
       const created = await apiClient.createProject(input);
       setProjects((prev) => [created, ...prev]);
-      setActiveProjectId(created.project_id);
-      setSelectedAgent(created.default_agent);
+      setProjectStatus('ready');
+      openStudio(created);
       notify(isZh ? `已创建项目“${created.name}”。` : `Created project "${created.name}".`);
       return;
     }
@@ -670,8 +689,8 @@ export const ConsoleShell: React.FC = () => {
       updated_at: nowIso,
     };
     setProjects((prev) => [created, ...prev]);
-    setActiveProjectId(created.project_id);
-    setSelectedAgent(created.default_agent);
+    setProjectStatus('ready');
+    openStudio(created);
     notify(isZh ? `已创建项目“${created.name}”。` : `Created project "${created.name}".`);
   };
 
@@ -2023,340 +2042,74 @@ export const ConsoleShell: React.FC = () => {
     }
   };
 
-  type SidebarNavGroup = 'WORKSPACE' | 'INFRASTRUCTURE' | 'ACCOUNT';
-
-  type SidebarNavItem = {
-    id: ConsoleTab | 'docs';
-    group: SidebarNavGroup;
-    label: string;
-    icon: React.ReactNode;
-    badge?: number;
-  };
-
-  const navGroupLabels: Record<SidebarNavGroup, string> = {
-    WORKSPACE: tx('WORKSPACE', '工作区'),
-    INFRASTRUCTURE: tx('INFRASTRUCTURE', '基础设施'),
-    ACCOUNT: tx('ACCOUNT', '账户'),
-  };
-
-  const navItems: SidebarNavItem[] = [
-    {
-      id: 'studio',
-      group: 'WORKSPACE',
-      label: tx('Studio', '工作室'),
-      icon: <Sparkles className="w-4 h-4" />,
-      badge: projectApprovals.filter((a) => a.status === 'pending').length || undefined,
-    },
-    {
-      id: 'board',
-      group: 'WORKSPACE',
-      label: tx('Board', '任务看板'),
-      icon: <ClipboardList className="w-4 h-4" />,
-    },
-    {
-      id: 'assets',
-      group: 'WORKSPACE',
-      label: tx('Assets', '素材库'),
-      icon: <Layers className="w-4 h-4" />,
-    },
-    {
-      id: 'showcase',
-      group: 'WORKSPACE',
-      label: tx('Showcase', '公开展示'),
-      icon: <Globe className="w-4 h-4" />,
-    },
-    {
-      id: 'repos',
-      group: 'INFRASTRUCTURE',
-      label: tx('Repos', '代码仓库'),
-      icon: <FolderGit2 className="w-4 h-4" />,
-      badge: activeProject?.repos.length || undefined,
-    },
-    {
-      id: 'connectors',
-      group: 'INFRASTRUCTURE',
-      label: tx('Tools / Connectors', '工具代理'),
-      icon: <Wrench className="w-4 h-4" />,
-    },
-    {
-      id: 'checkpoints',
-      group: 'INFRASTRUCTURE',
-      label: tx('Checkpoints', '里程碑'),
-      icon: <Layers className="w-4 h-4" />,
-      badge: projectCheckpoints.length || undefined,
-    },
-    {
-      id: 'settings',
-      group: 'ACCOUNT',
-      label: tx('Billing & Settings', '预算与设置'),
-      icon: <Sliders className="w-4 h-4" />,
-    },
-    {
-      id: 'docs',
-      group: 'ACCOUNT',
-      label: tx('Docs & CLI', '文档与 CLI'),
-      icon: <BookOpen className="w-4 h-4" />,
-    },
-  ];
-
-  const navGroups: SidebarNavGroup[] = ['WORKSPACE', 'INFRASTRUCTURE', 'ACCOUNT'];
-
-  const budgetPct = Math.min(100, (budget.spent_usd / Math.max(budget.budget_usd_monthly, 1)) * 100);
-  const currentTabLabel = navItems.find((i) => i.id === activeTab)?.label ?? tx('Studio', '工作室');
-
   return (
-    <div className="min-h-screen bg-[#07090D] text-slate-100 flex flex-col lg:flex-row">
-      {/* Grouped 228px Linear/Vercel Sidebar */}
-      <aside
-        data-testid="console-sidebar"
-        className="w-full lg:w-[228px] shrink-0 border-b lg:border-b-0 lg:border-r border-white/[0.07] bg-[#0A0D13] flex flex-col justify-between"
-      >
-        <div className="p-3.5 space-y-5">
-          {/* Brand */}
-          <div className="px-1">
-            <ExoRigWordmark
-              size="sm"
-              subtitle={tenantProfile.name || budget.tenant_name || tx('Workspace', '工作空间')}
-            />
-          </div>
+    <div className="min-h-screen bg-[#07090D] text-slate-100 flex">
+      <ConsoleSidebar
+        active={activeTab}
+        workspace={workspaceName}
+        projects={projects}
+        project={activeProject}
+        projectStatus={projectStatus}
+        badges={{
+          projects: projects.length,
+          studio: projectApprovals.filter((a) => a.status === 'pending').length,
+          repos: activeProject?.repos.length,
+          checkpoints: projectCheckpoints.length,
+        }}
+        user={session.user}
+        budget={budget}
+        running={runningWorkers.length}
+        burn={liveBurnRateUsdPerHour}
+        demo={isDemo}
+        mobileOpen={mobileOpen}
+        switchTenant={switchDemoTenant}
+        selectProject={selectProject}
+        onNew={() => setNewProjectOpen(true)}
+        onNavigate={setActiveTab}
+        onDocs={() => navigate('/docs')}
+        onClose={() => setMobileOpen(false)}
+        logout={logout}
+      />
 
-          {/* Projects Section */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                {isZh ? `项目 (${projects.length})` : `Projects (${projects.length})`}
-              </span>
-              <button
-                type="button"
-                onClick={() => setNewProjectOpen(true)}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition cursor-pointer"
-              >
-                <Plus className="w-3 h-3" />
-                {tx('New Project', '新建项目')}
-              </button>
-            </div>
-
-            <div className="exorig-well rounded-md p-2 space-y-2">
-              {projects.length > 0 ? (
-                <select
-                  aria-label={tx('Switch active project', '切换当前项目')}
-                  value={activeProject?.project_id ?? ''}
-                  onChange={(e) => setActiveProjectId(e.target.value)}
-                  className="w-full bg-[#0E1218] border border-white/[0.09] rounded-md px-2.5 py-1.5 text-xs font-medium text-white focus:outline-none focus:border-cyan-400/70 focus:ring-1 focus:ring-cyan-400/30"
-                >
-                  {projects.map((p) => (
-                    <option key={p.project_id} value={p.project_id}>
-                      {isZh
-                        ? `${p.name} (${p.repos.length} 个仓库)`
-                        : `${p.name} (${p.repos.length} ${p.repos.length === 1 ? 'repo' : 'repos'})`}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setNewProjectOpen(true)}
-                  className="w-full py-1.5 px-2.5 rounded-md border border-dashed border-white/[0.12] hover:border-cyan-400/50 text-xs text-slate-400 hover:text-cyan-300 transition cursor-pointer"
-                >
-                  {tx('+ Create your first project', '+ 创建你的第一个项目')}
-                </button>
-              )}
-
-              {isDemo && (
-                <div className="pt-1.5 border-t border-white/[0.06]">
-                  <select
-                    aria-label={tx('Switch sandbox workspace', '切换沙箱工作空间')}
-                    value={session.user.tenant_id}
-                    onChange={(e) => switchDemoTenant(e.target.value)}
-                    className="w-full bg-[#0E1218] border border-white/[0.08] rounded px-2 py-1 text-[11px] font-mono text-amber-300 focus:outline-none focus:border-cyan-400/70"
-                  >
-                    <option value="tenant-alpha">
-                      {tx('Demo: Alpha (57% spend)', '演示：Alpha（已用 57%）')}
-                    </option>
-                    <option value="tenant-beta">
-                      {tx('Demo: Beta (84% warning)', '演示：Beta（84% 预警）')}
-                    </option>
-                  </select>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Grouped Navigation with Shared-Element Sliding Capsule (C1) */}
-          <LayoutGroup id="console-sidebar-nav">
-            <nav aria-label={tx('Workspace sections', '工作区导航')} className="space-y-4">
-              {navGroups.map((group) => (
-                <div key={group} className="space-y-1">
-                  <div className="px-1.5 text-[10px] font-mono uppercase tracking-[0.12em] text-slate-500">
-                    {navGroupLabels[group]}
-                  </div>
-                  <div className="space-y-0.5">
-                    {navItems
-                      .filter((item) => item.group === group)
-                      .map((item) => {
-                        const active = item.id !== 'docs' && activeTab === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              if (item.id === 'docs') {
-                                navigate('/docs');
-                              } else {
-                                setActiveTab(item.id);
-                              }
-                            }}
-                            className={`relative w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
-                              active
-                                ? 'text-white'
-                                : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.03]'
-                            }`}
-                          >
-                            {active && (
-                              <motion.span
-                                layoutId="console-nav-active-pill"
-                                transition={EXORIG_PILL_SPRING}
-                                aria-hidden="true"
-                                className="absolute inset-0 rounded-md bg-white/[0.06] border-l-2 border-cyan-400"
-                              />
-                            )}
-                            <span className="relative z-10 flex items-center gap-2.5 min-w-0">
-                              <span className={active ? 'text-cyan-400' : 'text-slate-500'}>
-                                {item.icon}
-                              </span>
-                              <span className="truncate">{item.label}</span>
-                            </span>
-                            {item.badge !== undefined && (
-                              <span
-                                className={`relative z-10 text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded ${
-                                  item.id === 'studio'
-                                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                    : 'bg-white/[0.05] text-slate-300 border border-white/[0.08]'
-                                }`}
-                              >
-                                {item.badge}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                  </div>
-                </div>
-              ))}
-            </nav>
-          </LayoutGroup>
-        </div>
-
-        {/* Pinned Fleet & Budget Status Pill + User Footer */}
-        <div className="p-3 border-t border-white/[0.07] space-y-2.5">
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings')}
-            data-testid="sidebar-fleet-budget-pill"
-            className="w-full exorig-well rounded-md p-2.5 text-left space-y-1.5 hover:border-white/[0.14] transition cursor-pointer"
-          >
-            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-              <span className="inline-flex items-center gap-1.5 text-slate-300">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
-                  }`}
-                />
-                {isZh ? `${runningWorkers.length} 台运行中` : `${runningWorkers.length} running`}
-              </span>
-              <span className="text-cyan-300">${liveBurnRateUsdPerHour.toFixed(2)}/h</span>
-            </div>
-            <ScaleBar
-              ratio={budgetPct / 100}
-              trackClassName="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden"
-              barClassName={
-                budgetPct >= 100
-                  ? 'bg-rose-400'
-                  : budgetPct >= 80
-                    ? 'bg-amber-400'
-                    : 'bg-gradient-to-r from-cyan-400 to-emerald-400'
-              }
-            />
-            <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500">
-              <span>
-                {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly}
-              </span>
-              <span>{budgetPct.toFixed(0)}%</span>
-            </div>
-          </button>
-
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-slate-200 truncate">{session.user.name}</div>
-              <div className="text-[11px] font-mono text-slate-500 truncate">{session.user.email}</div>
-            </div>
-            <button
-              type="button"
-              onClick={logout}
-              title={tx('Sign out', '退出登录')}
-              className="p-1.5 rounded-md text-slate-400 hover:text-rose-300 hover:bg-white/[0.05] transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between px-0.5 pt-1 border-t border-white/[0.05] text-[10px] font-mono text-slate-500">
-            <a
-              href="https://exorig.dev"
-              target="_blank"
-              rel="noreferrer"
-              className="hover:text-cyan-300 transition"
-            >
-              exorig.dev
-            </a>
-            <a
-              href={EXORIG_GITHUB_REPO_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="hover:text-slate-200 transition"
-            >
-              GitHub
-            </a>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* 52px Sticky Frosted Breadcrumb Header */}
-        <header className="sticky top-0 z-30 min-h-[52px] border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-5 py-2 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className={`h-2 w-2 rounded-full shrink-0 ${
-                runningWorkers.length > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-cyan-400/60'
-              }`}
-              title={tx('Live control stream', '实时控制流')}
-            />
-            <h1 className="text-xs sm:text-sm font-semibold text-white tracking-tight">
-              {activeProject ? activeProject.name : tx('Workspace', '工作空间')}
-              <span className="text-slate-500 font-normal"> / {currentTabLabel}</span>
-            </h1>
-
+        <header className="sticky top-0 z-30 min-h-[56px] border-b border-white/[0.07] bg-[#0A0D13]/90 backdrop-blur-md px-3 sm:px-5 py-2 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setActiveTab('settings')}
-              className="hidden xl:inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.14] text-slate-300 transition cursor-pointer"
+              className="-ml-1 rounded-lg p-1.5 hover:bg-white/10 lg:hidden"
+              aria-label={tx('Open menu', '打开菜单')}
+              aria-expanded={mobileOpen}
+              aria-controls="console-drawer"
+              onClick={() => setMobileOpen(true)}
             >
-              <DollarSign className="w-3 h-3 text-cyan-400" />
-              {formatUsd(budget.spent_usd)} / ${budget.budget_usd_monthly} ({budgetPct.toFixed(0)}%)
+              <Menu size={20} />
             </button>
+            <h1 data-testid="page-breadcrumb" className="flex min-w-0 flex-col items-start text-[13px] font-medium sm:flex-row sm:items-center sm:gap-2">
+              <span className="max-w-full truncate text-[10px] text-slate-400 sm:text-[13px]" title={parent}>{parent}</span>
+              <span className="hidden text-slate-600 sm:block">/</span>
+              <motion.span
+                key={pageKey}
+                initial={{ opacity: 0, x: -4 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.18, ease: EXORIG_EASE }}
+                className={'max-w-full shrink-0 truncate ' + (projectScoped ? 'text-violet-200' : 'text-white')}
+              >
+                {currentTabLabel}
+              </motion.span>
+            </h1>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               data-testid="command-palette-trigger"
+              aria-label={tx('Search commands', '搜索命令')}
               onClick={() => setCommandPaletteOpen(true)}
-              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-white/[0.09] bg-[#080A0F] hover:border-white/[0.18] text-slate-400 hover:text-slate-200 text-xs transition cursor-pointer"
+              className="inline-flex items-center gap-2 p-2 sm:px-2.5 sm:py-1 rounded-md border border-white/[0.09] bg-[#080A0F] hover:border-white/[0.18] text-slate-400 hover:text-slate-200 text-xs transition cursor-pointer"
             >
-              <Search className="w-3.5 h-3.5 text-slate-500" />
-              <span className="hidden sm:inline">{tx('Search', '搜索')}</span>
-              <kbd className="px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-slate-300">
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">{tx('Search', '搜索')}</span>
+              <kbd className="hidden sm:inline px-1 py-0.5 rounded bg-white/[0.06] border border-white/[0.08] font-mono text-[10px] text-slate-300">
                 ⌘K
               </kbd>
             </button>
@@ -2367,7 +2120,7 @@ export const ConsoleShell: React.FC = () => {
                 target="_blank"
                 rel="noreferrer"
                 data-testid="header-open-showcase-link"
-                className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 text-xs font-medium transition"
+                className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] text-slate-300 hover:text-cyan-200 text-xs font-medium transition"
               >
                 {tx('Open Showcase', '打开公开展示')}
                 <ArrowUpRight className="w-3.5 h-3.5 text-cyan-400" />
@@ -2379,7 +2132,7 @@ export const ConsoleShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void toggleAuthMode()}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/30 bg-amber-500/[0.08] text-amber-200 text-xs font-mono cursor-pointer"
+                className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/30 bg-amber-500/[0.08] text-amber-200 text-xs font-mono cursor-pointer"
               >
                 {isDemo ? <ToggleLeft className="w-3.5 h-3.5 text-amber-400" /> : <ToggleRight className="w-3.5 h-3.5 text-emerald-400" />}
                 {isDemo ? tx('Local Demo', '本地演示') : tx('Live Mode', '在线模式')}
@@ -2389,42 +2142,44 @@ export const ConsoleShell: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/docs')}
-              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
+              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06] hover:border-white/[0.14] text-slate-300 hover:text-white text-xs font-medium transition cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
               {tx('Docs & CLI', '文档与 CLI')}
             </button>
 
-            <GitHubRepoLink compactLabelOnMobile />
+            <div className="hidden lg:block"><GitHubRepoLink className="max-xl:[&>span]:hidden" /></div>
 
-            <LanguageToggle compact />
+            <div className="hidden sm:block"><LanguageToggle compact /></div>
 
-            <button
-              type="button"
-              data-testid="header-spawn-machine-btn"
-              onClick={() => {
-                setActiveTab('studio');
-                setRequestSpawnOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-semibold transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {tx('Spawn Machine', '启动云主机')}
-            </button>
+            {projectScoped && (
+              <button
+                type="button"
+                data-testid="header-spawn-machine-btn"
+                onClick={openSpawn}
+                aria-label={tx('Spawn Machine', '启动云主机')}
+                className="inline-flex items-center gap-1.5 p-2 sm:px-2.5 sm:py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 text-xs font-semibold transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">{tx('Spawn Machine', '启动云主机')}</span>
+              </button>
+            )}
 
             <button
               type="button"
               onClick={handleEmergencyStopAll}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/[0.08] hover:bg-rose-500/[0.16] border border-rose-500/30 hover:border-rose-500/45 text-rose-300 text-xs font-medium transition cursor-pointer"
+              aria-label={tx('Stop all workspace machines', '停止工作空间的全部云主机')}
+              title={tx('Stop all workspace machines', '停止工作空间的全部云主机')}
+              className="inline-flex items-center gap-1.5 p-2 sm:px-2.5 sm:py-1 rounded-md bg-rose-500/[0.08] hover:bg-rose-500/[0.16] border border-rose-500/30 hover:border-rose-500/45 text-rose-300 text-xs font-medium transition"
             >
               <OctagonAlert className="w-3.5 h-3.5" />
-              {tx('Stop All', '全部停止')}
+              <span className="hidden md:inline">{tx('Stop All', '全部停止')}</span>
             </button>
           </div>
         </header>
 
         {/* Alerts, Toast & Getting Started Checklist */}
-        <div className="px-5 pt-4 space-y-3">
+        <div className="px-3 sm:px-5 pt-4 space-y-3 empty:hidden">
           {authError && (
             <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2 text-xs text-amber-200 flex items-center justify-between gap-2">
               <span>{authError}</span>
@@ -2441,7 +2196,7 @@ export const ConsoleShell: React.FC = () => {
           )}
 
           {/* 3-Step Getting Started Checklist for fresh workspaces */}
-          {showGettingStarted && activeTab === 'studio' && (
+          {showGettingStarted && (activeTab === 'studio' || (activeTab === 'overview' && !projects.length && projectStatus === 'ready')) && (
             <div className="exorig-panel rounded-lg p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-xs font-semibold tracking-tight text-white">
@@ -2503,7 +2258,7 @@ export const ConsoleShell: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => setRequestSpawnOpen(true)}
+                  onClick={openSpawn}
                   className="exorig-well flex items-center justify-between gap-2 p-3 rounded-md hover:border-white/[0.14] text-left transition cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5">
@@ -2528,15 +2283,30 @@ export const ConsoleShell: React.FC = () => {
           )}
         </div>
 
-        {/* 4 Clean Views */}
-        <main className="p-5 space-y-4 flex-1">
+        <main className="p-3 sm:p-5 space-y-4 flex-1">
           <motion.div
-            key={activeTab}
+            key={pageKey}
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.18, ease: EXORIG_EASE }}
             className="space-y-4"
           >
+          {(activeTab === 'overview' || activeTab === 'projects') && (
+            <WorkspaceHome
+              key={tenantId}
+              view={activeTab}
+              workspace={workspaceName}
+              status={projectStatus}
+              client={apiClient}
+              projects={projects}
+              currentId={activeProject?.project_id}
+              running={runningWorkers}
+              budget={budget}
+              onNavigate={setActiveTab}
+              onOpen={openStudio}
+              onNew={() => setNewProjectOpen(true)}
+            />
+          )}
           {activeTab === 'studio' && (
             <div className="space-y-4">
               <FleetSummaryBar
@@ -3288,7 +3058,7 @@ export const ConsoleShell: React.FC = () => {
             />
           )}
 
-          {activeTab === 'settings' && (
+          {activeTab === 'billing' && (
             <div className="space-y-5">
               <BudgetMeterPanel
                 budget={budget}
@@ -3296,6 +3066,16 @@ export const ConsoleShell: React.FC = () => {
                 demoMode={isDemo}
                 onSimulateBudgetLevel={handleSimulateBudgetLevel}
               />
+              <button
+                className="inline-flex items-center gap-2 text-sm text-cyan-300 hover:text-cyan-100"
+                onClick={() => setActiveTab('budget-settings')}
+              >
+                {tx('Workspace budget settings', '工作空间预算设置')} <ArrowRight size={14} />
+              </button>
+            </div>
+          )}
+          {activeTab === 'settings' && (
+            <div className="space-y-5">
               <TenantSettingsPanel
                 tenant={tenantProfile}
                 isAdmin={isAdmin}
@@ -3334,13 +3114,14 @@ export const ConsoleShell: React.FC = () => {
 
       <CommandPalette
         open={commandPaletteOpen}
-        onOpenChange={setCommandPaletteOpen}
-        onNavigateTab={(tab) => setActiveTab(tab)}
-        onOpenDocs={() => navigate('/docs')}
-        onSpawnMachine={() => {
-          setActiveTab('studio');
-          setRequestSpawnOpen(true);
+        onOpenChange={(open) => {
+          if (open) setMobileOpen(false);
+          setCommandPaletteOpen(open);
         }}
+        onNavigateTab={setActiveTab}
+        projectName={activeProject?.name ?? null}
+        onOpenDocs={() => navigate('/docs')}
+        onSpawnMachine={openSpawn}
         onNewProject={() => setNewProjectOpen(true)}
         onCopyCliInstall={() => {
           void navigator.clipboard?.writeText('curl -fsSL https://exorig.dev/install.sh | sh');

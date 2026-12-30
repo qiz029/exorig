@@ -801,7 +801,11 @@ export const TenantSettingsPanel: React.FC<TenantSettingsPanelProps> = ({
       />
 
       {/* 2. Workspace Spend Cap & Concurrency Limits */}
-      <section className="exorig-panel rounded-lg overflow-hidden">
+      <section
+        id="workspace-budget-settings"
+        tabIndex={-1}
+        className="exorig-panel scroll-mt-20 rounded-lg overflow-hidden focus-visible:outline-cyan-300"
+      >
         <div className="px-5 py-3.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3 bg-white/[0.015]">
           <div className="flex items-center gap-2.5">
             <div className="h-7 w-7 rounded-md bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-cyan-400">
