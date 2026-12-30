@@ -17,9 +17,14 @@ RELEASE_NOTES="${EXORIG_RELEASE_NOTES:-ExoRig CLI v${VERSION}}"
 MIN_SUPPORTED="${EXORIG_MIN_SUPPORTED_VERSION:-0.1.0}"
 RELEASE_BASE_URL="${EXORIG_RELEASE_BASE_URL:-https://app.exorig.dev}"
 RELEASE_BASE_URL="${RELEASE_BASE_URL%/}"
-S3_BUCKET="${EXORIG_WEB_BUCKET:-exorig-web-console-908244052941-us-east-2}"
 AWS_PROFILE_NAME="${AWS_PROFILE:-exorig}"
 AWS_REGION_NAME="${AWS_REGION:-us-east-2}"
+if [ -n "${EXORIG_WEB_BUCKET:-}" ]; then
+  S3_BUCKET="${EXORIG_WEB_BUCKET}"
+else
+  AWS_ACCOUNT_ID="${AWS_ACCOUNT_ID:-$(aws --profile "${AWS_PROFILE_NAME}" sts get-caller-identity --query Account --output text 2>/dev/null || echo "123456789012")}"
+  S3_BUCKET="exorig-web-console-${AWS_ACCOUNT_ID}-${AWS_REGION_NAME}"
+fi
 
 shift
 while [ $# -gt 0 ]; do

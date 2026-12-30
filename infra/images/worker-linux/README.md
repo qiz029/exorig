@@ -39,7 +39,7 @@ docker buildx build \
 Ensure `ExorigHubRuntimeStack` has provisioned the `exorig/worker-linux` ECR repository:
 
 ```bash
-ECR_REGISTRY="908244052941.dkr.ecr.us-east-2.amazonaws.com"
+ECR_REGISTRY="123456789012.dkr.ecr.us-east-2.amazonaws.com"
 
 aws ecr get-login-password --region us-east-2 --profile exorig \
   | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
@@ -71,7 +71,7 @@ docker stop worker-smoke
 Higher-level workload images can extend this base image by switching to `USER root` for OS package installation and switching back to `USER exorig` before the final runtime layer:
 
 ```dockerfile
-ARG BASE_IMAGE=908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest
+ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest
 FROM ${BASE_IMAGE}
 
 USER root

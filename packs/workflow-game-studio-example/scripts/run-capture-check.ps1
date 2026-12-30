@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Runs mythics graphical verification and capture in Windows Session 1 and publishes evidence to L2.
+    Runs example-game graphical verification and capture in Windows Session 1 and publishes evidence to L2.
 .DESCRIPTION
     Executes on an ExoRig L1 Windows virtual-gui worker built from packs/env-godot-blender-win:
       1. Verifies interactive Session 1 context (no macOS WindowServer hacks needed).
-      2. Runs the mythics graphical closing/audio check:
+      2. Runs the example-game graphical closing/audio check:
          --audio-driver Dummy --script res://tests/closing.gd -- --fight
       3. Runs Godot Movie Maker capture (via scripts/capture_run.py when bash is available or
          directly via GODOT_BIN + ffmpeg H.264/AAC matching capture_run.py flags).
@@ -14,7 +14,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$WorkspaceRoot = $(if ($env:EXORIG_WORKSPACE_DIR) { $env:EXORIG_WORKSPACE_DIR } else { "C:\workspace\mythics" }),
+    [string]$WorkspaceRoot = $(if ($env:EXORIG_WORKSPACE_DIR) { $env:EXORIG_WORKSPACE_DIR } else { "C:\workspace\example-game" }),
     [ValidateSet("tour", "pull", "lesson", "all_lessons", "showcase", "plans")]
     [string]$Mode          = "showcase",
     [string]$Name          = "cp-check",
@@ -32,12 +32,12 @@ param(
     [string]$L2GatewayUrl  = $(if ($env:EXORIG_L2_GATEWAY_URL) { $env:EXORIG_L2_GATEWAY_URL } else { "" }),
     [string]$TenantId      = $(if ($env:EXORIG_TENANT_ID)      { $env:EXORIG_TENANT_ID }      else { "" }),
     [string]$AuthToken     = $(if ($env:EXORIG_AUTH_TOKEN)     { $env:EXORIG_AUTH_TOKEN }     else { "" }),
-    [string]$RepoId        = $(if ($env:EXORIG_REPO_ID)        { $env:EXORIG_REPO_ID }        else { "mythics" }),
+    [string]$RepoId        = $(if ($env:EXORIG_REPO_ID)        { $env:EXORIG_REPO_ID }        else { "example-game" }),
     [string]$Branch        = $(if ($env:EXORIG_BRANCH)         { $env:EXORIG_BRANCH }         else { "main" }),
     [string]$Revision      = $(if ($env:EXORIG_REVISION)       { $env:EXORIG_REVISION }       else { "working-tree" }),
     [string]$TaskId        = $(if ($env:EXORIG_TASK_ID)        { $env:EXORIG_TASK_ID }        else { "capture-check" }),
     [string]$WorkerId      = $(if ($env:EXORIG_WORKER_ID)      { $env:EXORIG_WORKER_ID }      else { "qa-capture-worker" }),
-    [string]$Intent        = "Graphical closing and capture verification for mythics",
+    [string]$Intent        = "Graphical closing and capture verification for example-game",
     [string]$ArtifactBucketUri = $(if ($env:EXORIG_ARTIFACT_BUCKET_URI) { $env:EXORIG_ARTIFACT_BUCKET_URI } else { "" }),
     [string]$ArtifactPreviewBaseUrl = $(if ($env:EXORIG_ARTIFACT_PREVIEW_BASE_URL) { $env:EXORIG_ARTIFACT_PREVIEW_BASE_URL } else { "" }),
     [switch]$DryRun
@@ -63,12 +63,12 @@ foreach ($bin in @($godotBin, $pythonBin, $ffmpegBin, $ffprobeBin)) {
 
 $gameDir = Join-Path $WorkspaceRoot "game"
 if (-not (Test-Path (Join-Path $gameDir "project.godot"))) {
-    throw "mythics game/project.godot not found under WorkspaceRoot=$WorkspaceRoot"
+    throw "example-game game/project.godot not found under WorkspaceRoot=$WorkspaceRoot"
 }
 
 $scratchBase = if (Test-Path "D:\scratch") { "D:\scratch" } else { Join-Path $WorkspaceRoot "build\scratch" }
 $runId       = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss"), $Name
-$runDir      = Join-Path $scratchBase ("mythics-capture-" + $runId)
+$runDir      = Join-Path $scratchBase ("example-game-capture-" + $runId)
 $moviesDir   = Join-Path $WorkspaceRoot "build\movies"
 $logsDir     = Join-Path $WorkspaceRoot "build\logs"
 $shotsDir    = Join-Path $runDir "screenshots"
@@ -83,17 +83,17 @@ $env:LOCALAPPDATA = Join-Path $runDir "localappdata"
 New-Item -ItemType Directory -Path $env:APPDATA, $env:LOCALAPPDATA -Force | Out-Null
 
 # Step 1: Headless import warmup
-Write-Host "[mythics-capture] Importing Godot project metadata..."
+Write-Host "[example-game-capture] Importing Godot project metadata..."
 $importLog = Join-Path $logsDir ("import-" + $runId + ".log")
 & $godotBin --headless --path $gameDir --import *> $importLog
 if ($LASTEXITCODE -ne 0) {
     throw "Godot --import failed (exit=$LASTEXITCODE). See $importLog"
 }
 
-# Step 2: Graphical closing + audio shutdown check (from mythics/AGENTS.md)
+# Step 2: Graphical closing + audio shutdown check (from example-game/AGENTS.md)
 $closingStatus = "skipped"
 if (-not $SkipClosingCheck) {
-    Write-Host "[mythics-capture] Running graphical closing check (res://tests/closing.gd -- --fight)..."
+    Write-Host "[example-game-capture] Running graphical closing check (res://tests/closing.gd -- --fight)..."
     $closingLog = Join-Path $logsDir ("closing-" + $runId + ".log")
     & $godotBin --path $gameDir --audio-driver Dummy --script res://tests/closing.gd -- --fight *> $closingLog
     if ($LASTEXITCODE -ne 0) {
@@ -134,7 +134,7 @@ if ($RoomJson) {
 }
 
 $captureLog = Join-Path $moviesDir ($Name + ".log")
-Write-Host "[mythics-capture] Recording mode=$Mode resolution=${width}x${Height}@${Fps}fps..."
+Write-Host "[example-game-capture] Recording mode=$Mode resolution=${width}x${Height}@${Fps}fps..."
 & $godotBin @godotArgs *> $captureLog
 $captureExit = $LASTEXITCODE
 $captureText = Get-Content -Path $captureLog -Raw
@@ -144,7 +144,7 @@ if ($captureExit -ne 0 -or $captureText -match "SCRIPT ERROR|SHADER ERROR|FAILED
 
 $mp4Out = Join-Path $moviesDir ($Name + ".mp4")
 $vf     = "scale=${width}:${Height}:out_color_matrix=bt709:out_range=tv:flags=lanczos,format=yuv420p"
-Write-Host "[mythics-capture] Encoding BT.709 H.264/AAC MP4 -> $mp4Out"
+Write-Host "[example-game-capture] Encoding BT.709 H.264/AAC MP4 -> $mp4Out"
 & $ffmpegBin -nostdin -hide_banner -loglevel error -xerror -y `
     -i $rawBase `
     -c:v libx264 -crf 17 -preset fast -vf $vf `
@@ -222,7 +222,7 @@ if ($ArtifactBucketUri -and -not $DryRun) {
     }
 }
 
-$summaryText = "mythics capture [$Mode/$Name] passed (${width}x${Height}@${Fps}fps, $([math]::Round($durationSec, 2))s, closing=$closingStatus, sha256=$($mp4Hash.Substring(0, 12)))"
+$summaryText = "example-game capture [$Mode/$Name] passed (${width}x${Height}@${Fps}fps, $([math]::Round($durationSec, 2))s, closing=$closingStatus, sha256=$($mp4Hash.Substring(0, 12)))"
 
 $checkpointPayload = [ordered]@{
     tenant_id    = $effectiveTenant
@@ -236,7 +236,7 @@ $checkpointPayload = [ordered]@{
     test_status  = "passed"
     preview_urls = $previewUrls
     metadata     = [ordered]@{
-        pack_id            = "workflow-mythics"
+        pack_id            = "workflow-game-studio-example"
         capture_mode       = $Mode
         capture_name       = $Name
         closing_check      = $closingStatus
@@ -253,7 +253,7 @@ $checkpointPayload = [ordered]@{
 
 $reportPath = Join-Path $moviesDir ($Name + ".exorig-checkpoint.json")
 $checkpointPayload | ConvertTo-Json -Depth 6 | Set-Content -Path $reportPath -Encoding UTF8
-Write-Host "[mythics-capture] Wrote checkpoint metadata -> $reportPath"
+Write-Host "[example-game-capture] Wrote checkpoint metadata -> $reportPath"
 
 if ($L2GatewayUrl -and -not $DryRun) {
     $endpoint = $L2GatewayUrl.TrimEnd("/") + "/v1/checkpoints"
@@ -263,12 +263,12 @@ if ($L2GatewayUrl -and -not $DryRun) {
     } elseif ($TenantId) {
         $headers["X-Tenant-Id"] = $TenantId
     }
-    Write-Host "[mythics-capture] Publishing SemanticCheckpoint to $endpoint ..."
+    Write-Host "[example-game-capture] Publishing SemanticCheckpoint to $endpoint ..."
     $resp = Invoke-RestMethod -Method Post -Uri $endpoint -Headers $headers -Body ($checkpointPayload | ConvertTo-Json -Depth 6)
-    Write-Host ("[mythics-capture] Published L2 checkpoint id={0}" -f $resp.id)
+    Write-Host ("[example-game-capture] Published L2 checkpoint id={0}" -f $resp.id)
 } else {
-    Write-Host "[mythics-capture] L2 publish skipped (DryRun=$DryRun, L2GatewayUrl='$L2GatewayUrl')."
+    Write-Host "[example-game-capture] L2 publish skipped (DryRun=$DryRun, L2GatewayUrl='$L2GatewayUrl')."
 }
 
-Write-Host "[mythics-capture] SUCCESS: $summaryText"
+Write-Host "[example-game-capture] SUCCESS: $summaryText"
 exit 0

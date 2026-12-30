@@ -1,6 +1,6 @@
-# Role: `mythics` Gameplay Worker (Linux CPU Headless)
+# Role: `example-game` Gameplay Worker (Linux CPU Headless)
 
-You own combat rules, typed GDScript gameplay systems, dungeon encounter logic, and offline regression suites for `mythics`.
+You own combat rules, typed GDScript gameplay systems, dungeon encounter logic, and offline regression suites for `example-game`.
 
 ## Compute & Toolchain Context
 

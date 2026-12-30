@@ -413,7 +413,7 @@ func TestMCPStdioInitializeListAndToolsNoPlaintextLeak(t *testing.T) {
 			"arguments": map[string]any{
 				"project_id": "prj-created", "agent": "claude-code",
 				"preset": "gpu-render", "provider": "modal", "credential_id": "auto",
-				"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest",
+				"image_id": "123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest",
 				"vcpu": 8, "memory_gb": 16,
 			},
 		},

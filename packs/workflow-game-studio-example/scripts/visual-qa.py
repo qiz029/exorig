@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ExoRig L4 Visual QA Loop for mythics (Godot 4.8 + Blender 5.2.1).
+"""ExoRig L4 Visual QA Loop for example-game (Godot 4.8 + Blender 5.2.1).
 
 Subcommands:
   turntable  Headless Blender CUDA/CPU 6-angle studio turntable, 3x2 Pillow contact sheet,
@@ -646,8 +646,8 @@ def run_capture(args: argparse.Namespace) -> int:
 
     xvfb_prefix: list[str] = []
     if args.use_xvfb:
-        if shutil.which("mythics-xvfb"):
-            xvfb_prefix = ["mythics-xvfb"]
+        if shutil.which("studio-xvfb"):
+            xvfb_prefix = ["studio-xvfb"]
         elif shutil.which("xvfb-run"):
             xvfb_prefix = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24"]
 
@@ -764,13 +764,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     # capture
     p_cap = sub.add_parser("capture", help="Run Godot capture + web H.264/faststart MP4 + keyframes.")
-    p_cap.add_argument("--workspace", default=".", help="Path to mythics workspace root.")
+    p_cap.add_argument("--workspace", default=".", help="Path to example-game workspace root.")
     p_cap.add_argument("--out-dir", default="build/visual-qa/capture", help="Output artifact directory.")
     p_cap.add_argument(
         "--mode",
         choices=("tour", "pull", "lesson", "all_lessons", "showcase", "plans"),
         default="showcase",
-        help="mythics capture_run.py mode.",
+        help="example-game capture_run.py mode.",
     )
     p_cap.add_argument("--name", default="visual-qa", help="Base artifact filename.")
     p_cap.add_argument("--height", type=int, choices=(720, 900, 1080, 1440), default=720, help="Video height.")
@@ -778,7 +778,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap.add_argument("--seconds", type=float, default=0.0, help="Optional capture duration cap.")
     p_cap.add_argument("--keyframes", type=int, default=4, help="Number of keyframe PNGs to extract.")
     p_cap.add_argument("--godot-cmd", default="", help="Custom Godot command (supports {raw_video} and {out_dir}).")
-    p_cap.add_argument("--use-xvfb", action="store_true", default=sys.platform.startswith("linux"), help="Wrap capture with mythics-xvfb/xvfb-run.")
+    p_cap.add_argument("--use-xvfb", action="store_true", default=sys.platform.startswith("linux"), help="Wrap capture with studio-xvfb/xvfb-run.")
     p_cap.add_argument("--no-xvfb", dest="use_xvfb", action="store_false", help="Disable Xvfb wrapper.")
     p_cap.add_argument("--no-audio", action="store_true", help="Omit audio track when encoding MP4.")
     p_cap.add_argument("--ffmpeg-bin", default="", help="Override ffmpeg binary path.")

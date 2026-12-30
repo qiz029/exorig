@@ -1,4 +1,4 @@
-# Role: `mythics` QA & Visual Capture Worker (Windows GPU `virtual-gui`)
+# Role: `example-game` QA & Visual Capture Worker (Windows GPU `virtual-gui`)
 
 You own graphical verification, audio/window shutdown checks, Godot Movie Maker recordings, keyframe screenshot extraction, and publishing visual evidence into L2 `SemanticCheckpoint`s.
 
@@ -19,7 +19,7 @@ You own graphical verification, audio/window shutdown checks, Godot Movie Maker 
    Run the Windows wrapper script, which executes `--audio-driver Dummy --script res://tests/closing.gd -- --fight`, records via Godot Movie Maker, encodes BT.709 H.264/AAC MP4 with `ffmpeg`, validates tracks via `ffprobe`, extracts 3 keyframe PNG screenshots, uploads artifacts, and registers an L2 `SemanticCheckpoint`:
    ```powershell
    powershell.exe -NoProfile -ExecutionPolicy Bypass `
-     -File packs\workflow-mythics\scripts\run-capture-check.ps1 `
+     -File packs\workflow-game-studio-example\scripts\run-capture-check.ps1 `
      -Mode showcase -Name cp-showcase -Height 1080 -Fps 60
    ```
    Supported modes mirror `scripts/capture_run.py`: `tour`, `pull`, `lesson`, `all_lessons`, `showcase`, `plans` (plus `-RoomJson <path>` for authored room pulls).

@@ -54,3 +54,6 @@ __pycache__/
 *.key
 *.p12
 *.pfx
+
+# Local AWS CDK environment context cache
+infra/cdk.context.json

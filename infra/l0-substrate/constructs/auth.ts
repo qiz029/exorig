@@ -23,7 +23,7 @@ export interface SubstrateAuthProps {
   /**
    * Globally unique Cognito Hosted UI domain prefix (used when `enablePrefixDomain` is true
    * and no `customDomain` is attached).
-   * @default 'exorig-auth-908244052941'
+   * @default 'exorig-auth-123456789012'
    */
   readonly domainPrefix?: string;
   /**

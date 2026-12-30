@@ -10,14 +10,13 @@ import { ExorigEdgeCertsStack, ExorigL0SubstrateStack } from '../l0-substrate';
 import { ExorigL1MachineRuntimeStack } from '../l1-machine-runtime';
 import { ExorigWebEdgeStack } from '../web-edge';
 
-const DEFAULT_ACCOUNT = '908244052941';
 const DEFAULT_REGION = 'us-east-2';
 const EDGE_CERT_REGION = 'us-east-1';
 
 const app = new cdk.App();
 
-const account = process.env.EXORIG_AWS_ACCOUNT ?? DEFAULT_ACCOUNT;
-const region = process.env.EXORIG_AWS_REGION ?? DEFAULT_REGION;
+const account = process.env.EXORIG_AWS_ACCOUNT ?? process.env.CDK_DEFAULT_ACCOUNT;
+const region = process.env.EXORIG_AWS_REGION ?? process.env.CDK_DEFAULT_REGION ?? DEFAULT_REGION;
 const primaryEnv: cdk.Environment = { account, region };
 const edgeCertEnv: cdk.Environment = { account, region: EDGE_CERT_REGION };
 

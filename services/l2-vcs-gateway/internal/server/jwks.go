@@ -21,7 +21,7 @@ import (
 // CognitoJWKSConfig configures RS256 OIDC/JWKS JWT verification for Amazon Cognito
 // and standard OIDC / WorkOS AuthKit issuers.
 type CognitoJWKSConfig struct {
-	Issuer                 string        // e.g. "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_TT1MBJ3Bs" or "https://demo.authkit.app"
+	Issuer                 string        // e.g. "https://cognito-idp.us-east-2.amazonaws.com/us-east-2_EXAMPLE" or "https://demo.authkit.app"
 	JWKSURL                string        // Optional; defaults to "<Issuer>/oauth2/jwks" for *.authkit.app or "<Issuer>/.well-known/jwks.json" otherwise
 	AllowedClientIDs       []string      // Optional allowlist of OIDC App Client IDs (checked against aud / client_id / azp)
 	RequireCognitoTokenUse bool          // If true (or auto-detected for cognito-idp. issuers), require token_use in {"id","access"}

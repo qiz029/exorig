@@ -1,5 +1,5 @@
 schema_version: "1.0.0"
-pack_id: workflow-mythics
+pack_id: workflow-game-studio-example
 layer: L4
 contract: l2-vcs.schema.json#/$defs/GitBridgeExportRequest
 
@@ -84,7 +84,7 @@ checkpoint_acceptance_checklist:
     required: true
     owner_role: qa-capture-worker
     description: Session 1 Windows GPU closing test (--audio-driver Dummy --script res://tests/closing.gd -- --fight) and Movie Maker capture succeed with valid H.264/AAC tracks and non-empty preview URLs.
-    command: "powershell.exe -NoProfile -ExecutionPolicy Bypass -File packs/workflow-mythics/scripts/run-capture-check.ps1 -Mode showcase -Name cp-check"
+    command: "powershell.exe -NoProfile -ExecutionPolicy Bypass -File packs/workflow-game-studio-example/scripts/run-capture-check.ps1 -Mode showcase -Name cp-check"
 
   - id: semantic-checkpoint-evidence
     required: true

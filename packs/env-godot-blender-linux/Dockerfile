@@ -1,5 +1,5 @@
 # ExoRig L4 Environment Pack: Godot 4.8 + Blender 5.2.1 on Linux GPU (Modal / Cloud)
-# Layering rule: L4 is the ONLY layer allowed to know about Godot, Blender, or mythics.
+# Layering rule: L4 is the ONLY layer allowed to know about Godot, Blender, or example-game.
 # Base image `exorig/worker-linux:latest` (L1/L3) stays strictly domain-agnostic.
 
 ARG BASE_IMAGE=exorig/worker-linux:latest
@@ -16,7 +16,7 @@ ARG BLENDER_URL=https://mirrors.ocf.berkeley.edu/blender/release/Blender5.2/blen
 ARG BLENDER_FALLBACK_URL_1=https://ftp.nluug.nl/pub/graphics/blender/release/Blender5.2/blender-5.2.1-linux-x64.tar.xz
 ARG BLENDER_FALLBACK_URL_2=https://mirror.clarkson.edu/blender/release/Blender5.2/blender-5.2.1-linux-x64.tar.xz
 
-# mythics/backend/go.mod targets go 1.26 (>= 1.24); override with --build-arg GO_VERSION=1.24.11 if desired.
+# example-game/backend/go.mod targets go 1.26 (>= 1.24); override with --build-arg GO_VERSION=1.24.11 if desired.
 ARG GO_VERSION=1.26.2
 ARG GO_URL=https://go.dev/dl/go1.26.2.linux-amd64.tar.gz
 
@@ -58,7 +58,7 @@ RUN set -eux; \
     test -x "${pg_bin}/initdb" && test -x "${pg_bin}/pg_ctl"; \
     ln -sfn "${pg_bin}" /opt/postgresql-bin
 
-# 2. Go toolchain (for mythics/scripts/test_backend.sh: gofmt, go vet, go test -race)
+# 2. Go toolchain (for example-game/scripts/test_backend.sh: gofmt, go vet, go test -race)
 RUN set -eux; \
     curl -fsSL "${GO_URL}" -o /tmp/go.tar.gz; \
     rm -rf /usr/local/go; \
@@ -68,10 +68,10 @@ RUN set -eux; \
 
 # 3. Python test packages (numpy + pillow) in a dedicated venv on PATH
 RUN set -eux; \
-    python3 -m venv /opt/mythics-venv; \
-    /opt/mythics-venv/bin/pip install --no-cache-dir --upgrade pip; \
-    /opt/mythics-venv/bin/pip install --no-cache-dir "numpy>=2.0.0" "pillow>=10.0.0"; \
-    /opt/mythics-venv/bin/python -c "import numpy, PIL; print('python-deps-ok', numpy.__version__, PIL.__version__)"
+    python3 -m venv /opt/studio-venv; \
+    /opt/studio-venv/bin/pip install --no-cache-dir --upgrade pip; \
+    /opt/studio-venv/bin/pip install --no-cache-dir "numpy>=2.0.0" "pillow>=10.0.0"; \
+    /opt/studio-venv/bin/python -c "import numpy, PIL; print('python-deps-ok', numpy.__version__, PIL.__version__)"
 
 # 4. Godot 4.8-stable Linux x86_64 binary + official export templates
 RUN set -eux; \
@@ -109,8 +109,8 @@ RUN set -eux; \
       '#!/usr/bin/env bash' \
       'set -euo pipefail' \
       'exec xvfb-run -a -s "-screen 0 1280x720x24" "$@"' \
-      > /usr/local/bin/mythics-xvfb; \
-    chmod 0755 /usr/local/bin/mythics-xvfb
+      > /usr/local/bin/studio-xvfb; \
+    chmod 0755 /usr/local/bin/studio-xvfb
 
 # 7. Make Go, PostgreSQL (initdb/pg_ctl), and Python (numpy/pillow) work under login shells (`sh -lc`)
 #    where Debian /etc/profile resets PATH to /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin.
@@ -120,16 +120,16 @@ RUN set -eux; \
     for bin in /opt/postgresql-bin/*; do \
       ln -sfn "${bin}" "/usr/local/bin/$(basename "${bin}")"; \
     done; \
-    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/python3 "$@"' > /usr/local/bin/python3; \
-    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/python "$@"' > /usr/local/bin/python; \
-    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/pip3 "$@"' > /usr/local/bin/pip3; \
-    printf '%s\n' '#!/bin/sh' 'exec /opt/mythics-venv/bin/pip "$@"' > /usr/local/bin/pip; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/studio-venv/bin/python3 "$@"' > /usr/local/bin/python3; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/studio-venv/bin/python "$@"' > /usr/local/bin/python; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/studio-venv/bin/pip3 "$@"' > /usr/local/bin/pip3; \
+    printf '%s\n' '#!/bin/sh' 'exec /opt/studio-venv/bin/pip "$@"' > /usr/local/bin/pip; \
     chmod 0755 /usr/local/bin/python3 /usr/local/bin/python /usr/local/bin/pip3 /usr/local/bin/pip; \
-    venv_site="$(/opt/mythics-venv/bin/python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"; \
+    venv_site="$(/opt/studio-venv/bin/python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"; \
     mkdir -p /usr/lib/python3/dist-packages; \
-    printf '%s\n' "${venv_site}" > /usr/lib/python3/dist-packages/exorig-mythics-venv.pth; \
+    printf '%s\n' "${venv_site}" > /usr/lib/python3/dist-packages/exorig-studio-venv.pth; \
     printf '%s\n' \
-      'export PATH="/opt/mythics-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}"' \
+      'export PATH="/opt/studio-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}"' \
       'export GODOT_BIN="/usr/local/bin/godot"' \
       'export BLENDER_BIN="/usr/local/bin/blender"' \
       > /etc/profile.d/exorig-pack-path.sh; \
@@ -147,7 +147,7 @@ RUN set -eux; \
     ln -sfn "/opt/godot/export_templates/${GODOT_TEMPLATE_DIR}" "/home/exorig/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"; \
     chown -R exorig:exorig /home/exorig /workspace /scratch
 
-ENV PATH="/opt/mythics-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}" \
+ENV PATH="/opt/studio-venv/bin:/usr/local/go/bin:/opt/postgresql-bin:${PATH}" \
     HOME="/home/exorig" \
     GODOT_BIN="/usr/local/bin/godot" \
     BLENDER_BIN="/usr/local/bin/blender" \
@@ -163,7 +163,7 @@ RUN set -eux; \
     sh -lc 'test "$(id -u)" = "1000" && initdb --version && pg_ctl --version && go version && godot --version && blender --version && test -L "${HOME}/.local/share/godot/export_templates/4.8.stable" && python3 -c "import numpy, PIL; print(\"PY_OK\", numpy.__version__, PIL.__version__)"'
 
 LABEL org.opencontainers.image.title="ExoRig L4 env-godot-blender-linux" \
-      org.opencontainers.image.description="Godot 4.8-stable + Blender 5.2.1 + Go + PostgreSQL + Python(numpy/pillow) + Xvfb/Vulkan Linux GPU pack for mythics" \
+      org.opencontainers.image.description="Godot 4.8-stable + Blender 5.2.1 + Go + PostgreSQL + Python(numpy/pillow) + Xvfb/Vulkan Linux GPU pack for example-game" \
       dev.exorig.layer="L4" \
       dev.exorig.pack_id="env-godot-blender-linux" \
       dev.exorig.godot="4.8.stable" \

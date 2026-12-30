@@ -1,5 +1,5 @@
 schema_version: "1.0.0"
-pack_id: workflow-mythics
+pack_id: workflow-game-studio-example
 layer: L4
 contract: l2-vcs.schema.json#/$defs/LeaseLock
 

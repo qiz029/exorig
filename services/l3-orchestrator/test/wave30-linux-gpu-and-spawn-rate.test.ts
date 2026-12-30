@@ -91,7 +91,7 @@ describe('Wave 30: AWS Linux GPU AMI Routing & Async Spawn Hourly Rate Accuracy'
       defaultLinuxAmiId: 'ami-0linuxcpu2404',
       defaultLinuxGpuAmiId: 'ami-0linuxgpul42404',
       defaultLinuxContainerImage:
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
       waitForSidecarHealth: false,
       ec2Client: {
         send: async (cmd: unknown) => {

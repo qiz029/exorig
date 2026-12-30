@@ -1,11 +1,11 @@
 {
   "schema_version": "1.0.0",
-  "workflow_id": "workflow-mythics",
+  "workflow_id": "workflow-game-studio-example",
   "kind": "workflow",
   "version": "0.1.0",
-  "project": "mythics",
+  "project": "example-game",
   "layer": "L4",
-  "description": "Multi-agent L4 workflow pack for the mythics Godot 4.8 + Blender 5.2 action-RPG dungeon project, wiring 1 persistent L3 Coordinator and 4 specialized Workers across CPU headless and Windows GPU virtual-gui L1 tiers.",
+  "description": "Multi-agent L4 workflow pack for the example-game Godot 4.8 + Blender 5.2 action-RPG dungeon project, wiring 1 persistent L3 Coordinator and 4 specialized Workers across CPU headless and Windows GPU virtual-gui L1 tiers.",
   "workspace": {
     "vcs_driver": "lore",
     "default_branch": "main",
@@ -28,7 +28,7 @@
   },
   "coordinator": {
     "role": "coordinator",
-    "name": "mythics-coordinator",
+    "name": "example-game-coordinator",
     "adapter": "claude-code",
     "prompt_path": "prompts/coordinator.md",
     "persistent": true,
@@ -69,7 +69,7 @@
   "workers": [
     {
       "worker_role": "gameplay-worker",
-      "name": "mythics-gameplay",
+      "name": "example-game-gameplay",
       "adapter": "codex",
       "prompt_path": "prompts/gameplay-worker.md",
       "owned_paths": [
@@ -110,7 +110,7 @@
     },
     {
       "worker_role": "art-blender-worker",
-      "name": "mythics-art-blender",
+      "name": "example-game-art-blender",
       "adapter": "claude-code",
       "prompt_path": "prompts/art-blender-worker.md",
       "env_pack": "env-godot-blender-win",
@@ -153,7 +153,7 @@
     },
     {
       "worker_role": "net-lab-worker",
-      "name": "mythics-net-lab",
+      "name": "example-game-net-lab",
       "adapter": "codex",
       "prompt_path": "prompts/net-lab-worker.md",
       "owned_paths": [
@@ -194,7 +194,7 @@
     },
     {
       "worker_role": "qa-capture-worker",
-      "name": "mythics-qa-capture",
+      "name": "example-game-qa-capture",
       "adapter": "antigravity",
       "prompt_path": "prompts/qa-capture-worker.md",
       "env_pack": "env-godot-blender-win",
@@ -225,7 +225,7 @@
       },
       "exec_session_default": "gui",
       "verification_commands": [
-        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File packs/workflow-mythics/scripts/run-capture-check.ps1 -Mode showcase -Name ci-showcase"
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File packs/workflow-game-studio-example/scripts/run-capture-check.ps1 -Mode showcase -Name ci-showcase"
       ],
       "snapshot_triggers": [
         "prompt_complete",

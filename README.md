@@ -44,7 +44,7 @@ New developers can onboard in minutes directly from Claude Code, Codex, or Antig
 All engine-specific and project-specific environment recipes and multi-agent workflows live strictly in [`packs/`](./packs/README.md) and consume only L1–L3 contracts:
 
 - [`packs/env-godot-blender-win/`](./packs/env-godot-blender-win/) — Windows GPU `virtual-gui` Environment Pack (`pack.json`, Packer overlay `godot-blender-win.pkr.hcl` on top of L1's `exorig-*windows-virtual-gui-*` AMI, Godot 4.8 + Blender 5.2 + Python 3.12 + `ffmpeg` installer and Session 1 GUI smoke check).
-- [`packs/workflow-mythics/`](./packs/workflow-mythics/) — Workflow Pack (`workflow.json`, L2 TTL `lock-rules.yaml`, `git-bridge.yaml`, Coordinator + 4 specialized Worker prompts, and Windows Session 1 capture wrapper `scripts/run-capture-check.ps1`).
+- [`packs/workflow-game-studio-example/`](./packs/workflow-game-studio-example/) — Workflow Pack (`workflow.json`, L2 TTL `lock-rules.yaml`, `git-bridge.yaml`, Coordinator + 4 specialized Worker prompts, and Windows Session 1 capture wrapper `scripts/run-capture-check.ps1`).
 
 ## Verification Commands
 
@@ -62,3 +62,7 @@ npm run build:web
 # Go tests across all workspace modules (go.work)
 npm run test:go
 ```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE).

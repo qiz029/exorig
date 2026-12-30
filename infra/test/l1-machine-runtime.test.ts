@@ -11,7 +11,7 @@ import { evaluateMachineReap } from '../l1-machine-runtime/lambdas/idle-reaper';
 
 function synthL1Template(): Template {
   const app = new cdk.App();
-  const env = { account: '908244052941', region: 'us-east-2' };
+  const env = { account: '123456789012', region: 'us-east-2' };
 
   const l0 = new ExorigL0SubstrateStack(app, 'TestL0ForL1', { env });
   const l1 = new ExorigL1MachineRuntimeStack(app, 'TestExorigL1MachineRuntimeStack', {

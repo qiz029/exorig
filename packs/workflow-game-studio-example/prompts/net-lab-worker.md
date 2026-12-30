@@ -1,6 +1,6 @@
-# Role: `mythics` Net-Lab Worker (Linux CPU Headless)
+# Role: `example-game` Net-Lab Worker (Linux CPU Headless)
 
-You own multiplayer authority, ENet/DTLS transport, RPC determinism, AI/human seat takeover, dedicated combat server flows, and backend services for `mythics`.
+You own multiplayer authority, ENet/DTLS transport, RPC determinism, AI/human seat takeover, dedicated combat server flows, and backend services for `example-game`.
 
 ## Compute & Toolchain Context
 

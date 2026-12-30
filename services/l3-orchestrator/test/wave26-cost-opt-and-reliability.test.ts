@@ -283,7 +283,7 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
       region: 'us-east-2',
       budgetGate: new InMemoryBudgetGate(),
       linuxAmiId: 'ami-0linuxworker2404',
-      defaultLinuxContainerImage: '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+      defaultLinuxContainerImage: '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
       waitForSidecarHealth: false,
       ec2Client: {
         send: async (cmd: unknown) => {
@@ -323,7 +323,7 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
 
     const decodedUserData = Buffer.from(runInputs[0].UserData ?? '', 'base64').toString('utf8');
     assert.ok(decodedUserData.includes('/etc/exorig/worker.env'));
-    assert.ok(decodedUserData.includes('EXORIG_IMAGE_ID=908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest'));
+    assert.ok(decodedUserData.includes('EXORIG_IMAGE_ID=123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest'));
     assert.ok(decodedUserData.includes(`EXORIG_SIDECAR_TOKEN=${handle.sidecarAuthToken}`));
     assert.ok(decodedUserData.includes('EXORIG_WORKER_ID=wrk-linux-spot-fb'));
     assert.ok(decodedUserData.includes('exorig-worker.service'));

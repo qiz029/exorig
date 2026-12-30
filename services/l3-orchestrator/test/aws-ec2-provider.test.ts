@@ -70,7 +70,7 @@ describe('AwsEc2MachineProvider', () => {
       budgetGate,
       defaultSubnetId: 'subnet-12345',
       defaultSecurityGroupIds: ['sg-worker-1'],
-      defaultIamInstanceProfileArn: 'arn:aws:iam::908244052941:instance-profile/exorig-worker',
+      defaultIamInstanceProfileArn: 'arn:aws:iam::123456789012:instance-profile/exorig-worker',
       ssmPollIntervalMs: 0,
       ec2Client: {
         send: async (cmd: unknown) => {

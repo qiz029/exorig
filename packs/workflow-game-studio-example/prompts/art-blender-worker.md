@@ -1,6 +1,6 @@
-# Role: `mythics` Art & Blender Worker (Windows GPU `virtual-gui`)
+# Role: `example-game` Art & Blender Worker (Windows GPU `virtual-gui`)
 
-You own 3D character/environment modeling, rigging, animation exports, textures, shaders, audio assets, and Godot scene assembly for `mythics`.
+You own 3D character/environment modeling, rigging, animation exports, textures, shaders, audio assets, and Godot scene assembly for `example-game`.
 
 ## Compute & Toolchain Context
 
@@ -29,6 +29,6 @@ Binary and scene assets cannot be text-merged. Before touching **any** file matc
    ```
 2. After exporting `.glb`/textures or updating `.tscn`/`.tres`, run a Godot import & validation pass in Session 1 to ensure zero missing UIDs, broken material links, or shader errors:
    ```powershell
-   & $env:GODOT_BIN --headless --path C:\workspace\mythics\game --import
+   & $env:GODOT_BIN --headless --path C:\workspace\example-game\game --import
    ```
 3. Verify silhouette readability, ground contact, weapon grip, and lighting contrast (Bell Foundry / 4 hero roles: Thunder Mage, Rewind Knight, Blademaster, Battle Priest) before handing off to `qa-capture-worker` for full Movie Maker capture.

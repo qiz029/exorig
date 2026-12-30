@@ -59,7 +59,7 @@
 ### 3.1 L0 · 多租户云地基层（Cloud Substrate）
 
 #### 区域、IaC 与统一认证（Web + CLI + Lore + DCV 一套打通）
-- **部署区域与 IaC**：AWS Account `908244052941` · `us-east-2`（Ohio，profile `exorig`），使用 **AWS CDK (TypeScript)** 编写全套基础设施。
+- **部署区域与 IaC**：AWS Account `123456789012` · `us-east-2`（Ohio，profile `exorig`），使用 **AWS CDK (TypeScript)** 编写全套基础设施。
 - **统一身份认证（Amazon Cognito / OIDC）**：
   - **Web 端**：走标准 **OAuth2 Authorization Code + PKCE** 登录；
   - **CLI 端**：复用同一套身份池，走 **OAuth2 Device Authorization Flow（或本地回调 PKCE）** —— CLI 打印/唤起 Web 登录页，浏览器确认后给 CLI 签发同一个带 `tenant_id` Claim 的 JWT；
@@ -197,7 +197,7 @@ machine:
 | Pack 类型 | 示例 | 交付给下层的形态 |
 | :--- | :--- | :--- |
 | **Environment Pack（镜像配方）** | `pack-godot-blender-win`（Godot 4.8 + Blender 5.2 + Python）<br>`pack-ue5-win`（未来按需：UE5 + VS Build Tools + RenderDoc） | 通过 Packer / EC2 Image Builder 产出的只读 AMI ID，作为参数喂给 **L1** |
-| **Workflow Pack（协作规范）** | `mythics` 项目的 `AGENTS.md`、4~6 个 Worker 角色分工（玩法/美术/联机/QA）、二进制排他锁路径规则、截帧/回归验收脚本 | 随项目仓库同步，由 **L3** Coordinator 与 Worker 启动时加载 |
+| **Workflow Pack（协作规范）** | `example-game` 项目的 `AGENTS.md`、4~6 个 Worker 角色分工（玩法/美术/联机/QA）、二进制排他锁路径规则、截帧/回归验收脚本 | 随项目仓库同步，由 **L3** Coordinator 与 Worker 启动时加载 |
 
 ---
 
@@ -220,10 +220,10 @@ machine:
 
 - **Phase 0 · 最小验证探针（1~2 天）**
   - 在本地/单台 AWS 机器上实测 `ghcr.io/epicgames/lore/loreserver` + Windows/Linux 客户端的检出、加锁、S3 后端与 `External Git ↔ Lore` 双向脚本可行性。
-- **Phase 1 · V1 单人闭环（先解放 `mythics`）**
+- **Phase 1 · V1 单人闭环（先解放 `example-game`）**
   - 用 AWS CDK / Terraform 实现 **L0（带 `tenant_id` 骨架 + 实时账本/熔断）+ L1（Windows `virtual-gui` & Linux `headless` + 自动关机）**；
   - 部署 **L2（Lore + 租约锁/Checkpoint/Git Bridge）**；
-  - 跑通 **L3（Hub 常驻 Coordinator + 聊天/CLI 入口）+ L4（`pack-godot-blender-win`）**，用 `mythics` 实测 1 Coordinator + 4 Worker 并行截帧调试。
+  - 跑通 **L3（Hub 常驻 Coordinator + 聊天/CLI 入口）+ L4（`pack-godot-blender-win`）**，用 `example-game` 实测 1 Coordinator + 4 Worker 并行截帧调试。
 - **Phase 2 · 朋友多租户与 UE5 扩展**
   - 开放一键开租户命令（`tenant provision`），提前拉高 AWS `G/VT` vCPU 配额；
   - 按需构建 `pack-ue5-win` 镜像配方；仅在实测撞到瓶颈时，再向 L1/L2 反向补充通用能力（如热池预热、内网高速对象缓存）。
@@ -264,5 +264,5 @@ exorig/
 └── packs/                   # L4: 业务与环境包（唯一允许出现引擎名的目录！）
     ├── env-godot-blender-win/
     ├── env-ue5-win/         # 按需扩展
-    └── workflow-mythics/
+    └── workflow-game-studio-example/
 ```

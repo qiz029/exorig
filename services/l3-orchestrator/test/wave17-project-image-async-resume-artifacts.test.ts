@@ -202,7 +202,7 @@ describe('Wave 17 Track A: Project Default Image, Async Resume, Per-Worker Telem
     const ddbCreated = await ddbProjSvc.createProject('tnt-ddb-proj', {
       name: 'Render Pipeline',
       default_image_id:
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-custom-linux',
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-custom-linux',
     });
     const ddbLoaded = await ddbProjSvc.getProject(
       'tnt-ddb-proj',
@@ -210,7 +210,7 @@ describe('Wave 17 Track A: Project Default Image, Async Resume, Per-Worker Telem
     );
     assert.equal(
       ddbLoaded.default_image_id,
-      '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-custom-linux',
+      '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-custom-linux',
     );
 
     // 2. HTTP project create + PATCH default_image_id + automatic worker inheritance

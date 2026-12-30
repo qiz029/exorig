@@ -11,7 +11,7 @@ import {
 function synthL0Template(): Template {
   const app = new cdk.App();
   const stack = new ExorigL0SubstrateStack(app, 'TestExorigL0SubstrateStack', {
-    env: { account: '908244052941', region: 'us-east-2' },
+    env: { account: '123456789012', region: 'us-east-2' },
   });
   return Template.fromStack(stack);
 }
@@ -73,9 +73,9 @@ describe('ExorigL0SubstrateStack', () => {
 
   it('enforces SSL, encryption, public access blocking, and lifecycle rules on all 3 S3 buckets', () => {
     const expectedBuckets = [
-      'exorig-state-908244052941-us-east-2',
-      'exorig-lore-blobs-908244052941-us-east-2',
-      'exorig-artifacts-908244052941-us-east-2',
+      'exorig-state-123456789012-us-east-2',
+      'exorig-lore-blobs-123456789012-us-east-2',
+      'exorig-artifacts-123456789012-us-east-2',
     ];
 
     for (const bucketName of expectedBuckets) {
@@ -125,7 +125,7 @@ describe('ExorigL0SubstrateStack', () => {
 
   it('configures S3 CORS on exorig-artifacts bucket for Web Console rich media previews and uploads', () => {
     template.hasResourceProperties('AWS::S3::Bucket', {
-      BucketName: 'exorig-artifacts-908244052941-us-east-2',
+      BucketName: 'exorig-artifacts-123456789012-us-east-2',
       CorsConfiguration: {
         CorsRules: Match.arrayWith([
           Match.objectLike({
@@ -203,7 +203,7 @@ describe('ExorigL0SubstrateStack', () => {
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':secretsmanager:us-east-2:908244052941:secret:exorig/tenants/${aws:PrincipalTag/TenantId}/*',
+                  ':secretsmanager:us-east-2:123456789012:secret:exorig/tenants/${aws:PrincipalTag/TenantId}/*',
                 ],
               ],
             },

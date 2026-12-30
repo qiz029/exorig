@@ -14,7 +14,7 @@ Strictly domain-agnostic L1 Linux compute workstation AMI for running ExoRig wor
 EC2 UserData writes `/etc/exorig/worker.env` and starts `exorig-worker.service`:
 
 ```bash
-EXORIG_IMAGE_ID=908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest
+EXORIG_IMAGE_ID=123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest
 EXORIG_SIDECAR_TOKEN=<32-byte-hex-token>
 EXORIG_WORKER_ID=<worker-id>
 EXORIG_SIDECAR_PORT=9443

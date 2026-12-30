@@ -6,21 +6,21 @@ import { ExorigEdgeCertsStack, ExorigL0SubstrateStack } from '../l0-substrate';
 import { ExorigL1MachineRuntimeStack } from '../l1-machine-runtime';
 import { ExorigWebEdgeStack } from '../web-edge';
 
-const ACCOUNT = '908244052941';
+const ACCOUNT = '123456789012';
 const PRIMARY_ENV: cdk.Environment = { account: ACCOUNT, region: 'us-east-2' };
 const EDGE_ENV: cdk.Environment = { account: ACCOUNT, region: 'us-east-1' };
 
 const MOCK_CONTEXT = {
-  'availability-zones:account=908244052941:region=us-east-2': [
+  'availability-zones:account=123456789012:region=us-east-2': [
     'us-east-2a',
     'us-east-2b',
     'us-east-2c',
   ],
-  'hosted-zone:account=908244052941:domainName=exorig.dev:region=us-east-1': {
+  'hosted-zone:account=123456789012:domainName=exorig.dev:region=us-east-1': {
     Id: '/hostedzone/Z000000000000MOCKZONE',
     Name: 'exorig.dev.',
   },
-  'hosted-zone:account=908244052941:domainName=exorig.dev:region=us-east-2': {
+  'hosted-zone:account=123456789012:domainName=exorig.dev:region=us-east-2': {
     Id: '/hostedzone/Z000000000000MOCKZONE',
     Name: 'exorig.dev.',
   },
@@ -138,7 +138,7 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
 
   it('provisions Web Edge S3 (enforceSSL + private), CloudFront OAC + SPA fallback, apex A record, and Cognito custom auth domain depending on apex A record', () => {
     webEdgeTemplate.hasResourceProperties('AWS::S3::Bucket', {
-      BucketName: 'exorig-web-console-908244052941-us-east-2',
+      BucketName: 'exorig-web-console-123456789012-us-east-2',
       PublicAccessBlockConfiguration: {
         BlockPublicAcls: true,
         BlockPublicPolicy: true,
@@ -337,7 +337,7 @@ describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':secretsmanager:us-east-2:908244052941:secret:exorig/tenants/*',
+                  ':secretsmanager:us-east-2:123456789012:secret:exorig/tenants/*',
                 ],
               ],
             },
@@ -401,7 +401,7 @@ describe('Wave 3: Imported us-east-1 edgeCertificateArn mode (SCP-compatible us-
       auth: { baseDomain: 'exorig.dev', enablePrefixDomain: false },
     });
     const certArn =
-      'arn:aws:acm:us-east-1:908244052941:certificate/b73d2987-559b-47ea-ba81-56a331f396e3';
+      'arn:aws:acm:us-east-1:123456789012:certificate/b73d2987-559b-47ea-ba81-56a331f396e3';
     const webEdge = new ExorigWebEdgeStack(app, 'TestImportedWebEdge', {
       env: PRIMARY_ENV,
       userPool: l0.auth.userPool,
@@ -581,7 +581,7 @@ describe('Wave 9: Hub-only platform Modal secret IAM & Hybrid Machine Provider w
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':secretsmanager:us-east-2:908244052941:secret:exorig/platform/modal*',
+                  ':secretsmanager:us-east-2:123456789012:secret:exorig/platform/modal*',
                 ],
               ],
             },
@@ -686,7 +686,7 @@ describe('Wave 11: Hub-only platform GitHub App secret IAM & L2 Gateway URL wiri
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':secretsmanager:us-east-2:908244052941:secret:exorig/platform/github-app*',
+                  ':secretsmanager:us-east-2:123456789012:secret:exorig/platform/github-app*',
                 ],
               ],
             },
@@ -770,7 +770,7 @@ describe('Wave 13: Worker Linux & Packs ECR Repositories + Hub ECR Token/Pull IA
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':ecr:us-east-2:908244052941:repository/exorig/*',
+                  ':ecr:us-east-2:123456789012:repository/exorig/*',
                 ],
               ],
             },
@@ -905,7 +905,7 @@ describe('Wave 28.2: Hub Control Plane EC2 Spot Lifecycle IAM', () => {
                   [
                     'arn:',
                     { Ref: 'AWS::Partition' },
-                    ':ec2:us-east-2:908244052941:spot-instances-request/*',
+                    ':ec2:us-east-2:123456789012:spot-instances-request/*',
                   ],
                 ],
               },
@@ -921,7 +921,7 @@ describe('Wave 28.2: Hub Control Plane EC2 Spot Lifecycle IAM', () => {
                   [
                     'arn:',
                     { Ref: 'AWS::Partition' },
-                    ':ec2:us-east-2:908244052941:spot-instances-request/*',
+                    ':ec2:us-east-2:123456789012:spot-instances-request/*',
                   ],
                 ],
               },
@@ -936,7 +936,7 @@ describe('Wave 28.2: Hub Control Plane EC2 Spot Lifecycle IAM', () => {
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':ec2:us-east-2:908244052941:spot-instances-request/*',
+                  ':ec2:us-east-2:123456789012:spot-instances-request/*',
                 ],
               ],
             },
@@ -1019,7 +1019,7 @@ describe('Wave 29: Zero-Leak Tool Connector Secrets Manager IAM & Worker Deny', 
                 [
                   'arn:',
                   { Ref: 'AWS::Partition' },
-                  ':secretsmanager:us-east-2:908244052941:secret:exorig/tool-connectors/*',
+                  ':secretsmanager:us-east-2:123456789012:secret:exorig/tool-connectors/*',
                 ],
               ],
             },
@@ -1135,7 +1135,7 @@ describe('P2-7: Hub Control Plane EBS Volume Describe & Tagged Cleanup IAM', () 
             Resource: {
               'Fn::Join': [
                 '',
-                ['arn:', { Ref: 'AWS::Partition' }, ':ec2:us-east-2:908244052941:volume/*'],
+                ['arn:', { Ref: 'AWS::Partition' }, ':ec2:us-east-2:123456789012:volume/*'],
               ],
             },
             Condition: {

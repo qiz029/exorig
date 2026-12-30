@@ -160,7 +160,7 @@ describe('Wave 13 Track B: Modal Private ECR Auth, Sidecar Readiness Wait & Real
   it('mints short-lived ECR docker password via GetAuthorizationToken (cached), boots sidecar with ephemeral token, and waits for /healthz 200', async () => {
     assert.equal(
       parseEcrImageRegion(
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
       ),
       'us-east-2',
     );
@@ -260,7 +260,7 @@ describe('Wave 13 Track B: Modal Private ECR Auth, Sidecar Readiness Wait & Real
       pricing: 'on-demand',
       provider: 'modal',
       imageId:
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
       workerId: 'wrk-ecr-1',
       ttlIdleMinutes: 15,
       ttlMaxMinutes: 60,
@@ -455,7 +455,7 @@ describe('Wave 13 Track B: Modal Private ECR Auth, Sidecar Readiness Wait & Real
 
     try {
       const customImageTag =
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-custom-linux';
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-custom-linux';
       const spawnRes = await fetch(`${url}/api/v1/workers`, {
         method: 'POST',
         headers: {

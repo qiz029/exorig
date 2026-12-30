@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "pack_id": "workflow-mythics",
+  "pack_id": "workflow-game-studio-example",
   "description": "Configurable performance and regression budgets enforced by perf-sentinel.py.",
   "budgets": {
     "min_fps": {

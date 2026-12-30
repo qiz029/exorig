@@ -177,7 +177,7 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     const imgInput = findElements(imgLabel, (el) => el.type === 'input')[0];
     expect(imgInput).toBeDefined();
 
-    const customTag = '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest';
+    const customTag = '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest';
     (imgInput.props.onChange as (e: { target: { value: string } }) => void)({
       target: { value: `  ${customTag}  ` },
     });
@@ -325,7 +325,7 @@ describe('Custom Environment Image support in + New Agent modal and API client',
     expect(formatUsd(12.5)).toBe('$12.50');
 
     // 2. With custom image, vcpu, memory_gb -> passes machineSpec.imageId, vcpu, memoryGb
-    const tag = '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest';
+    const tag = '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest';
     await client.spawnWorker({ ...baseInput, image_id: tag, vcpu: 8, memory_gb: 16 });
     const specCustom = bodies[1].machineSpec as Record<string, unknown>;
     expect(specCustom.imageId).toBe(tag);

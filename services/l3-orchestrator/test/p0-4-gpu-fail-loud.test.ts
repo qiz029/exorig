@@ -46,7 +46,7 @@ describe('P0-4: Strict Linux GPU AMI Fail-Loud (Never Silently Fall Back to Non-
       budgetGate: new InMemoryBudgetGate(),
       defaultLinuxAmiId: 'ami-0linuxcpu2404only',
       defaultLinuxContainerImage:
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
       waitForSidecarHealth: false,
       ec2Client: {
         send: async (cmd: unknown) => {
@@ -80,7 +80,7 @@ describe('P0-4: Strict Linux GPU AMI Fail-Loud (Never Silently Fall Back to Non-
       () =>
         ec2Provider.spawn('ten-p04', {
           ...LINUX_GPU_L4_SPEC,
-          imageId: '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+          imageId: '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
         }),
       GpuAmiNotConfiguredError,
     );
@@ -270,7 +270,7 @@ describe('P0-4: Strict Linux GPU AMI Fail-Loud (Never Silently Fall Back to Non-
       defaultLinuxAmiId: 'ami-0linuxcpu2404',
       defaultLinuxGpuAmiId: 'ami-0linuxgpul42404',
       defaultLinuxContainerImage:
-        '908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
+        '123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest',
       waitForSidecarHealth: false,
       ec2Client: {
         send: async (cmd: unknown) => {

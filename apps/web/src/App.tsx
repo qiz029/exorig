@@ -39,7 +39,7 @@ import { ExoRigWordmark } from './components/ExoRigLogo';
 import { EXORIG_EASE, EXORIG_PILL_SPRING, ScaleBar } from './components/MotionPrimitives';
 import { FleetSummaryBar } from './components/FleetSummaryBar';
 import { GitHubCallbackPage } from './components/GitHubCallbackPage';
-import { GitHubRepoLink } from './components/GitHubRepoLink';
+import { EXORIG_GITHUB_REPO_URL, GitHubRepoLink } from './components/GitHubRepoLink';
 import { InviteRedeemView } from './components/InviteRedeemView';
 import { LanguageToggle } from './components/LanguageToggle';
 import { LoginScreen } from './components/LoginScreen';
@@ -2302,7 +2302,7 @@ export const ConsoleShell: React.FC = () => {
               exorig.dev
             </a>
             <a
-              href="https://github.com/exorig/exorig"
+              href={EXORIG_GITHUB_REPO_URL}
               target="_blank"
               rel="noreferrer"
               className="hover:text-slate-200 transition"

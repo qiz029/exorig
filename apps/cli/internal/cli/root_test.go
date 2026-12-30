@@ -431,8 +431,8 @@ func TestCLIEndToEndCommands(t *testing.T) {
 	}
 
 	// worker spawn with custom --image, --vcpu, --memory-gb & follow-up worker prompt + worker push
-	out, err = run("--json", "worker", "spawn", "--agent", "claude-code", "--preset", "code-cpu", "--vcpu", "8", "--memory-gb", "16", "--provider", "modal", "--image", "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest")
-	if err != nil || !strings.Contains(out, `"image_id": "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"`) || !strings.Contains(out, `"vcpu": 8`) || !strings.Contains(out, `"memory_gb": 16`) {
+	out, err = run("--json", "worker", "spawn", "--agent", "claude-code", "--preset", "code-cpu", "--vcpu", "8", "--memory-gb", "16", "--provider", "modal", "--image", "123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest")
+	if err != nil || !strings.Contains(out, `"image_id": "123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"`) || !strings.Contains(out, `"vcpu": 8`) || !strings.Contains(out, `"memory_gb": 16`) {
 		t.Fatalf("worker spawn --image --vcpu failed: err=%v out=%q", err, out)
 	}
 
@@ -1371,7 +1371,7 @@ func TestCLIWave17ProjectDefaultImageAsyncResumeDeleteAndArtifacts(t *testing.T)
 	}
 
 	// 1. project update --default-image
-	out, _, err := run("project", "update", "prj-1", "--default-image", "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom:latest")
+	out, _, err := run("project", "update", "prj-1", "--default-image", "123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom:latest")
 	if err != nil || !strings.Contains(out, "custom:latest") {
 		t.Fatalf("project update failed: err=%v out=%q", err, out)
 	}

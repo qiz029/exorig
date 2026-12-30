@@ -5,7 +5,7 @@
 # Build from the repository root:
 #   docker buildx build --platform linux/amd64 \
 #     -f infra/images/worker-linux/Dockerfile \
-#     -t 908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest .
+#     -t 123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/worker-linux:latest .
 
 FROM golang:1.24-bookworm AS go-builder
 

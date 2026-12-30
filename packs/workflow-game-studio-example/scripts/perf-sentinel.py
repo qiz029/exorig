@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ExoRig L4 Playtest & Perf Sentinel for mythics.
+"""ExoRig L4 Playtest & Perf Sentinel for example-game.
 
 Runs configurable regression suites (backend, headless logic, custom commands),
 ingests optional playtest telemetry JSON, compares against an optional baseline

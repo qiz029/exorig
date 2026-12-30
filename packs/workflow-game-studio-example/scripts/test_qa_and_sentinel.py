@@ -1,4 +1,4 @@
-"""Unit tests for packs/workflow-mythics/scripts/visual-qa.py & perf-sentinel.py (Wave 25)."""
+"""Unit tests for packs/workflow-game-studio-example/scripts/visual-qa.py & perf-sentinel.py (Wave 25)."""
 from __future__ import annotations
 
 import importlib.util

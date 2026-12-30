@@ -1,6 +1,6 @@
-# `workflow-mythics` — ExoRig L4 Workflow Pack for `mythics`
+# `workflow-game-studio-example` — ExoRig L4 Workflow Pack for `example-game`
 
-Multi-agent collaboration pack wiring **1 persistent Coordinator** and **4 specialized Workers** (`gameplay-worker`, `art-blender-worker`, `net-lab-worker`, `qa-capture-worker`) for the `mythics` Godot `4.8-stable` + Blender `5.2.1` project.
+Multi-agent collaboration pack wiring **1 persistent Coordinator** and **4 specialized Workers** (`gameplay-worker`, `art-blender-worker`, `net-lab-worker`, `qa-capture-worker`) for the `example-game` Godot `4.8-stable` + Blender `5.2.1` project.
 
 ## Compute Fast-Path: Modal Linux L4 GPU vs Windows Desktop GPU
 
@@ -8,7 +8,7 @@ This workflow supports two L4 GPU environment packs depending on the task:
 
 | Mode | Environment Pack | Provider / Compute | Best For |
 | :--- | :--- | :--- | :--- |
-| **Fast-Path (Modal Linux L4 GPU)** | [`env-godot-blender-linux`](../env-godot-blender-linux/) | `modal` · `linux` · `gpu-l4` · `headless` + `Xvfb`/Vulkan | Sub-minute sandbox cold starts for `scripts/test.py`, `scripts/net_lab.py`, `scripts/test_backend.sh` (Go + PostgreSQL), Blender 5.2.1 background `.glb` exports, and `mythics-xvfb` graphical captures. |
+| **Fast-Path (Modal Linux L4 GPU)** | [`env-godot-blender-linux`](../env-godot-blender-linux/) | `modal` · `linux` · `gpu-l4` · `headless` + `Xvfb`/Vulkan | Sub-minute sandbox cold starts for `scripts/test.py`, `scripts/net_lab.py`, `scripts/test_backend.sh` (Go + PostgreSQL), Blender 5.2.1 background `.glb` exports, and `studio-xvfb` graphical captures. |
 | **Interactive Desktop (Windows GPU)** | [`env-godot-blender-win`](../env-godot-blender-win/) | `aws-ec2` · `windows` · `gpu-l4` · `virtual-gui` (Session 1 + NICE DCV) | Interactive human 60fps NICE DCV playtesting, Windows native Direct3D/Vulkan validation, and `scripts/run-capture-check.ps1` desktop Movie Maker runs. |
 
 Pure logic/network tasks can also run on cheap Linux CPU Spot workers (`cpu-large` + `headless`). To launch a Modal Linux L4 GPU worker directly from CLI:
@@ -17,7 +17,7 @@ Pure logic/network tasks can also run on cheap Linux CPU Spot workers (`cpu-larg
 exorig worker spawn \
   --provider modal \
   --compute gpu-l4 \
-  --image 908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-godot-blender-linux
+  --image 123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/packs:env-godot-blender-linux
 ```
 
 ## Pack Contents

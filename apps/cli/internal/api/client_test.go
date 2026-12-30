@@ -242,7 +242,7 @@ func TestWorkerSpawnImageAndPromptEndpoints(t *testing.T) {
 	c := NewClient(srv.URL, "tok-123", "tenant-live")
 	c.HTTPClient = srv.Client()
 
-	imageTag := "908244052941.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"
+	imageTag := "123456789012.dkr.ecr.us-east-2.amazonaws.com/exorig/custom-env:latest"
 	worker, err := c.SpawnWorker(context.Background(), SpawnWorkerRequest{
 		Agent:     "claude-code",
 		Provider:  "modal",

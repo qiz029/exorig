@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { AgentLogo, OsLogo } from './AgentLogo';
 import { ExoRigWordmark } from './ExoRigLogo';
-import { GitHubRepoLink } from './GitHubRepoLink';
+import { EXORIG_GITHUB_REPO_URL, GitHubRepoLink } from './GitHubRepoLink';
 import { LanguageToggle } from './LanguageToggle';
 import { useI18n } from '../i18n/I18nContext';
 import {
@@ -1514,7 +1514,7 @@ export const LandingPage: React.FC = () => {
                 <ArrowRight className="w-4 h-4" />
               </a>
               <a
-                href="https://github.com/exorig/exorig"
+                href={EXORIG_GITHUB_REPO_URL}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 rounded-lg border border-white/[0.14] bg-white/[0.03] hover:bg-white/[0.08] text-[#F4F6FA] font-medium text-[15px] transition"
@@ -1535,7 +1535,7 @@ export const LandingPage: React.FC = () => {
               {tx('Docs', '文档')}
             </a>
             <a
-              href="https://github.com/exorig/exorig"
+              href={EXORIG_GITHUB_REPO_URL}
               target="_blank"
               rel="noreferrer"
               className="hover:text-[#F4F6FA] transition"
