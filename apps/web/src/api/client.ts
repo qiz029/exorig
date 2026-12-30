@@ -27,6 +27,7 @@ import type {
   CreateCredentialInput,
   CreateProjectCheckpointInput,
   CreateProjectInput,
+  CreateRemoteMcpServerInput,
   CredentialProfileMetadata,
   CredentialProvider,
   DestroyWorkerResult,
@@ -39,6 +40,7 @@ import type {
   InterruptWorkerResponse,
   LargeFilePolicy,
   ListWorkerArtifactsResponse,
+  McpServerTestResult,
   MeResponse,
   PresignCheckpointArtifactResponse,
   Project,
@@ -55,6 +57,7 @@ import type {
   PullWorkerArtifactsDirResponse,
   PushWorkerInput,
   PushWorkerResult,
+  RemoteMcpServerRecord,
   SyncWorkerOptions,
   SyncWorkerResult,
   RedeemInviteResult,
@@ -77,6 +80,7 @@ import type {
   UpdateConnectorInput,
   TenantProfile,
   UpdateProjectInput,
+  UpdateRemoteMcpServerInput,
   WorkerLogsResponse,
   WorkerQueueResponse,
   WorkerRecord,
@@ -2150,6 +2154,93 @@ export class ExoRigApiClient {
         method: 'DELETE',
       },
     );
+  }
+
+  // --- Wave 40: External Remote MCP Servers ---
+
+  async listRemoteMcpServers(): Promise<RemoteMcpServerRecord[]> {
+    const raw = await this.request<
+      RemoteMcpServerRecord[] | { servers?: RemoteMcpServerRecord[] }
+    >('/api/v1/mcp-servers');
+    return Array.isArray(raw) ? raw : raw.servers ?? [];
+  }
+
+  async createRemoteMcpServer(
+    input: CreateRemoteMcpServerInput,
+  ): Promise<RemoteMcpServerRecord> {
+    const raw = await this.request<
+      RemoteMcpServerRecord | { server?: RemoteMcpServerRecord }
+    >('/api/v1/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return 'server' in raw && raw.server ? raw.server : (raw as RemoteMcpServerRecord);
+  }
+
+  async updateRemoteMcpServer(
+    name: string,
+    input: UpdateRemoteMcpServerInput,
+  ): Promise<RemoteMcpServerRecord> {
+    const raw = await this.request<
+      RemoteMcpServerRecord | { server?: RemoteMcpServerRecord }
+    >(`/api/v1/mcp-servers/${encodeURIComponent(name)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+    return 'server' in raw && raw.server ? raw.server : (raw as RemoteMcpServerRecord);
+  }
+
+  async deleteRemoteMcpServer(name: string): Promise<{ deleted: true; name: string }> {
+    const raw = await this.request<{ deleted?: boolean; name?: string } | undefined>(
+      `/api/v1/mcp-servers/${encodeURIComponent(name)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+    return {
+      deleted: true,
+      name: raw?.name ?? name,
+    };
+  }
+
+  async testRemoteMcpServer(name: string): Promise<McpServerTestResult> {
+    const raw = await this.request<Partial<McpServerTestResult>>(
+      `/api/v1/mcp-servers/${encodeURIComponent(name)}/test`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    );
+    const toolNames = Array.isArray(raw.tool_names) ? raw.tool_names.map(String) : [];
+    return {
+      ok: Boolean(raw.ok),
+      status: Number(raw.status ?? (raw.ok ? 200 : 500)),
+      latency_ms: Number(raw.latency_ms ?? 0),
+      protocol_version: raw.protocol_version ? String(raw.protocol_version) : undefined,
+      server_info: raw.server_info,
+      tools_count:
+        typeof raw.tools_count === 'number' && Number.isFinite(raw.tools_count)
+          ? raw.tools_count
+          : toolNames.length,
+      tool_names: toolNames,
+      instructions_preview: raw.instructions_preview
+        ? String(raw.instructions_preview)
+        : undefined,
+      error: raw.error ? String(raw.error) : undefined,
+    };
+  }
+
+  async listRemoteMcpServerAudit(
+    name: string,
+    limit = 50,
+  ): Promise<ConnectorAuditEntry[]> {
+    const raw = await this.request<
+      ConnectorAuditEntry[] | { entries?: ConnectorAuditEntry[]; audit?: ConnectorAuditEntry[] }
+    >(
+      `/api/v1/mcp-servers/${encodeURIComponent(name)}/audit?limit=${encodeURIComponent(String(limit))}`,
+    );
+    if (Array.isArray(raw)) return raw;
+    return raw.entries ?? raw.audit ?? [];
   }
 }
 

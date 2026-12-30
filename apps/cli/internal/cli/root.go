@@ -147,6 +147,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runBoard(ctx, args[1:], deps)
 	case "connector", "connectors":
 		cmdErr = runConnector(ctx, args[1:], deps)
+	case "mcp-server", "mcp-servers":
+		cmdErr = runMcpServer(ctx, args[1:], deps)
 	case "tool", "tools":
 		cmdErr = runTool(ctx, args[1:], deps)
 	case "account":
@@ -229,6 +231,7 @@ Commands:
   board lock acquire|release [flags]   Exclusive path locks for non-mergeable files
   board round start|pause|resume|budget  Manage project rounds and per-round USD spend caps
   connector templates|list|add|update|delete|audit  Manage zero-leak external API tool connectors (owner/foreman)
+  mcp-server list|add|update|test|delete|audit|sync Manage zero-leak external remote MCP servers & sync agent configs
   tool list [--json]                   List authorized external API tools (auto-auths inside workers)
   tool guide <name> [--json]           Read the usage guide (model discovery, pricing, examples) for a tool
   tool call <name> <METHOD> <path>     Call an external API through the zero-leak tool proxy (auto-auths inside workers)

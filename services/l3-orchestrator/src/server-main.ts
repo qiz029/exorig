@@ -21,6 +21,12 @@ import {
   type ToolSecretStore,
 } from './connectors/index.js';
 import {
+  DynamoRemoteMcpServerStore,
+  InMemoryRemoteMcpServerStore,
+  RemoteMcpServerService,
+  type RemoteMcpServerStore,
+} from './mcp-servers/index.js';
+import {
   CognitoJwtVerifier,
   OidcJwtVerifier,
   detectAuthProvider,
@@ -520,6 +526,16 @@ async function main(): Promise<void> {
     secretStore: toolSecretStore,
   });
 
+  const remoteMcpServerStore: RemoteMcpServerStore = tenantsTable
+    ? new DynamoRemoteMcpServerStore({ tableName: tenantsTable, region })
+    : new InMemoryRemoteMcpServerStore();
+  const remoteMcpServerService = new RemoteMcpServerService({
+    store: remoteMcpServerStore,
+    secretStore: toolSecretStore,
+    proxyBaseOrigin:
+      process.env.EXORIG_PUBLIC_API_URL || 'https://api.exorig.dev',
+  });
+
   const showcaseStore: ShowcaseStore = tenantsTable
     ? new DynamoDbShowcaseStore({ tableName: tenantsTable, region })
     : new InMemoryShowcaseStore();
@@ -546,6 +562,7 @@ async function main(): Promise<void> {
     process.env.EXORIG_PUBLIC_API_URL || 'https://api.exorig.dev',
   );
   coordinator.setCheckpointService(checkpointService);
+  coordinator.setRemoteMcpServerService(remoteMcpServerService);
   const hydratedWorkers = await coordinator.hydrate();
   coordinator.startBackgroundLoops();
 
@@ -577,6 +594,7 @@ async function main(): Promise<void> {
     boardService,
     checkpointService,
     connectorService,
+    remoteMcpServerService,
     showcaseService,
     authConfig: publicAuthConfig,
     l2GatewayUrl,

@@ -9,5 +9,6 @@ export * from './github/index.js';
 export * from './board/index.js';
 export * from './checkpoints/index.js';
 export * from './connectors/index.js';
+export * from './mcp-servers/index.js';
 export * from './showcase/index.js';
 export * from './coordinator/index.js';

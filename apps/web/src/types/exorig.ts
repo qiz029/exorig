@@ -1243,3 +1243,80 @@ export interface CheckpointTooSoonDetails {
   remaining_hours?: number;
   next_allowed_at?: string;
 }
+
+// --- Wave 40: External Remote MCP Servers ---
+
+export type McpAuthScheme = 'none' | 'bearer' | 'header' | 'query';
+export type McpTransport = 'streamable-http' | 'sse';
+
+export interface RemoteMcpServerRecord {
+  name: string;
+  endpoint_url: string;
+  transport: McpTransport | string;
+  description?: string;
+  auth_scheme: McpAuthScheme | string;
+  header_name?: string;
+  header_prefix?: string;
+  query_param?: string;
+  enabled: boolean;
+  project_ids: string[];
+  rate_limit_rpm: number;
+  daily_call_limit: number;
+  calls_today: number;
+  calls_today_date?: string;
+  cost_per_call_usd?: number;
+  secret_hint?: string;
+  proxy_url?: string;
+  created_at?: string;
+  updated_at?: string;
+  last_used_at?: string;
+}
+
+export interface CreateRemoteMcpServerInput {
+  name: string;
+  endpoint_url: string;
+  transport?: McpTransport | string;
+  description?: string;
+  auth_scheme?: McpAuthScheme | string;
+  secret?: string;
+  header_name?: string;
+  header_prefix?: string;
+  query_param?: string;
+  project_ids?: string[];
+  rate_limit_rpm?: number;
+  daily_call_limit?: number;
+  cost_per_call_usd?: number;
+  enabled?: boolean;
+}
+
+export interface UpdateRemoteMcpServerInput {
+  endpoint_url?: string;
+  transport?: McpTransport | string;
+  description?: string;
+  auth_scheme?: McpAuthScheme | string;
+  secret?: string;
+  header_name?: string;
+  header_prefix?: string;
+  query_param?: string;
+  project_ids?: string[];
+  rate_limit_rpm?: number;
+  daily_call_limit?: number;
+  cost_per_call_usd?: number;
+  enabled?: boolean;
+}
+
+export interface McpServerTestResult {
+  ok: boolean;
+  status: number;
+  latency_ms: number;
+  protocol_version?: string;
+  server_info?: {
+    name?: string;
+    title?: string;
+    version?: string;
+  };
+  tools_count: number;
+  tool_names: string[];
+  instructions_preview?: string;
+  error?: string;
+}

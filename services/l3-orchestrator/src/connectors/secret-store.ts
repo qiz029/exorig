@@ -10,6 +10,7 @@ import { validateConnectorName } from './presets.js';
 import { ConnectorError } from './types.js';
 
 const TENANT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{1,63}$/;
+const MCP_SECRET_NAME_PATTERN = /^mcp__[a-z0-9][a-z0-9_-]{0,39}$/;
 const DEFAULT_CACHE_TTL_MS = 60_000;
 
 export function buildToolConnectorSecretName(
@@ -22,6 +23,10 @@ export function buildToolConnectorSecretName(
       400,
       'invalid_tenant_id',
     );
+  }
+  const trimmed = (connectorName ?? '').trim().toLowerCase();
+  if (MCP_SECRET_NAME_PATTERN.test(trimmed)) {
+    return `exorig/tool-connectors/${tenantId}/${trimmed}`;
   }
   const normalized = validateConnectorName(connectorName);
   return `exorig/tool-connectors/${tenantId}/${normalized}`;

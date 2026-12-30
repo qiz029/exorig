@@ -137,6 +137,12 @@ func (s *credentialRuntimeState) HomeDir() string {
 	return s.homeDir
 }
 
+func (s *credentialRuntimeState) GetEnv(key string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.envMap[key]
+}
+
 // Cleanup securely zero-fills and removes all injected 0600 credential files and clears env memory.
 func (s *credentialRuntimeState) Cleanup() {
 	s.mu.Lock()
@@ -232,6 +238,7 @@ func (s *sidecarServer) registerRoutes() {
 	s.mux.Handle("/sessions/", s.requireBearer(http.HandlerFunc(s.handleSessionGet), false))
 	s.mux.Handle("/credentials", s.requireBearer(http.HandlerFunc(s.handleCredentials), false))
 	s.mux.Handle("/ttl", s.requireBearer(http.HandlerFunc(s.handleTTL), false))
+	s.mux.Handle("/mcp/sync", s.requireBearer(http.HandlerFunc(s.handleMcpSync), false))
 	s.mux.Handle("/workspace/bootstrap", s.requireBearer(http.HandlerFunc(s.handleWorkspaceBootstrap), false))
 	s.mux.Handle("/workspace/push", s.requireBearer(http.HandlerFunc(s.handleWorkspacePush), false))
 	s.mux.Handle("/workspace/unpushed", s.requireBearer(http.HandlerFunc(s.handleWorkspaceUnpushed), false))
@@ -453,18 +460,74 @@ func (s *sidecarServer) handleTTL(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type workspaceBootstrapRequest struct {
+	workspace.BootstrapRequest
+	RemoteMcpServers []RemoteMcpConfig `json:"remote_mcp_servers,omitempty"`
+	BoardToken       string            `json:"board_token,omitempty"`
+}
+
+type mcpSyncRequest struct {
+	RemoteMcpServers []RemoteMcpConfig `json:"remote_mcp_servers"`
+	BoardToken       string            `json:"board_token,omitempty"`
+}
+
+func (s *sidecarServer) resolveBoardToken(explicit string) string {
+	if tok := strings.TrimSpace(explicit); tok != "" {
+		return tok
+	}
+	if tok := strings.TrimSpace(s.credState.GetEnv("EXORIG_BOARD_TOKEN")); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(os.Getenv("EXORIG_BOARD_TOKEN"))
+}
+
+func (s *sidecarServer) resolveHomeDir() string {
+	if h := strings.TrimSpace(s.credState.HomeDir()); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func (s *sidecarServer) handleMcpSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req mcpSyncRequest
+	if err := decodeRequestJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
+		return
+	}
+	normalized := normalizeRemoteMcpConfigs(req.RemoteMcpServers)
+	boardToken := s.resolveBoardToken(req.BoardToken)
+	if err := syncRemoteMcpConfigs(s.resolveHomeDir(), normalized, boardToken); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	names := make([]string, 0, len(normalized))
+	for _, srv := range normalized {
+		names = append(names, srv.Name)
+	}
+	writeJSONResponse(w, http.StatusOK, map[string]any{
+		"status":  "synced",
+		"count":   len(names),
+		"servers": names,
+	})
+}
+
 func (s *sidecarServer) handleWorkspaceBootstrap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var req workspace.BootstrapRequest
+	var req workspaceBootstrapRequest
 	if err := decodeRequestJSON(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON request body")
 		return
 	}
 
-	res, err := s.bootstrapper.Bootstrap(r.Context(), req)
+	res, err := s.bootstrapper.Bootstrap(r.Context(), req.BootstrapRequest)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, workspace.ErrInvalidMountPath) || errors.Is(err, workspace.ErrInvalidRepo) {
@@ -472,6 +535,13 @@ func (s *sidecarServer) handleWorkspaceBootstrap(w http.ResponseWriter, r *http.
 		}
 		writeJSONError(w, status, err.Error())
 		return
+	}
+	if req.RemoteMcpServers != nil {
+		boardToken := s.resolveBoardToken(req.BoardToken)
+		if syncErr := syncRemoteMcpConfigs(s.resolveHomeDir(), req.RemoteMcpServers, boardToken); syncErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, syncErr.Error())
+			return
+		}
 	}
 	writeJSONResponse(w, http.StatusOK, res)
 }

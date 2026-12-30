@@ -24,10 +24,17 @@ import {
 import {
   ConnectorError,
   ConnectorService,
+  type ConnectorBudgetHooks,
   type CreateConnectorInput,
   type ToolProxyCaller,
   type UpdateConnectorInput,
 } from '../connectors/index.js';
+import {
+  McpServerError,
+  RemoteMcpServerService,
+  type CreateRemoteMcpServerInput,
+  type UpdateRemoteMcpServerInput,
+} from '../mcp-servers/index.js';
 import {
   GitHubError,
   parseGitHubOwnerRepo,
@@ -120,6 +127,7 @@ export interface ControlPlaneServerConfig {
   boardService?: BoardService;
   checkpointService?: CheckpointService;
   connectorService?: ConnectorService;
+  remoteMcpServerService?: RemoteMcpServerService;
   showcaseService?: ShowcaseService;
   authConfig?: PublicAuthConfig;
   l2GatewayUrl?: string;
@@ -394,6 +402,7 @@ export class ControlPlaneServer {
   private readonly boardService: BoardService;
   private readonly checkpointService: CheckpointService;
   private readonly connectorService: ConnectorService;
+  private readonly remoteMcpServerService: RemoteMcpServerService;
   private readonly showcaseService: ShowcaseService;
   private readonly authConfig?: PublicAuthConfig;
   private readonly l2GatewayUrl?: string;
@@ -421,6 +430,11 @@ export class ControlPlaneServer {
       config.checkpointService ??
       new CheckpointService({ artifactService: this.artifactService });
     this.connectorService = config.connectorService ?? new ConnectorService();
+    this.remoteMcpServerService =
+      config.remoteMcpServerService ??
+      new RemoteMcpServerService({
+        proxyBaseOrigin: config.publicApiBaseUrl,
+      });
     this.showcaseService =
       config.showcaseService ??
       new ShowcaseService({
@@ -505,6 +519,7 @@ export class ControlPlaneServer {
       );
     }
     this.coordinator.setCheckpointService(this.checkpointService);
+    this.coordinator.setRemoteMcpServerService(this.remoteMcpServerService);
     this.boardService.setHooks({
       listActiveWorkers: (tId, pId) =>
         this.coordinator.listProjectActiveWorkersForBoard(tId, pId),
@@ -531,7 +546,7 @@ export class ControlPlaneServer {
         );
       },
     });
-    this.connectorService.setBudgetHooks({
+    const sharedToolBudgetHooks: ConnectorBudgetHooks = {
       beforePaidCall: async ({ caller, estimatedCostUsd }) => {
         const worker = caller.workerId
           ? this.coordinator.getWorker(caller.tenantId, caller.workerId)
@@ -653,7 +668,9 @@ export class ControlPlaneServer {
           }
         }
       },
-    });
+    };
+    this.connectorService.setBudgetHooks(sharedToolBudgetHooks);
+    this.remoteMcpServerService.setBudgetHooks(sharedToolBudgetHooks);
     this.dcvPort = config.dcvPort ?? 8443;
     this.dcvTicketTtlMs = config.dcvTicketTtlMs ?? 30 * 60_000;
     this.corsAllowedOrigins = new Set(
@@ -827,7 +844,8 @@ export class ControlPlaneServer {
         'Access-Control-Allow-Origin': origin,
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'Access-Control-Allow-Headers':
-          'Authorization, Content-Type, X-Tenant-Id, X-Exorig-Target-Host, X-Exorig-Project-Id',
+          'Authorization, Content-Type, Accept, X-Tenant-Id, X-Exorig-Target-Host, X-Exorig-Project-Id, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
+        'Access-Control-Expose-Headers': 'Mcp-Session-Id, MCP-Protocol-Version',
         Vary: 'Origin',
       };
     }
@@ -858,6 +876,27 @@ export class ControlPlaneServer {
     }
     throw new AuthError(
       'Showcase management requires tenant owner/admin role',
+      403,
+    );
+  }
+
+  private async assertOwnerForMcpServers(
+    claims: AuthClaims,
+    tenantId: string,
+  ): Promise<void> {
+    if (claims.role === 'admin' || claims.role === 'owner' || !claims.role) {
+      return;
+    }
+    if (this.tenantService) {
+      const tenant = await this.tenantService
+        .getTenantRecordById(tenantId)
+        .catch(() => undefined);
+      if (tenant && tenant.owner_sub === claims.sub) {
+        return;
+      }
+    }
+    throw new AuthError(
+      'Remote MCP server management requires tenant owner/admin role',
       403,
     );
   }
@@ -1289,6 +1328,52 @@ export class ControlPlaneServer {
             method,
             connectorName,
             upstreamPath,
+            workerCaller,
+            cors,
+          );
+          return;
+        }
+
+        // Remote MCP server discovery (read-only, strictly enabled + project-scoped)
+        if (path === '/api/v1/mcp-servers' || path.startsWith('/api/v1/mcp-servers/')) {
+          if (method === 'GET' && path === '/api/v1/mcp-servers') {
+            const servers = await this.remoteMcpServerService.listServers(
+              bound.tenantId,
+              {
+                projectId: bound.projectId,
+                enabledOnly: true,
+                proxyBaseOrigin: this.resolvePublicApiBase(req),
+              },
+            );
+            sendJson(res, 200, { tenant_id: bound.tenantId, servers }, cors);
+            return;
+          }
+          sendJson(
+            res,
+            403,
+            {
+              error: 'Remote MCP server management requires owner authentication',
+              code: 'owner_required',
+            },
+            cors,
+          );
+          return;
+        }
+
+        // Zero-leak Remote MCP Streamable HTTP / SSE Hub Proxy (worker & foreman)
+        const workerMcpProxyMatch = path.match(
+          /^\/api\/v1\/mcp-proxy\/([^/]+)(\/.*)?$/,
+        );
+        if (workerMcpProxyMatch) {
+          const serverName = decodeURIComponent(workerMcpProxyMatch[1]);
+          const subPath = workerMcpProxyMatch[2];
+          await this.handleMcpProxyRoute(
+            req,
+            res,
+            url,
+            method,
+            serverName,
+            subPath,
             workerCaller,
             cors,
           );
@@ -2361,6 +2446,167 @@ export class ControlPlaneServer {
         return;
       }
 
+      // --- Generic Remote MCP Server Registry & Zero-Leak Streamable HTTP / SSE Proxy ---
+      if (method === 'GET' && path === '/api/v1/mcp-servers') {
+        const projectFilter =
+          (
+            url.searchParams.get('project_id') ??
+            url.searchParams.get('projectId') ??
+            ''
+          ).trim() || undefined;
+        const enabledOnly =
+          url.searchParams.get('enabled_only') === 'true' ||
+          url.searchParams.get('enabledOnly') === 'true';
+        const servers = await this.remoteMcpServerService.listServers(
+          tenantId,
+          {
+            ...(projectFilter ? { projectId: projectFilter } : {}),
+            ...(enabledOnly ? { enabledOnly: true } : {}),
+            proxyBaseOrigin: this.resolvePublicApiBase(req),
+          },
+        );
+        sendJson(res, 200, { tenant_id: tenantId, servers }, cors);
+        return;
+      }
+
+      if (method === 'POST' && path === '/api/v1/mcp-servers') {
+        await this.assertOwnerForMcpServers(claims, tenantId);
+        const body = await readJsonBody<CreateRemoteMcpServerInput>(req);
+        const server = await this.remoteMcpServerService.createServer(
+          tenantId,
+          body,
+          { proxyBaseOrigin: this.resolvePublicApiBase(req) },
+        );
+        void this.coordinator
+          .syncRemoteMcpServersToWorkers(
+            tenantId,
+            server.project_ids.length > 0 ? server.project_ids : undefined,
+          )
+          .catch(() => undefined);
+        sendJson(res, 201, { server }, cors);
+        return;
+      }
+
+      const mcpTestMatch = path.match(/^\/api\/v1\/mcp-servers\/([^/]+)\/test$/);
+      if (method === 'POST' && mcpTestMatch) {
+        await this.assertOwnerForMcpServers(claims, tenantId);
+        const serverName = decodeURIComponent(mcpTestMatch[1]);
+        const result = await this.remoteMcpServerService.testServer(
+          tenantId,
+          serverName,
+        );
+        sendJson(res, 200, result, cors);
+        return;
+      }
+
+      const mcpAuditMatch = path.match(
+        /^\/api\/v1\/mcp-servers\/([^/]+)\/audit$/,
+      );
+      if (method === 'GET' && mcpAuditMatch) {
+        await this.assertOwnerForMcpServers(claims, tenantId);
+        const serverName = decodeURIComponent(mcpAuditMatch[1]);
+        const limitRaw = Number(url.searchParams.get('limit') ?? '50');
+        const limit =
+          Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 50;
+        const entries = await this.remoteMcpServerService.listAuditEntries(
+          tenantId,
+          serverName,
+          limit,
+        );
+        sendJson(
+          res,
+          200,
+          { tenant_id: tenantId, server: serverName, entries },
+          cors,
+        );
+        return;
+      }
+
+      const mcpServerMatch = path.match(/^\/api\/v1\/mcp-servers\/([^/]+)$/);
+      if (mcpServerMatch) {
+        const serverName = decodeURIComponent(mcpServerMatch[1]);
+        if (method === 'GET') {
+          const server = await this.remoteMcpServerService.getServer(
+            tenantId,
+            serverName,
+            { proxyBaseOrigin: this.resolvePublicApiBase(req) },
+          );
+          sendJson(res, 200, { server }, cors);
+          return;
+        }
+        if (method === 'PATCH') {
+          await this.assertOwnerForMcpServers(claims, tenantId);
+          const previous = await this.remoteMcpServerService
+            .getServer(tenantId, serverName)
+            .catch(() => undefined);
+          const body = await readJsonBody<UpdateRemoteMcpServerInput>(req);
+          const server = await this.remoteMcpServerService.updateServer(
+            tenantId,
+            serverName,
+            body,
+            { proxyBaseOrigin: this.resolvePublicApiBase(req) },
+          );
+          const affectedProjects =
+            !previous ||
+            previous.project_ids.length === 0 ||
+            server.project_ids.length === 0
+              ? undefined
+              : Array.from(
+                  new Set([...previous.project_ids, ...server.project_ids]),
+                );
+          void this.coordinator
+            .syncRemoteMcpServersToWorkers(tenantId, affectedProjects)
+            .catch(() => undefined);
+          sendJson(res, 200, { server }, cors);
+          return;
+        }
+        if (method === 'DELETE') {
+          await this.assertOwnerForMcpServers(claims, tenantId);
+          const previous = await this.remoteMcpServerService
+            .getServer(tenantId, serverName)
+            .catch(() => undefined);
+          await this.remoteMcpServerService.deleteServer(tenantId, serverName);
+          const affectedProjects =
+            previous && previous.project_ids.length > 0
+              ? previous.project_ids
+              : undefined;
+          void this.coordinator
+            .syncRemoteMcpServersToWorkers(tenantId, affectedProjects)
+            .catch(() => undefined);
+          sendJson(res, 200, { deleted: true, name: serverName }, cors);
+          return;
+        }
+      }
+
+      const mcpProxyMatch = path.match(
+        /^\/api\/v1\/mcp-proxy\/([^/]+)(\/.*)?$/,
+      );
+      if (mcpProxyMatch) {
+        const serverName = decodeURIComponent(mcpProxyMatch[1]);
+        const subPath = mcpProxyMatch[2];
+        const userActor = this.buildUserBoardActor(claims, tenantId);
+        const projectHeader =
+          typeof req.headers['x-exorig-project-id'] === 'string'
+            ? req.headers['x-exorig-project-id'].trim()
+            : undefined;
+        await this.handleMcpProxyRoute(
+          req,
+          res,
+          url,
+          method,
+          serverName,
+          subPath,
+          {
+            tenantId,
+            actorId: userActor.actorId,
+            actorRole: userActor.actorRole === 'owner' ? 'owner' : 'foreman',
+            ...(projectHeader ? { projectId: projectHeader } : {}),
+          },
+          cors,
+        );
+        return;
+      }
+
       if (method === 'GET' && path === '/api/v1/approvals') {
         const projectFilter =
           url.searchParams.get('project_id') ??
@@ -3400,6 +3646,37 @@ export class ControlPlaneServer {
         return;
       }
       if (err instanceof ConnectorError) {
+        if (
+          err.statusCode === 402 &&
+          (err.code === 'round_budget_exceeded' ||
+            err.code === 'budget_exceeded')
+        ) {
+          sendJson(
+            res,
+            402,
+            {
+              error: err.code,
+              code: err.code,
+              message: err.message,
+              ...(err.details ?? {}),
+            },
+            cors,
+          );
+          return;
+        }
+        sendJson(
+          res,
+          err.statusCode,
+          {
+            error: err.message,
+            code: err.code,
+            ...(err.details ?? {}),
+          },
+          cors,
+        );
+        return;
+      }
+      if (err instanceof McpServerError) {
         if (
           err.statusCode === 402 &&
           (err.code === 'round_budget_exceeded' ||
@@ -4498,6 +4775,111 @@ export class ControlPlaneServer {
       ...cors,
     });
     res.end(proxyRes.body);
+  }
+
+  private async handleMcpProxyRoute(
+    req: IncomingMessage,
+    res: ServerResponse,
+    url: URL,
+    method: string,
+    serverName: string,
+    subPath: string | undefined,
+    caller: ToolProxyCaller,
+    cors: Record<string, string>,
+  ): Promise<void> {
+    const upperMethod = method.toUpperCase();
+    if (
+      upperMethod !== 'POST' &&
+      upperMethod !== 'GET' &&
+      upperMethod !== 'DELETE'
+    ) {
+      sendJson(
+        res,
+        405,
+        {
+          error: `Method ${upperMethod} is not allowed on MCP proxy`,
+          code: 'method_not_allowed',
+        },
+        cors,
+      );
+      return;
+    }
+
+    const body =
+      upperMethod === 'GET' || upperMethod === 'DELETE'
+        ? undefined
+        : await readRawBody(req);
+
+    const abortController = new AbortController();
+    const onResClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on('close', onResClose);
+
+    try {
+      const proxyRes = await this.remoteMcpServerService.proxyHttpRequest(
+        caller.tenantId,
+        serverName,
+        caller,
+        {
+          method: upperMethod,
+          subPath,
+          query: url.search,
+          headers: req.headers,
+          body,
+          signal: abortController.signal,
+        },
+      );
+
+      if (proxyRes.isStream && proxyRes.stream) {
+        res.writeHead(proxyRes.status, {
+          ...proxyRes.headers,
+          'Cache-Control':
+            proxyRes.headers['cache-control'] ?? 'no-cache, no-transform',
+          'X-Accel-Buffering': 'no',
+          ...cors,
+        });
+        const reader = proxyRes.stream.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (res.destroyed || res.writableEnded) {
+              await reader.cancel().catch(() => undefined);
+              break;
+            }
+            if (value && value.byteLength > 0) {
+              const canContinue = res.write(Buffer.from(value));
+              if (!canContinue) {
+                await new Promise<void>((resolve) =>
+                  res.once('drain', resolve),
+                );
+              }
+            }
+          }
+        } catch {
+          // Client disconnected or upstream closed stream
+        } finally {
+          reader.releaseLock();
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        }
+        return;
+      }
+
+      const outBody = proxyRes.body ?? Buffer.alloc(0);
+      res.writeHead(proxyRes.status, {
+        ...proxyRes.headers,
+        'Content-Length': String(outBody.length),
+        ...cors,
+      });
+      res.end(outBody);
+    } finally {
+      res.off('close', onResClose);
+    }
   }
 
   private buildUserBoardActor(

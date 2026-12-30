@@ -19,6 +19,10 @@ import type {
   BoardService,
 } from '../board/index.js';
 import type { CheckpointService } from '../checkpoints/index.js';
+import type {
+  RemoteMcpServerService,
+  WorkerRemoteMcpServerSpec,
+} from '../mcp-servers/index.js';
 import {
   GpuAmiNotConfiguredError,
   awsEc2HourlyRateUsd,
@@ -145,6 +149,7 @@ export interface WorkspaceBootstrapPayload {
   repos: WorkspaceBootstrapRepo[];
   git_user_name?: string;
   git_user_email?: string;
+  remote_mcp_servers?: WorkerRemoteMcpServerSpec[];
 }
 
 export interface UnpushedCommit {
@@ -807,6 +812,7 @@ export class CoordinatorEngine extends EventEmitter {
   private artifactService?: ArtifactService;
   private boardService?: BoardService;
   private checkpointService?: CheckpointService;
+  private remoteMcpServerService?: RemoteMcpServerService;
   private publicApiBaseUrl: string;
   private readonly boardTokens = new Map<string, WorkerBoardAuthContext>();
   private readonly adapterRegistry: AdapterRegistry;
@@ -915,6 +921,100 @@ export class CoordinatorEngine extends EventEmitter {
 
   setCheckpointService(service: CheckpointService): void {
     this.checkpointService = service;
+  }
+
+  setRemoteMcpServerService(service: RemoteMcpServerService): void {
+    this.remoteMcpServerService = service;
+  }
+
+  private async resolveRemoteMcpServersForWorker(
+    tenantId: string,
+    projectId?: string,
+  ): Promise<WorkerRemoteMcpServerSpec[]> {
+    if (!this.remoteMcpServerService) return [];
+    try {
+      const servers = await this.remoteMcpServerService.listServers(tenantId, {
+        projectId,
+        enabledOnly: true,
+        proxyBaseOrigin: this.publicApiBaseUrl,
+      });
+      return servers
+        .filter((s) => Boolean(s.proxy_url))
+        .map((s) => ({
+          name: s.name,
+          url: s.proxy_url!,
+          transport: s.transport,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Best-effort push of updated remote MCP server registry entries to running workers.
+   * Silently ignores 404/network errors on older worker containers that do not expose /mcp/sync.
+   */
+  async syncRemoteMcpServersToWorkers(
+    tenantId: string,
+    projectIds?: string[],
+  ): Promise<{ synced: number; skipped: number }> {
+    if (!this.remoteMcpServerService) {
+      return { synced: 0, skipped: 0 };
+    }
+    const filterSet =
+      projectIds && projectIds.length > 0 ? new Set(projectIds) : undefined;
+    const inactiveStates = new Set([
+      'stopped',
+      'failed',
+      'terminated',
+      'stopping',
+    ]);
+    let synced = 0;
+    let skipped = 0;
+
+    const tasks: Promise<void>[] = [];
+    for (const rt of this.workers.values()) {
+      if (rt.record.tenantId !== tenantId) continue;
+      if (!rt.sidecarHttpUrl || inactiveStates.has(rt.record.state)) {
+        skipped += 1;
+        continue;
+      }
+      const workerProjectId = rt.record.project_id ?? rt.record.projectId;
+      if (filterSet && (!workerProjectId || !filterSet.has(workerProjectId))) {
+        skipped += 1;
+        continue;
+      }
+      const sidecarUrl = rt.sidecarHttpUrl;
+      const sidecarToken = rt.sidecarAuthToken;
+      const boardToken = rt.boardToken;
+      tasks.push(
+        (async () => {
+          try {
+            const remoteMcpServers =
+              await this.resolveRemoteMcpServersForWorker(
+                tenantId,
+                workerProjectId,
+              );
+            await this.postSidecarJsonResponse(
+              sidecarUrl,
+              '/mcp/sync',
+              sidecarToken,
+              {
+                remote_mcp_servers: remoteMcpServers,
+                ...(boardToken ? { board_token: boardToken } : {}),
+              },
+              boardToken ? [boardToken] : undefined,
+            );
+            synced += 1;
+          } catch {
+            skipped += 1;
+          }
+        })(),
+      );
+    }
+
+    await Promise.all(tasks);
+    return { synced, skipped };
   }
 
   setBoardService(service: BoardService, publicApiBaseUrl?: string): void {
@@ -4855,8 +4955,13 @@ export class CoordinatorEngine extends EventEmitter {
           );
         }
 
-        // 2. Clone clean base repo(s) from GitHub
+        // 2. Clone clean base repo(s) from GitHub & inject enabled remote MCP proxy specs (ZERO secrets)
         const projectId = rt.record.project_id ?? rt.record.projectId;
+        const remoteMcpServers = await this.resolveRemoteMcpServersForWorker(
+          rt.record.tenantId,
+          projectId,
+        );
+        let syncedMcpViaBootstrap = false;
         if (projectId && this.resolveProjectBootstrap) {
           const bootstrap = await this.resolveProjectBootstrap(
             rt.record.tenantId,
@@ -4867,8 +4972,14 @@ export class CoordinatorEngine extends EventEmitter {
               rt.sidecarHttpUrl,
               '/workspace/bootstrap',
               rt.sidecarAuthToken,
-              bootstrap,
+              {
+                ...bootstrap,
+                ...(remoteMcpServers.length > 0
+                  ? { remote_mcp_servers: remoteMcpServers }
+                  : {}),
+              },
             );
+            syncedMcpViaBootstrap = true;
             if (!rt.explicitCwd) {
               const first = bootstrap.repos[0];
               const mountPath = first.mount_path.trim();
@@ -4890,6 +5001,18 @@ export class CoordinatorEngine extends EventEmitter {
               }
             }
           }
+        }
+        if (!syncedMcpViaBootstrap && remoteMcpServers.length > 0) {
+          await this.postSidecarJsonResponse(
+            rt.sidecarHttpUrl,
+            '/mcp/sync',
+            rt.sidecarAuthToken,
+            {
+              remote_mcp_servers: remoteMcpServers,
+              ...(rt.boardToken ? { board_token: rt.boardToken } : {}),
+            },
+            rt.boardToken ? [rt.boardToken] : undefined,
+          ).catch(() => undefined);
         }
 
         // 3. Apply snapshot bundle (state/, agent_homes/, workspace/ unpushed commits + diffs + untracked files)

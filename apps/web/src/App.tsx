@@ -70,6 +70,7 @@ import type {
   CreateCredentialInput,
   CreateProjectCheckpointInput,
   CreateProjectInput,
+  CreateRemoteMcpServerInput,
   CredentialProfileMetadata,
   CredentialProvider,
   DisplayStreamTicket,
@@ -77,6 +78,7 @@ import type {
   GitHubAccessibleRepo,
   GitHubConnectionStatus,
   ListWorkerArtifactsResponse,
+  McpServerTestResult,
   Project,
   ProjectCheckpointRecord,
   ProjectRepoMount,
@@ -85,6 +87,7 @@ import type {
   PullWorkerArtifactsDirResponse,
   InterruptWorkerResponse,
   PushWorkerResult,
+  RemoteMcpServerRecord,
   SteerWorkerResponse,
   SyncWorkerMode,
   SyncWorkerResult,
@@ -94,6 +97,7 @@ import type {
   TenantProfile,
   UpdateConnectorInput,
   UpdateProjectInput,
+  UpdateRemoteMcpServerInput,
   WorkerLogsResponse,
   WorkerRecord,
   WorkspaceBudgetUsage,
@@ -3124,6 +3128,113 @@ export const ConsoleShell: React.FC = () => {
               }}
               onFetchAudit={async (name: string, limit = 50): Promise<ConnectorAuditEntry[]> => {
                 if (apiClient) return apiClient.getConnectorAudit(name, limit);
+                return [];
+              }}
+              apiClient={apiClient}
+              onFetchMcpServers={async (): Promise<RemoteMcpServerRecord[]> => {
+                if (apiClient) return apiClient.listRemoteMcpServers();
+                return [];
+              }}
+              onCreateMcpServer={async (
+                input: CreateRemoteMcpServerInput,
+              ): Promise<RemoteMcpServerRecord> => {
+                if (apiClient) {
+                  const created = await apiClient.createRemoteMcpServer(input);
+                  notify(
+                    isZh
+                      ? `已添加外部 MCP 服务 ${created.name}。`
+                      : `Saved external MCP server ${created.name}.`,
+                  );
+                  return created;
+                }
+                notify(
+                  isZh
+                    ? `已添加外部 MCP 服务 ${input.name}（演示）。`
+                    : `Saved external MCP server ${input.name} (demo).`,
+                );
+                return {
+                  name: input.name,
+                  endpoint_url: input.endpoint_url,
+                  transport: input.transport || 'streamable-http',
+                  description: input.description,
+                  auth_scheme: input.auth_scheme || 'none',
+                  header_name: input.header_name,
+                  header_prefix: input.header_prefix,
+                  query_param: input.query_param,
+                  enabled: input.enabled ?? true,
+                  project_ids: input.project_ids ?? [],
+                  rate_limit_rpm: input.rate_limit_rpm ?? 60,
+                  daily_call_limit: input.daily_call_limit ?? 1000,
+                  calls_today: 0,
+                  cost_per_call_usd: input.cost_per_call_usd,
+                  secret_hint: input.secret ? `••••${input.secret.slice(-4)}` : undefined,
+                  proxy_url: `/mcp-proxy/${input.name}`,
+                };
+              }}
+              onUpdateMcpServer={async (
+                name: string,
+                input: UpdateRemoteMcpServerInput,
+              ): Promise<RemoteMcpServerRecord> => {
+                if (apiClient) {
+                  const updated = await apiClient.updateRemoteMcpServer(name, input);
+                  notify(
+                    isZh
+                      ? `已更新外部 MCP 服务 ${updated.name}。`
+                      : `Updated external MCP server ${updated.name}.`,
+                  );
+                  return updated;
+                }
+                notify(
+                  isZh
+                    ? `已更新外部 MCP 服务 ${name}（演示）。`
+                    : `Updated external MCP server ${name} (demo).`,
+                );
+                return {
+                  name,
+                  endpoint_url: input.endpoint_url || 'https://mcp.example.com/mcp',
+                  transport: input.transport || 'streamable-http',
+                  description: input.description,
+                  auth_scheme: input.auth_scheme || 'none',
+                  header_name: input.header_name,
+                  header_prefix: input.header_prefix,
+                  query_param: input.query_param,
+                  enabled: input.enabled ?? true,
+                  project_ids: input.project_ids ?? [],
+                  rate_limit_rpm: input.rate_limit_rpm ?? 60,
+                  daily_call_limit: input.daily_call_limit ?? 1000,
+                  calls_today: 0,
+                  cost_per_call_usd: input.cost_per_call_usd,
+                  secret_hint: input.secret ? `••••${input.secret.slice(-4)}` : undefined,
+                  proxy_url: `/mcp-proxy/${name}`,
+                };
+              }}
+              onDeleteMcpServer={async (name: string) => {
+                if (apiClient) {
+                  await apiClient.deleteRemoteMcpServer(name);
+                }
+                notify(
+                  isZh
+                    ? `已删除外部 MCP 服务 ${name}。`
+                    : `Deleted external MCP server ${name}.`,
+                );
+              }}
+              onTestMcpServer={async (name: string): Promise<McpServerTestResult> => {
+                if (apiClient) return apiClient.testRemoteMcpServer(name);
+                return {
+                  ok: true,
+                  status: 200,
+                  latency_ms: 42,
+                  protocol_version: '2025-03-26',
+                  server_info: { name, version: '1.0.0' },
+                  tools_count: 2,
+                  tool_names: ['search_docs', 'get_page'],
+                };
+              }}
+              onFetchMcpServerAudit={async (
+                name: string,
+                limit = 50,
+              ): Promise<ConnectorAuditEntry[]> => {
+                if (apiClient) return apiClient.listRemoteMcpServerAudit(name, limit);
                 return [];
               }}
             />
