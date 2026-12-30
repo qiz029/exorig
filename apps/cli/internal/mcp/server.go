@@ -857,6 +857,7 @@ func (s *Server) listTools() []toolDefinition {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 	}
+	tools = append(tools, assetToolDefinitions()...)
 	tools = append(tools, showcaseToolDefinitions()...)
 	tools = append(tools, checkpointToolDefinitions()...)
 	return append(tools, remoteMcpServerToolDefinitions()...)
@@ -986,6 +987,13 @@ func strSliceArg(m map[string]any, key string) []string {
 func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) (any, error) {
 	if strings.HasPrefix(name, "exorig_board_") {
 		return s.dispatchBoardTool(ctx, name, args)
+	}
+	if strings.HasPrefix(name, "exorig_asset_") {
+		client, _, err := s.loadWorkerClient(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return client.Asset(ctx, strings.TrimPrefix(name, "exorig_asset_"), args)
 	}
 	if strings.HasPrefix(name, "exorig_showcase_") {
 		return s.dispatchShowcaseTool(ctx, name, args)

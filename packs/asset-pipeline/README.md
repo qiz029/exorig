@@ -38,3 +38,15 @@ python3 packs/asset-pipeline/scripts/asset-pipeline.py \
   --out-dir build/asset-qa/knight \
   --max-tris 50000
 ```
+
+## Publish a library package
+
+Use a fresh output directory. The pipeline publishes every output file and records mesh metrics, preview and report roles. Passing QA publishes ready. Warnings and failures remain drafts. Include the claim flags when producing a collection goal.
+
+```sh
+python3 packs/asset-pipeline/scripts/asset-pipeline.py --input pine.blend \
+  --out-dir build/pine --max-tris 1500 --library-name Pine \
+  --library-collection Forest --claim-subject "$SUBJECT" --claim-token "$TOKEN"
+```
+
+See the [tenant library guide](../../ASSET_LIBRARY.md) for worker production, quotas and other engine formats.

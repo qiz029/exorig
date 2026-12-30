@@ -220,6 +220,32 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
     props.stateBucket.grantReadWrite(this.hubRole);
     props.loreBlobsBucket.grantReadWrite(this.hubRole);
     props.artifactsBucket.grantReadWrite(this.hubRole);
+    // Library versions must outlive the worker artifact expiration policy.
+    const assets = new s3.Bucket(this, 'AssetLibrary', {
+      encryption: s3.BucketEncryption.KMS,
+      encryptionKey: props.encryptionKey,
+      bucketKeyEnabled: true,
+      enforceSSL: true,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      lifecycleRules: [{ prefix: 'staging/', expiration: cdk.Duration.days(1) }],
+      cors: [{
+        allowedMethods: [s3.HttpMethods.GET, s3.HttpMethods.HEAD, s3.HttpMethods.PUT],
+        allowedOrigins: ['https://app.exorig.dev', 'https://*.exorig.dev', 'http://localhost:5173', 'http://127.0.0.1:5173'],
+        allowedHeaders: ['*'],
+      }],
+    });
+    const catalog = new dynamodb.Table(this, 'AssetCatalog', {
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      partitionKey: { name: 'tenant', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'key', type: dynamodb.AttributeType.STRING },
+      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      encryption: dynamodb.TableEncryption.CUSTOMER_MANAGED,
+      encryptionKey: props.encryptionKey,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    });
+    assets.grantReadWrite(this.hubRole);
+    catalog.grantReadWriteData(this.hubRole);
     props.encryptionKey.grantEncryptDecrypt(this.hubRole);
     props.eventBus.grantPutEventsTo(this.hubRole);
 
@@ -524,6 +550,8 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
       `EXORIG_WORKERS_TABLE=${props.workersTable.tableName}`,
       `EXORIG_STATE_BUCKET=${props.stateBucket.bucketName}`,
       `EXORIG_LORE_BLOBS_BUCKET=${props.loreBlobsBucket.bucketName}`,
+      `EXORIG_ASSETS_BUCKET=${assets.bucketName}`,
+      `EXORIG_ASSETS_TABLE=${catalog.tableName}`,
       `EXORIG_ARTIFACTS_BUCKET=${props.artifactsBucket.bucketName}`,
       `EXORIG_LINUX_LAUNCH_TEMPLATE_ID=${props.linuxLaunchTemplateId}`,
       `EXORIG_WINDOWS_LAUNCH_TEMPLATE_ID=${props.windowsLaunchTemplateId}`,

@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n/I18nContext';
 interface Model3DViewerProps {
   url: string;
   filename?: string;
+  embeddedOnly?: boolean;
   heightClass?: string;
 }
 
@@ -28,6 +29,7 @@ function hasWebGLSupport(): boolean {
 export const Model3DViewer: React.FC<Model3DViewerProps> = ({
   url,
   filename,
+  embeddedOnly = false,
   heightClass = 'h-[440px]',
 }) => {
   const { tx } = useI18n();
@@ -158,7 +160,14 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
           },
         };
 
-        const loader = new GLTFLoader();
+        const manager = new THREE.LoadingManager();
+        if (embeddedOnly) {
+          manager.setURLModifier((request) => {
+            if (request === url || /^(blob:|data:)/.test(request)) return request;
+            throw new Error('Library previews require an embedded GLB');
+          });
+        }
+        const loader = new GLTFLoader(manager);
         loader.setCrossOrigin('anonymous');
         loader.load(
           url,
@@ -268,7 +277,7 @@ export const Model3DViewer: React.FC<Model3DViewerProps> = ({
       liveControlsRef.current = null;
       cleanupThree?.();
     };
-  }, [url]);
+  }, [url, embeddedOnly]);
 
   return (
     <div data-testid="model-3d-viewer" className="w-full space-y-2.5">

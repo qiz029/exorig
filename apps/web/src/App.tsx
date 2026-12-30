@@ -45,6 +45,7 @@ import { LanguageToggle } from './components/LanguageToggle';
 import { LoginScreen } from './components/LoginScreen';
 import { NewProjectModal } from './components/NewProjectModal';
 import { ReposPanel } from './components/ReposPanel';
+import { AssetLibrary } from './components/AssetLibrary';
 import { ShowcaseManagerPanel } from './components/ShowcaseManagerPanel';
 import { TenantSettingsPanel } from './components/TenantSettingsPanel';
 import { WorkersGridPanel } from './components/WorkersGridPanel';
@@ -103,7 +104,7 @@ import type {
   WorkspaceBudgetUsage,
 } from './types/exorig';
 
-type ConsoleTab = 'studio' | 'board' | 'showcase' | 'connectors' | 'checkpoints' | 'repos' | 'settings';
+type ConsoleTab = 'studio' | 'board' | 'assets' | 'showcase' | 'connectors' | 'checkpoints' | 'repos' | 'settings';
 
 function nowTimeLabel(): string {
   return new Date().toISOString().slice(11, 19);
@@ -212,6 +213,7 @@ export const ConsoleShell: React.FC = () => {
     const tabLabels: Record<ConsoleTab, string> = {
       studio: tx('Studio', '工作室'),
       board: tx('Board', '任务看板'),
+      assets: tx('Assets', '素材库'),
       showcase: tx('Showcase', '公开展示'),
       repos: tx('Repos', '代码仓库'),
       connectors: tx('Connectors', '工具代理'),
@@ -2052,6 +2054,12 @@ export const ConsoleShell: React.FC = () => {
       icon: <ClipboardList className="w-4 h-4" />,
     },
     {
+      id: 'assets',
+      group: 'WORKSPACE',
+      label: tx('Assets', '素材库'),
+      icon: <Layers className="w-4 h-4" />,
+    },
+    {
       id: 'showcase',
       group: 'WORKSPACE',
       label: tx('Showcase', '公开展示'),
@@ -2767,6 +2775,8 @@ export const ConsoleShell: React.FC = () => {
               }}
             />
           )}
+
+          {activeTab === 'assets' && <AssetLibrary key={session?.user.tenant_id} client={apiClient} />}
 
           {activeTab === 'showcase' && (
             <ShowcaseManagerPanel

@@ -7,6 +7,7 @@ from pathlib import Path
 import py_compile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 PACK_DIR = Path(__file__).resolve().parent
 SCRIPT_PATH = PACK_DIR / "scripts" / "asset-pipeline.py"
@@ -111,6 +112,32 @@ class AssetPipelineTests(unittest.TestCase):
         self.assertEqual(fail_metrics["triangles"]["status"], "fail")
         self.assertEqual(fail_metrics["uv_coverage"]["status"], "fail")
         self.assertEqual(fail_metrics["missing_textures"]["status"], "fail")
+
+    def test_library_publish_uses_qa_and_preserves_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder / "input.glb"
+            source.write_bytes(b"mesh")
+            output = folder / "pkg"
+            output.mkdir()
+            audit = {"triangles": 120, "glb_bytes": 123, "uv_coverage_pct": 100}
+            (output / "blender-audit.json").write_text(json.dumps(audit))
+            with patch.object(self.mod.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                status = self.mod.main([
+                    "--input", str(source), "--out-dir", str(output),
+                    "--library-name", "House", "--library-collection", "Village",
+                    "--claim-subject", "house", "--claim-token", "token",
+                ])
+            self.assertEqual(status, 0)
+            command = run.call_args.args[0]
+            self.assertEqual(command[:3], ["exorig", "asset", "upload"])
+            package = json.loads(command[3])
+            self.assertEqual(package["source"], str(output.resolve()))
+            self.assertEqual(package["status"], "ready")
+            self.assertEqual(package["properties"]["triangles"], 120)
+            self.assertEqual(package["collection"], "Village")
+            self.assertEqual(package["token"], "token")
 
     def test_upload_command_and_contact_sheet(self) -> None:
         cmd = self.mod.build_upload_command(Path("/tmp/asset-out"), "wk-42")

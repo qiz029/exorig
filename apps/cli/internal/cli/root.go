@@ -155,6 +155,8 @@ func Execute(ctx context.Context, args []string, deps Dependencies) error {
 		cmdErr = runAccount(ctx, args[1:], deps)
 	case "showcase":
 		cmdErr = runShowcase(ctx, args[1:], deps)
+	case "asset":
+		cmdErr = runAsset(ctx, args[1:], deps)
 	case "artifact":
 		cmdErr = runArtifact(ctx, args[1:], deps)
 	case "dcv", "desktop":
@@ -217,6 +219,7 @@ Commands:
   worker extend <id> --add-minutes N   Dynamically extend a running worker's max TTL deadline (owner/foreman)
   worker resume <worker-id> [flags]    Restore worker asynchronously (--agent, --model, --effort, --auto-push-branch, --auto-push-pr)
   worker delete <worker-id> [--force]  Safely delete worker (verifies EC2 termination + EBS cleanup; blocks on unpushed commits unless --force|-f)
+  asset <action> [JSON]               Search, upload, version and download tenant asset packages
   artifact list|upload|upload-dir      List or upload artifacts to S3 (auto-auths via EXORIG_BOARD_TOKEN inside workers)
   desktop open <worker-id> [flags]     Open remote desktop session in browser (alias: dcv open)
   dcv open <worker-id> [flags]         Open remote desktop session in browser (--no-browser, --json)

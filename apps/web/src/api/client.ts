@@ -126,6 +126,13 @@ export class ExoRigApiClient {
     this.tenantId = cfg.tenantId;
   }
 
+  asset<T>(action: string, input: object = {}): Promise<T> {
+    return this.request<T>('/api/v1/assets/' + action, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  }
+
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

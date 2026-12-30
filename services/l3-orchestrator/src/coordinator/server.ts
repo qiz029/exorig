@@ -1,3 +1,4 @@
+import { AssetService } from '../assets/service.js';
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import https from 'node:https';
@@ -123,6 +124,7 @@ export interface ControlPlaneServerConfig {
   tenantService?: TenantService;
   projectService?: ProjectService;
   githubService?: GitHubService;
+  assetService?: AssetService;
   artifactService?: ArtifactService;
   boardService?: BoardService;
   checkpointService?: CheckpointService;
@@ -363,16 +365,19 @@ function estimateWorkerHourlyUsd(
   return Number((compute + osSurcharge).toFixed(4));
 }
 
-async function readRawBody(req: IncomingMessage): Promise<Buffer> {
+async function readRawBody(req: IncomingMessage, maxBytes = Infinity): Promise<Buffer> {
+  let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw new ArtifactError('Request body too large', 413);
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks);
 }
 
-async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
-  const text = (await readRawBody(req)).toString('utf8').trim();
+async function readJsonBody<T>(req: IncomingMessage, maxBytes?: number): Promise<T> {
+  const text = (await readRawBody(req, maxBytes)).toString('utf8').trim();
   if (!text) return {} as T;
   return JSON.parse(text) as T;
 }
@@ -398,6 +403,7 @@ export class ControlPlaneServer {
   private readonly tenantService?: TenantService;
   private readonly projectService?: ProjectService;
   private readonly githubService?: GitHubService;
+  private readonly assetService: AssetService;
   private readonly artifactService: ArtifactService;
   private readonly boardService: BoardService;
   private readonly checkpointService: CheckpointService;
@@ -423,6 +429,7 @@ export class ControlPlaneServer {
     this.tenantService = config.tenantService;
     this.projectService = config.projectService;
     this.githubService = config.githubService;
+    this.assetService = config.assetService ?? new AssetService();
     this.artifactService = config.artifactService ?? new ArtifactService();
     this.coordinator.setArtifactService(this.artifactService);
     this.boardService = config.boardService ?? new BoardService();
@@ -1097,6 +1104,7 @@ export class ControlPlaneServer {
       }
 
       // --- Worker / Cloud Foreman scoped opaque board token authentication (`Authorization: Bearer exb_...`) ---
+      const assetAction = method === 'POST' && path.match(/^\/api\/v1\/assets\/([a-z]+)$/)?.[1];
       const rawBearer = extractBearerToken(req);
       if (rawBearer && rawBearer.startsWith('exb_')) {
         const bound = this.coordinator.resolveBoardToken(rawBearer);
@@ -1112,6 +1120,14 @@ export class ControlPlaneServer {
           workerId: bound.workerId,
           projectId: bound.projectId,
         };
+
+        if (assetAction) {
+          const result = await this.assetService.run(
+            bound.tenantId, assetAction, await readJsonBody(req, this.assetService.bodyLimit), workerCaller,
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
 
         if (path === '/api/v1/showcase' || path.startsWith('/api/v1/showcase/')) {
           const agentCaller: ShowcaseCallerContext = {
@@ -1912,6 +1928,20 @@ export class ControlPlaneServer {
       if (method === 'GET' && path === '/api/v1/account/overview') {
         const overview = await this.buildAccountOverview(claims, tenantId);
         sendJson(res, 200, overview, cors);
+        return;
+      }
+
+      if (assetAction) {
+        const body = await readJsonBody<Record<string, unknown>>(req, this.assetService.bodyLimit);
+        if (assetAction === 'policy' || (assetAction === 'collections' && body?.name !== undefined)) {
+          if (claims.role !== 'admin' && claims.role !== 'owner') {
+            const tenant = await this.tenantService?.getTenantRecordById(tenantId);
+            if (!tenant || tenant.owner_sub !== claims.sub) {
+              throw new AuthError('Asset settings require the tenant owner or admin', 403);
+            }
+          }
+        }
+        sendJson(res, 200, await this.assetService.run(tenantId, assetAction, body), cors);
         return;
       }
 

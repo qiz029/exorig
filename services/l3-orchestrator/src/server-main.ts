@@ -1,3 +1,6 @@
+import { AssetService } from './assets/service.js';
+import { Catalog } from './assets/store.js';
+import { Blobs } from './assets/blobs.js';
 import { ArtifactService } from './artifacts/index.js';
 import {
   BoardService,
@@ -584,7 +587,17 @@ async function main(): Promise<void> {
   };
 
   const corsAllowedOrigins = parseCsvEnv(process.env.EXORIG_CORS_ORIGINS);
+  const assetBucket = process.env.EXORIG_ASSETS_BUCKET;
+  const assetTable = process.env.EXORIG_ASSETS_TABLE;
+  if (Boolean(assetBucket) !== Boolean(assetTable)) {
+    throw new Error('Configure EXORIG_ASSETS_BUCKET and EXORIG_ASSETS_TABLE together');
+  }
   const server = new ControlPlaneServer({
+    assetService: new AssetService(
+      new Catalog(assetTable || undefined, region),
+      new Blobs(assetBucket || undefined, region),
+      Boolean(assetBucket) || !useAwsRuntime,
+    ),
     coordinator,
     jwtVerifier,
     tenantService,
@@ -617,6 +630,7 @@ async function main(): Promise<void> {
       awsLinuxAmiReady,
       awsLinuxGpuAmiReady,
       workersTable: workersTable ?? 'in-memory',
+      assetsTable: assetTable || (useAwsRuntime ? 'disabled' : 'in-memory'),
       hydratedWorkers,
       autoSnapshotIntervalMinutes,
       region,

@@ -533,6 +533,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto", help="Cycles render device.")
     parser.add_argument("--skip-turntable", action="store_true", help="Skip 6-angle turntable rendering.")
     parser.add_argument("--blender-bin", default="", help="Override Blender executable path.")
+    parser.add_argument("--library-name", help="Publish the output directory to the tenant library.")
+    parser.add_argument("--library-collection", default="")
+    parser.add_argument("--claim-subject", default="")
+    parser.add_argument("--claim-token", default="")
     parser.add_argument("--upload", action="store_true", help="Upload out-dir via exorig artifact upload-dir.")
     parser.add_argument("--worker", default="", help="Worker ID for --upload.")
     parser.add_argument("--exorig-bin", default="exorig", help="Path to exorig CLI binary.")
@@ -617,6 +621,18 @@ def main(argv: list[str] | None = None) -> int:
     report_path = out_dir / "asset-report.json"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {report_path} (status={report['status']})")
+
+    if args.library_name:
+        package = {
+            "name": args.library_name, "type": "model_3d", "source": str(out_dir),
+            "collection": args.library_collection, "qa": report["status"],
+            "status": "ready" if report["status"] == "pass" else "draft",
+            "properties": {k: audit[k] for k in ("triangles", "height_m", "material_count", "uv_coverage_pct") if k in audit},
+            "roles": {"normalized.glb": "runtime", "turntable-sheet.png": "preview", "asset-report.json": "report"},
+            "provenance": {"generator": "exorig-asset-pipeline"},
+            "subject": args.claim_subject, "token": args.claim_token,
+        }
+        subprocess.run([args.exorig_bin, "asset", "upload", json.dumps(package)], check=True)
 
     if args.upload:
         if not args.worker:

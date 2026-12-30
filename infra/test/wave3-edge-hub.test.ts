@@ -104,6 +104,26 @@ function synthWave3Stacks(enableDomain: boolean) {
 describe('Wave 3: Domain, Cross-Region Certs, Web Edge & Hub Runtime (exorig.dev enabled)', () => {
   const { edgeCertsTemplate, l0Template, webEdgeTemplate, hubTemplate } = synthWave3Stacks(true);
 
+  it('retains a private asset library with expiry confined to staging and a recoverable tenant catalog', () => {
+    hubTemplate.hasResource('AWS::S3::Bucket', {
+      DeletionPolicy: 'Retain',
+      Properties: {
+        LifecycleConfiguration: { Rules: [{ Prefix: 'staging/', ExpirationInDays: 1, Status: 'Enabled' }] },
+        PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true },
+      },
+    });
+    hubTemplate.hasResourceProperties('AWS::DynamoDB::Table', {
+      KeySchema: [
+        { AttributeName: 'tenant', KeyType: 'HASH' },
+        { AttributeName: 'key', KeyType: 'RANGE' },
+      ],
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
+    });
+    const launch = JSON.stringify(hubTemplate.findResources('AWS::EC2::LaunchTemplate'));
+    expect(launch).toContain('EXORIG_ASSETS_TABLE=');
+    expect(launch).toContain('EXORIG_ASSETS_BUCKET=');
+  });
+
   it('provisions DNS-validated ACM certificate in us-east-1 covering apex, app, auth, and wildcard subdomains', () => {
     expect(edgeCertsTemplate).toBeDefined();
     edgeCertsTemplate!.hasResourceProperties('AWS::CertificateManager::Certificate', {
