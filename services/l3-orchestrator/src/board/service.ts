@@ -1638,7 +1638,9 @@ export class BoardService extends EventEmitter {
       | 'system.foreman_auto_resumed'
       | 'system.foreman_stalled_restarted'
       | 'system.foreman_alert'
-      | 'system.milestone_due',
+      | 'system.milestone_due'
+      | 'system.spot_interruption'
+      | 'system.worker_spot_recovered',
     message: string,
     opts?: {
       round?: number;

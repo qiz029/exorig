@@ -147,19 +147,7 @@ func runServe(args []string) error {
 		poller := spot.NewPoller(spot.Config{
 			OnInterruption: func(pCtx context.Context, notice spot.InterruptionNotice) error {
 				log.Printf("EC2 Spot interruption notice received: action=%s time=%s", notice.Action, notice.Time)
-				if err := executeEmergencySnapshot(pCtx, emergencySnapshotOpts{
-					Reason:           "spot-interruption",
-					TenantID:         cfg.TenantID,
-					WorkerID:         cfg.WorkerID,
-					Profile:          cfg.Profile,
-					StateDir:         cfg.StateDir,
-					Bucket:           cfg.SnapshotBucket,
-					LocalDir:         cfg.SnapshotLocalDir,
-					AWSRegion:        cfg.AWSRegion,
-					PendingActionTag: fmt.Sprintf("spot_%s", notice.Action),
-				}); err != nil {
-					log.Printf("emergency snapshot warning: %v", err)
-				}
+				handleSpotInterruption(pCtx, sidecar, cfg, notice, nil)
 				stop()
 				return nil
 			},

@@ -188,6 +188,8 @@ export type WorkerEventType =
   | 'worker_stopped'
   | 'worker_ttl_warning'
   | 'worker_ttl_extended'
+  | 'worker_spot_interruption'
+  | 'worker_spot_recovered'
   | 'foreman_alert'
   | 'queue_updated';
 

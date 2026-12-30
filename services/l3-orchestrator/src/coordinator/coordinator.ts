@@ -290,6 +290,22 @@ export interface WorkerWaitResult {
   elapsed_ms: number;
 }
 
+export interface SpotInterruptionOptions {
+  action?: string;
+  noticeTime?: string;
+  autoHeal?: boolean;
+  waitForHeal?: boolean;
+}
+
+export interface SpotInterruptionResult {
+  ok: true;
+  worker_id: string;
+  already_handling?: boolean;
+  snapshot_seq: number;
+  git_pushed: boolean;
+  auto_heal_scheduled: boolean;
+}
+
 export interface WorkerPushTarget {
   alias?: string;
   mountPath?: string;
@@ -354,6 +370,8 @@ export interface CoordinatorConfig {
   foremanStallTimeoutMs?: number;
   /** Max automatic Foreman restarts allowed in any rolling 1-hour window (default 3). */
   foremanMaxAutoRestartsPerHour?: number;
+  /** Max automatic Spot self-heals allowed per worker in any rolling 1-hour window (default 3). */
+  spotMaxAutoHealsPerHour?: number;
   acpClientFactory?: (url: string, authToken?: string) => AcpClient;
   resolveCredentialPayload?: (
     tenantId: string,
@@ -618,6 +636,9 @@ const FOREMAN_WAKEUP_PROMPT_PREFIX = '[ExoRig Foreman Wakeup]';
 const DEFAULT_FOREMAN_WAKEUP_DEBOUNCE_MS = 5_000;
 const DEFAULT_FOREMAN_STALL_TIMEOUT_MS = 20 * 60_000;
 const DEFAULT_FOREMAN_MAX_AUTO_RESTARTS_PER_HOUR = 3;
+const DEFAULT_SPOT_MAX_AUTO_HEALS_PER_HOUR = 3;
+const SPOT_CONTINUATION_PROMPT =
+  '[System Notice] Your AWS Spot machine was reclaimed and automatically migrated to a fresh machine with your workspace and session snapshot restored. Please inspect git status and current progress, then continue completing your active task.';
 
 function isActiveTurnConflictError(err: unknown): boolean {
   if (!err) return false;
@@ -679,6 +700,10 @@ interface WorkerRuntime {
   lastAutoPushAtMs?: number;
   lastActivityAtMs?: number;
   autoRestartTimestampsMs?: number[];
+  spotEvictionDetected?: boolean;
+  spotAutoHealInFlight?: boolean;
+  spotAutoHealTimestampsMs?: number[];
+  lastDispatchedPrompt?: string;
 }
 
 export interface SidecarProbeResult {
@@ -827,6 +852,7 @@ export class CoordinatorEngine extends EventEmitter {
   private readonly foremanWakeupDebounceMs: number;
   private readonly foremanStallTimeoutMs: number;
   private readonly foremanMaxAutoRestartsPerHour: number;
+  private readonly spotMaxAutoHealsPerHour: number;
   private readonly pendingForemanWakeups = new Map<
     string,
     { reasons: string[]; timer: NodeJS.Timeout }
@@ -898,6 +924,13 @@ export class CoordinatorEngine extends EventEmitter {
       Math.floor(
         config.foremanMaxAutoRestartsPerHour ??
           DEFAULT_FOREMAN_MAX_AUTO_RESTARTS_PER_HOUR,
+      ),
+    );
+    this.spotMaxAutoHealsPerHour = Math.max(
+      1,
+      Math.floor(
+        config.spotMaxAutoHealsPerHour ??
+          DEFAULT_SPOT_MAX_AUTO_HEALS_PER_HOUR,
       ),
     );
     this.acpClientFactory =
@@ -1443,6 +1476,7 @@ export class CoordinatorEngine extends EventEmitter {
   async runCostMeteringTick(nowMs = Date.now()): Promise<void> {
     for (const rt of this.workers.values()) {
       if (rt.record.state !== 'running') continue;
+      if (rt.spotAutoHealInFlight) continue;
 
       // Health check probe: after 3 consecutive failed probes (~3 min), mark unreachable
       // and stop billing immediately so dead machines never accrue phantom charges!
@@ -1485,6 +1519,11 @@ export class CoordinatorEngine extends EventEmitter {
           const failures = (rt.consecutiveHealthFailures ?? 0) + 1;
           rt.consecutiveHealthFailures = failures;
           if (failures >= UNREACHABLE_FAILURE_THRESHOLD) {
+            const hadActiveWork = Boolean(
+              rt.activeTurn ||
+                (rt.record.promptQueue?.length ?? 0) > 0 ||
+                rt.lastDispatchedPrompt,
+            );
             // Stop billing immediately (never bill phantom hours while unreachable!)
             rt.lastMeteredAtMs = undefined;
             const causeMsg = `Worker marked unreachable after ${failures} consecutive failed health probes (${failCause || 'unknown'}) — billing paused`;
@@ -1528,6 +1567,13 @@ export class CoordinatorEngine extends EventEmitter {
               await this.maybeAutoResumeForeman(rt, 'unreachable', nowMs).catch(
                 () => undefined,
               );
+            } else if (
+              rt.record.machineSpec?.pricing === 'spot' ||
+              rt.spotEvictionDetected
+            ) {
+              await this.maybeAutoHealSpotWorker(rt, 'spot_unreachable', nowMs, {
+                hadActiveWork,
+              }).catch(() => undefined);
             }
           } else {
             this.appendLog(
@@ -1917,6 +1963,396 @@ export class CoordinatorEngine extends EventEmitter {
     this.touchWorkerActivity(rt, timestampMs);
   }
 
+  async handleSpotInterruption(
+    tenantId: string,
+    workerId: string,
+    options?: SpotInterruptionOptions,
+  ): Promise<SpotInterruptionResult> {
+    const rt = this.requireWorker(tenantId, workerId);
+    if (rt.spotAutoHealInFlight) {
+      return {
+        ok: true,
+        worker_id: workerId,
+        already_handling: true,
+        snapshot_seq: rt.record.snapshotSeq ?? rt.record.latestSnapshotSeq,
+        git_pushed: false,
+        auto_heal_scheduled: false,
+      };
+    }
+
+    rt.spotEvictionDetected = true;
+    const hadActiveWork = Boolean(
+      rt.activeTurn ||
+        (rt.record.promptQueue?.length ?? 0) > 0 ||
+        rt.lastDispatchedPrompt,
+    );
+    const action = options?.action?.trim() || 'terminate';
+    const noticeTime = options?.noticeTime?.trim() || new Date().toISOString();
+
+    this.appendLog(
+      rt,
+      'hub',
+      'warn',
+      `EC2 Spot 2-minute interruption notice received (action=${action}, notice_time=${noticeTime}) — initiating emergency snapshot & migration`,
+    );
+
+    // Step 1: Emergency S3 snapshot (best-effort so recovery proceeds even if sidecar is half-dead)
+    if (rt.record.state !== 'stopped') {
+      try {
+        await this.captureSnapshot(rt, 'spot_interruption');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Emergency Spot snapshot failed (continuing recovery): ${msg}`,
+        );
+      }
+    }
+
+    // Step 2: Best-effort safe committed-only git push (never fails the webhook)
+    let gitPushed = false;
+    const projectId = rt.record.project_id ?? rt.record.projectId;
+    if (
+      rt.record.state !== 'stopped' &&
+      rt.sidecarHttpUrl &&
+      (projectId ||
+        rt.record.autoPushBranch ||
+        rt.record.auto_push_branch ||
+        this.resolveWorkerPushTarget)
+    ) {
+      try {
+        const pushRes = await this.pushWorker(tenantId, workerId, {
+          committed_only: true,
+          include_dirty: false,
+          create_pr: false,
+        });
+        gitPushed = pushRes.status === 'pushed';
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Emergency Spot committed-only git push skipped/failed (continuing recovery): ${msg}`,
+        );
+      }
+    }
+
+    // Step 3: Emit SSE + Board system event
+    const snapshotSeq = rt.record.snapshotSeq ?? rt.record.latestSnapshotSeq;
+    this.emitWorkerEvent(rt, 'worker_spot_interruption', {
+      action,
+      notice_time: noticeTime,
+      snapshot_seq: snapshotSeq,
+      git_pushed: gitPushed,
+    });
+    if (this.boardService && projectId) {
+      await this.boardService
+        .emitSystemEvent(
+          rt.record.tenantId,
+          projectId,
+          'system.spot_interruption',
+          `EC2 Spot 2-minute interruption notice received for ${workerId} (action=${action}); emergency snapshot #${snapshotSeq} saved${gitPushed ? ' and commits pushed' : ''}`,
+          {
+            round: rt.record.round,
+            data: {
+              worker_id: workerId,
+              action,
+              notice_time: noticeTime,
+              snapshot_seq: snapshotSeq,
+              git_pushed: gitPushed,
+            },
+          },
+        )
+        .catch(() => undefined);
+    }
+
+    // Step 4: Schedule automatic self-heal (or await deterministically when waitForHeal === true)
+    let autoHealScheduled = false;
+    if (options?.autoHeal !== false && rt.record.state !== 'stopped') {
+      const nowMs = Date.now();
+      const healPromise =
+        (rt.record.role ?? 'worker') === 'foreman'
+          ? this.autoHealSpotForeman(rt, nowMs)
+          : this.maybeAutoHealSpotWorker(rt, 'spot_interruption', nowMs, {
+              hadActiveWork,
+            });
+      if (options?.waitForHeal === true) {
+        autoHealScheduled = await healPromise.catch(() => false);
+      } else {
+        autoHealScheduled = true;
+        void healPromise.catch(() => undefined);
+      }
+    }
+
+    return {
+      ok: true,
+      worker_id: workerId,
+      snapshot_seq: rt.record.snapshotSeq ?? rt.record.latestSnapshotSeq,
+      git_pushed: gitPushed,
+      auto_heal_scheduled: autoHealScheduled,
+    };
+  }
+
+  private async autoHealSpotForeman(
+    rt: WorkerRuntime,
+    nowMs = Date.now(),
+  ): Promise<boolean> {
+    if ((rt.record.role ?? 'worker') !== 'foreman') return false;
+    if (rt.spotAutoHealInFlight) return false;
+    if (!this.workers.has(rt.record.workerId)) return false;
+    if (rt.record.state === 'stopped') return false;
+
+    rt.spotAutoHealInFlight = true;
+    try {
+      await this.meterWorkerUsage(rt, nowMs, true).catch(() => undefined);
+      if (rt.client) {
+        await rt.client.close().catch(() => undefined);
+        rt.client = undefined;
+      }
+      rt.activeTurn = false;
+      rt.activePrompt = undefined;
+
+      const oldMachineId = rt.record.machineId;
+      if (oldMachineId) {
+        await this.destroyMachineGracefully(oldMachineId).catch(() => undefined);
+        rt.record.machineId = undefined;
+      }
+      if (
+        rt.record.state === 'running' ||
+        rt.record.state === 'booting' ||
+        rt.record.state === 'awaiting_approval'
+      ) {
+        this.transition(rt, 'unreachable', 'spot_interruption');
+      }
+
+      const resumed = await this.maybeAutoResumeForeman(
+        rt,
+        'unreachable',
+        nowMs,
+      );
+      if (resumed) {
+        rt.spotEvictionDetected = false;
+        rt.consecutiveHealthFailures = 0;
+        const recoveryMsg = `Spot Foreman ${rt.record.workerId} recovered after spot_interruption: migrated ${oldMachineId ?? 'previous-machine'} -> ${rt.record.machineId ?? 'new-machine'} (snapshot #${rt.record.latestSnapshotSeq})`;
+        this.appendLog(rt, 'hub', 'info', recoveryMsg);
+        this.emitWorkerEvent(rt, 'worker_spot_recovered', {
+          cause: 'spot_interruption',
+          previous_machine_id: oldMachineId,
+          machine_id: rt.record.machineId,
+          snapshot_seq: rt.record.latestSnapshotSeq,
+          message: recoveryMsg,
+        });
+        const projectId = rt.record.project_id ?? rt.record.projectId;
+        if (this.boardService && projectId) {
+          await this.boardService
+            .emitSystemEvent(
+              rt.record.tenantId,
+              projectId,
+              'system.worker_spot_recovered',
+              recoveryMsg,
+              {
+                round: rt.record.round,
+                data: {
+                  worker_id: rt.record.workerId,
+                  cause: 'spot_interruption',
+                  previous_machine_id: oldMachineId,
+                  machine_id: rt.record.machineId,
+                  snapshot_seq: rt.record.latestSnapshotSeq,
+                },
+              },
+            )
+            .catch(() => undefined);
+        }
+      }
+      return resumed;
+    } finally {
+      rt.spotAutoHealInFlight = false;
+    }
+  }
+
+  private async maybeAutoHealSpotWorker(
+    rt: WorkerRuntime,
+    cause: 'spot_interruption' | 'spot_unreachable',
+    nowMs: number,
+    opts?: { hadActiveWork?: boolean },
+  ): Promise<boolean> {
+    if ((rt.record.role ?? 'worker') === 'foreman') return false;
+    if (
+      rt.record.machineSpec?.pricing !== 'spot' &&
+      !rt.spotEvictionDetected
+    ) {
+      return false;
+    }
+    if (rt.spotAutoHealInFlight) return false;
+    if (!this.workers.has(rt.record.workerId)) return false;
+    if (rt.record.state === 'stopped') return false;
+    if (
+      rt.lastStopReason === 'round_budget_exceeded' ||
+      rt.lastStopReason === 'budget_exceeded'
+    ) {
+      return false;
+    }
+
+    const deadlineMs = this.resolveWorkerDeadlineMs(rt);
+    if (Number.isFinite(deadlineMs) && nowMs >= deadlineMs) {
+      this.appendLog(
+        rt,
+        'hub',
+        'warn',
+        `Skipping Spot auto-heal for ${rt.record.workerId} (${cause}): max TTL deadline reached`,
+      );
+      return false;
+    }
+
+    const projectId = rt.record.project_id ?? rt.record.projectId;
+    if (this.boardService && projectId) {
+      try {
+        await this.boardService.assertRoundCanSpend(
+          rt.record.tenantId,
+          projectId,
+          rt.record.round,
+          0,
+        );
+      } catch {
+        this.appendLog(
+          rt,
+          'hub',
+          'warn',
+          `Skipping Spot auto-heal for ${rt.record.workerId} (${cause}): round budget exceeded`,
+        );
+        return false;
+      }
+    }
+
+    const history = (rt.spotAutoHealTimestampsMs ?? []).filter(
+      (ts) => nowMs - ts < 3_600_000,
+    );
+    if (history.length >= this.spotMaxAutoHealsPerHour) {
+      rt.spotAutoHealTimestampsMs = history;
+      this.appendLog(
+        rt,
+        'hub',
+        'error',
+        `Spot worker ${rt.record.workerId} reached max auto-heals (${this.spotMaxAutoHealsPerHour}/hr) after ${cause}; manual resume required`,
+      );
+      return false;
+    }
+
+    history.push(nowMs);
+    rt.spotAutoHealTimestampsMs = history;
+    rt.spotAutoHealInFlight = true;
+
+    try {
+      await this.meterWorkerUsage(rt, nowMs, true).catch(() => undefined);
+      if (rt.client) {
+        await rt.client.close().catch(() => undefined);
+        rt.client = undefined;
+      }
+      rt.activeTurn = false;
+      rt.activePrompt = undefined;
+
+      // Destroy doomed/dead Spot machine so resumeWorker spawns a fresh replacement across AZs
+      const oldMachineId = rt.record.machineId;
+      if (oldMachineId) {
+        await this.destroyMachineGracefully(oldMachineId).catch(() => undefined);
+        rt.record.machineId = undefined;
+      }
+
+      if (
+        rt.record.state === 'running' ||
+        rt.record.state === 'booting' ||
+        rt.record.state === 'awaiting_approval'
+      ) {
+        this.transition(rt, 'unreachable', cause);
+      }
+
+      await this.resumeWorker({
+        tenantId: rt.record.tenantId,
+        workerId: rt.record.workerId,
+        async: false,
+      });
+
+      rt.spotEvictionDetected = false;
+      rt.consecutiveHealthFailures = 0;
+
+      const newMachineId = rt.record.machineId;
+      const snapshotSeq = rt.record.snapshotSeq ?? rt.record.latestSnapshotSeq;
+      const recoveryMsg = `Spot worker ${rt.record.workerId} recovered after ${cause}: migrated ${oldMachineId ?? 'previous-machine'} -> ${newMachineId ?? 'new-machine'} (snapshot #${snapshotSeq}, heal ${history.length}/${this.spotMaxAutoHealsPerHour} this hour)`;
+      this.appendLog(rt, 'hub', 'info', recoveryMsg);
+      this.emitWorkerEvent(rt, 'worker_spot_recovered', {
+        cause,
+        previous_machine_id: oldMachineId,
+        machine_id: newMachineId,
+        snapshot_seq: snapshotSeq,
+        heal_count_1h: history.length,
+        message: recoveryMsg,
+      });
+
+      if (this.boardService && projectId) {
+        await this.boardService
+          .emitSystemEvent(
+            rt.record.tenantId,
+            projectId,
+            'system.worker_spot_recovered',
+            recoveryMsg,
+            {
+              round: rt.record.round,
+              data: {
+                worker_id: rt.record.workerId,
+                cause,
+                previous_machine_id: oldMachineId,
+                machine_id: newMachineId,
+                snapshot_seq: snapshotSeq,
+                heal_count_1h: history.length,
+              },
+            },
+          )
+          .catch(() => undefined);
+      }
+
+      // Automatic Continuation: resume active work on the replacement machine
+      if (
+        opts?.hadActiveWork &&
+        !rt.activeTurn &&
+        rt.record.state === 'running'
+      ) {
+        if ((rt.record.promptQueue?.length ?? 0) > 0) {
+          void this.drainPromptQueue(rt);
+        } else {
+          await this.promptWorker(
+            rt.record.tenantId,
+            rt.record.workerId,
+            SPOT_CONTINUATION_PROMPT,
+          ).catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.appendLog(
+              rt,
+              'hub',
+              'warn',
+              `Spot continuation prompt failed after recovery: ${msg}`,
+            );
+          });
+        }
+      }
+
+      return true;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.appendLog(
+        rt,
+        'hub',
+        'error',
+        `Spot auto-heal failed for ${rt.record.workerId} after ${cause}: ${errMsg}`,
+      );
+      return false;
+    } finally {
+      rt.spotAutoHealInFlight = false;
+    }
+  }
+
   private async maybeAutoResumeForeman(
     rt: WorkerRuntime,
     cause: 'ttl_max_exceeded' | 'unreachable' | 'stalled',
@@ -2216,6 +2652,7 @@ export class CoordinatorEngine extends EventEmitter {
       evt.type === 'note' ||
       evt.type === 'task.lease_expired' ||
       evt.type === 'system.worker_unreachable' ||
+      evt.type === 'system.spot_interruption' ||
       evt.type === 'system.budget_warning' ||
       evt.type === 'system.budget_exceeded' ||
       evt.type === 'system.ttl_warning' ||
@@ -2229,8 +2666,14 @@ export class CoordinatorEngine extends EventEmitter {
       if (rt.record.state !== 'running') continue;
       const wProject = rt.record.projectId ?? rt.record.project_id;
       if (wProject !== evt.project_id) continue;
-      // Never wake a Foreman on its own board notes!
+      // Never wake a Foreman on its own board notes or its own Spot eviction!
       if (evt.type === 'note' && evt.actor_id === `worker:${rt.record.workerId}`) {
+        continue;
+      }
+      if (
+        evt.type === 'system.spot_interruption' &&
+        evt.data?.worker_id === rt.record.workerId
+      ) {
         continue;
       }
       this.scheduleForemanWakeup(rt.record.workerId, summary);
@@ -2849,6 +3292,7 @@ export class CoordinatorEngine extends EventEmitter {
 
     rt.activeTurn = true;
     rt.activePrompt = this.buildActivePromptState(text);
+    rt.lastDispatchedPrompt = text;
     this.touchWorkerActivity(rt);
     this.emitWorkerEvent(rt, 'turn_started', {
       prompt_preview: rt.activePrompt.preview,
@@ -3311,6 +3755,7 @@ export class CoordinatorEngine extends EventEmitter {
 
         rt.activeTurn = true;
         rt.activePrompt = this.buildActivePromptState(next.prompt);
+        rt.lastDispatchedPrompt = next.prompt;
         this.emitWorkerEvent(rt, 'turn_started', {
           prompt_id: next.id,
           prompt_preview: rt.activePrompt.preview,
@@ -5202,6 +5647,7 @@ export class CoordinatorEngine extends EventEmitter {
     ) {
       rt.activeTurn = true;
       rt.activePrompt = this.buildActivePromptState(rt.record.objective);
+      rt.lastDispatchedPrompt = rt.record.objective;
       this.emitWorkerEvent(rt, 'turn_started', {
         prompt_preview: rt.activePrompt.preview,
       });

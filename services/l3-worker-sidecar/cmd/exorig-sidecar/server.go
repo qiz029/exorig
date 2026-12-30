@@ -60,6 +60,7 @@ func (s *credentialRuntimeState) Inject(p creds.Payload) (*creds.InjectedCredent
 func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 	allowed := map[string]bool{
 		"EXORIG_BOARD_API_URL":   true,
+		"EXORIG_HUB_URL":         true,
 		"EXORIG_BOARD_TOKEN":     true,
 		"EXORIG_PROJECT_ID":      true,
 		"EXORIG_WORKER_ID":       true,
@@ -81,6 +82,7 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 	var exportLines []string
 	for _, key := range []string{
 		"EXORIG_BOARD_API_URL",
+		"EXORIG_HUB_URL",
 		"EXORIG_BOARD_TOKEN",
 		"EXORIG_PROJECT_ID",
 		"EXORIG_WORKER_ID",

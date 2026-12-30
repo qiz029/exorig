@@ -1419,6 +1419,50 @@ export class ControlPlaneServer {
           return;
         }
 
+        // AWS EC2 Spot 2-minute interruption notice webhook (strictly self-scoped for both worker & foreman)
+        const workerSpotInterruptionMatch = path.match(
+          /^\/api\/v1\/workers\/([^/]+)\/spot-interruption$/,
+        );
+        if (method === 'POST' && workerSpotInterruptionMatch) {
+          const reqWorkerId = decodeURIComponent(
+            workerSpotInterruptionMatch[1],
+          );
+          if (reqWorkerId !== bound.workerId) {
+            sendJson(
+              res,
+              403,
+              {
+                error:
+                  'Worker board tokens may only report spot interruptions for their own worker_id',
+                code: 'forbidden',
+              },
+              cors,
+            );
+            return;
+          }
+          const body = await readJsonBody<{
+            action?: string;
+            notice_time?: string;
+            noticeTime?: string;
+            auto_heal?: boolean;
+            autoHeal?: boolean;
+            wait_for_heal?: boolean;
+            waitForHeal?: boolean;
+          }>(req);
+          const result = await this.coordinator.handleSpotInterruption(
+            bound.tenantId,
+            bound.workerId,
+            {
+              action: body.action,
+              noticeTime: body.noticeTime ?? body.notice_time,
+              autoHeal: body.autoHeal ?? body.auto_heal,
+              waitForHeal: body.waitForHeal ?? body.wait_for_heal,
+            },
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+
         // Cloud Foreman project-scoped SSE stream & worker management
         if (isForeman) {
           if (method === 'GET' && path === '/api/v1/events') {
@@ -3194,6 +3238,30 @@ export class ControlPlaneServer {
           const result = await this.coordinator.interruptWorker(
             tenantId,
             workerId,
+          );
+          sendJson(res, 200, result, cors);
+          return;
+        }
+
+        if (method === 'POST' && subPath === '/spot-interruption') {
+          const body = await readJsonBody<{
+            action?: string;
+            notice_time?: string;
+            noticeTime?: string;
+            auto_heal?: boolean;
+            autoHeal?: boolean;
+            wait_for_heal?: boolean;
+            waitForHeal?: boolean;
+          }>(req);
+          const result = await this.coordinator.handleSpotInterruption(
+            tenantId,
+            workerId,
+            {
+              action: body.action,
+              noticeTime: body.noticeTime ?? body.notice_time,
+              autoHeal: body.autoHeal ?? body.auto_heal,
+              waitForHeal: body.waitForHeal ?? body.wait_for_heal,
+            },
           );
           sendJson(res, 200, result, cors);
           return;
