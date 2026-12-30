@@ -1,52 +1,224 @@
-# ExoRig (`exorig`)
+<div align="center">
+  <a href="https://exorig.dev">
+    <img src="./apps/web/public/favicon.svg" alt="ExoRig" width="64" height="64" />
+  </a>
 
-Multi-tenant, layered cloud workstation infrastructure for **1 persistent Coordinator + N elastic Worker Agents**, built with a strict unidirectional five-layer architecture (`L0` through `L4`).
+  <h1>ExoRig</h1>
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design specification and architectural boundaries.
+  <p>
+    <strong>One Founder. An Army of AI Game Devs.</strong><br />
+    Autonomous cloud workstations for multi-agent engineering &amp; game-studio fleets — powered by a 24/7 Cloud Foreman, 43s self-healing AWS Spot &amp; NVIDIA L4 GPUs, zero-leak Git &amp; external MCP proxies, milestone checkpoints, and built-in <code>&lt;you&gt;.exorig.dev</code> storefronts.
+  </p>
 
-## Layered Architecture
+  <p>
+    <a href="https://exorig.dev"><img src="https://img.shields.io/badge/Website-exorig.dev-22D3EE?style=flat-square&logo=cloudflare&logoColor=070B12" alt="Website" /></a>
+    <a href="https://app.exorig.dev"><img src="https://img.shields.io/badge/Console-app.exorig.dev-0F172A?style=flat-square" alt="Console" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-34D399?style=flat-square" alt="Apache-2.0 License" /></a>
+    <img src="https://img.shields.io/badge/Stack-TypeScript_%2B_Go_%2B_AWS_CDK-38BDF8?style=flat-square" alt="TypeScript + Go + AWS CDK" />
+    <img src="https://img.shields.io/badge/MCP-Native_Stdio_%2B_Zero--Leak_Proxy-818CF8?style=flat-square" alt="MCP Ready" />
+    <img src="https://img.shields.io/badge/i18n-English_%7C_%E4%B8%AD%E6%96%87-64748B?style=flat-square" alt="EN / 中文" />
+  </p>
 
-| Layer | Directory | Language | Responsibility |
+  <p>
+    <a href="#60-second-quickstart">Quickstart</a> ·
+    <a href="#core-capabilities">Capabilities</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#external-mcp-servers">External MCP</a> ·
+    <a href="#cloud-studio-rigs">Compute Rigs</a> ·
+    <a href="./ARCHITECTURE.md">Design Spec</a>
+  </p>
+
+  <br />
+
+  <a href="https://exorig.dev">
+    <img src="./apps/web/public/landing/hero-studio-world.webp" alt="ExoRig — One-Man Army AI Game Studio Cloud Fleet" width="100%" />
+  </a>
+</div>
+
+---
+
+## Core Capabilities
+
+| Capability | What It Does |
+| :--- | :--- |
+| **Cloud Foreman & Event Board** | Run an autonomous Cloud Foreman (`--role foreman`) on a project-scoped append-only Event Board with atomic task leases, revision-pinned review approvals, exclusive binary path locks, and event-driven wakeups — no laptop required. |
+| **43s Self-Healing Spot & NVIDIA L4 GPUs** | Provision Linux CPU, NVIDIA L4 GPU (hardware Vulkan & CUDA), and Windows Virtual-Desktop GPU rigs on AWS EC2 Spot (`~60–77%` cheaper than serverless sandboxes) with automatic 43-second Spot reclamation recovery and hard per-round spend caps. |
+| **Zero-Leak Git, Secret Vault & External MCP Proxy** | Private Git credentials, external HTTP API keys, and Remote MCP Server tokens stay encrypted in AWS Secrets Manager and are injected exclusively by the Hub proxy — **never** written to worker disks, environment variables, or logs. |
+| **5–10h Milestone Checkpoints** | Curated, low-noise project milestones with cadence protection (`5h` min / `8h` target reminder), Agent Markdown explanations, bound S3 artifacts (screenshots, MP4 recordings, 3D GLB models, perf reports), side-by-side milestone image diff, and 1-click Showcase draft promotion. |
+| **Built-in Public Showcases (`<handle>.exorig.dev`)** | Every tenant gets a dynamic subdomain portfolio with album galleries, multi-platform client release downloads, devlog updates, and `draft_only` agent staging. |
+| **Bilingual Studio & Single-Binary CLI (`EN / 中文`)** | Full English & Simplified Chinese Web Console with `⌘K` Command Palette, alongside the cross-platform Go CLI (`exorig`) and built-in `exorig mcp` stdio server. |
+
+<br />
+
+<table>
+  <tr>
+    <td width="33.3%" align="center">
+      <img src="./apps/web/public/landing/asset-turntable.webp" alt="AI Asset & World Pipeline" width="100%" /><br />
+      <strong>AI Asset &amp; World Pipeline</strong><br />
+      <sub>Zero-leak external tool &amp; MCP proxies</sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="./apps/web/public/landing/gpu-shader-vfx.webp" alt="Real Cloud GPU Viewports" width="100%" /><br />
+      <strong>Real Cloud GPU Viewports</strong><br />
+      <sub>NVIDIA L4 · Hardware Vulkan &amp; CUDA</sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="./apps/web/public/landing/showcase-storefront.webp" alt="Built-in Game Storefront" width="100%" /><br />
+      <strong>Instant Storefront</strong><br />
+      <sub><code>&lt;you&gt;.exorig.dev</code> · 1-click drafts</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 60-Second Quickstart
+
+### 1. Install the `exorig` CLI
+
+```bash
+# macOS / Linux
+curl -fsSL https://exorig.dev/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://exorig.dev/install.ps1 | iex
+```
+
+### 2. Sign In & Launch a Cloud Fleet
+
+```bash
+# Authenticate via SSO Device Flow
+exorig login --device
+
+# Sync your local Claude Code / Codex subscriptions (zero secrets in LLM context)
+exorig credentials sync --provider claude-code
+exorig credentials sync --provider codex
+
+# Spawn an autonomous Cloud Foreman + GPU Worker on AWS Spot
+exorig worker spawn --project <project-id> --role foreman --agent claude-code --preset 4c8g
+exorig worker spawn --project <project-id> --agent codex --preset gpu-4c16g --ttl-max 8h
+```
+
+### 3. Connect Your Coding Agent (`exorig mcp` + Onboarding Skill)
+
+Register the built-in stdio MCP server so Claude Code, Codex, or Antigravity can orchestrate cloud machines, task boards, milestones, external MCPs, and showcases natively:
+
+```bash
+claude mcp add exorig -- exorig mcp
+```
+
+Or load the 5-step interactive agent skill directly from [`skills/exorig-setup/SKILL.md`](./skills/exorig-setup/SKILL.md) (also published at `https://exorig.dev/skill.md`).
+
+---
+
+## External MCP Servers
+
+Connect any third-party remote **Streamable HTTP** or **SSE** MCP server once (Web Console → **Connectors** or via CLI) and expose it natively to Claude Code and Codex across your cloud fleet with zero secret leakage:
+
+```bash
+# Register a public or authenticated remote MCP server (secrets stay in Hub Secrets Manager)
+exorig mcp-server add \
+  --name my-mcp \
+  --url https://mcp.example.com/mcp \
+  --auth bearer --secret-env MY_MCP_TOKEN
+
+# Verify connectivity & discover upstream tools through the Hub
+exorig mcp-server test my-mcp
+
+# Sync enabled remote MCP servers into local ~/.claude.json & ~/.codex/config.toml
+# (New cloud workers receive them automatically on boot via exorig-sidecar)
+exorig mcp-server sync
+```
+
+## Milestone Checkpoints (`5–10h` Cadence)
+
+Record high-signal shift milestones with bound screenshots, MP4 videos, 3D GLBs, and Agent Markdown explanations:
+
+```bash
+# Upload local captures/videos automatically to S3 and bind them to a milestone
+exorig checkpoint create \
+  --project <project-id> \
+  --title "Combat Phase-2 & Lighting Pass" \
+  --explanation "## Summary\n- Completed arena shaders\n- 400 automated playtest runs passed" \
+  --artifact ./captures/arena.png --caption "1080p GPU capture" \
+  --artifact ./captures/boss_fight.mp4 --caption "60fps combat loop"
+
+# Promote a verified milestone into a <you>.exorig.dev Showcase draft in one step
+exorig checkpoint promote <checkpoint-id> --project <project-id>
+```
+
+---
+
+## Architecture
+
+ExoRig enforces a **strict unidirectional five-layer architecture (`L0`–`L4`)**. Everything in `L0`–`L3`, `packages/`, and `apps/` is 100% domain-agnostic infrastructure; engine-specific toolchains and multi-agent workflows live exclusively in [`packs/`](./packs/README.md) (`L4`).
+
+```mermaid
+flowchart TB
+  User["Founder / Local Agent<br/>Web Console (app.exorig.dev) · CLI (exorig) · MCP"]
+
+  subgraph Hub["L3 · ExoRig Control Plane (Hub)"]
+    Coord["Coordinator & Cloud Foreman Wakeups"]
+    Board["Append-Only Event Board & Leases"]
+    Proxy["Zero-Leak Git, HTTP Tool & Remote MCP Proxy"]
+    Meta["Milestone Checkpoints & Public Showcase CMS"]
+  end
+
+  subgraph Compute["L1 · Elastic Cloud Fleet (AWS EC2 Spot / GPU / Modal)"]
+    W1["Cloud Foreman<br/>4c8g Spot"]
+    W2["GPU Worker<br/>NVIDIA L4 · Sidecar"]
+    W3["CPU / Win Worker<br/>Sidecar + Remote Desktop"]
+  end
+
+  subgraph Substrate["L0 · Cloud Substrate (AWS CDK)"]
+    Auth["WorkOS / Cognito OIDC & ABAC"]
+    Vault["Secrets Manager Vault & Hard Budget Caps"]
+    Store["DynamoDB · S3 Artifacts & Snapshots · CloudFront"]
+  end
+
+  Public["Public Storefront<br/>&lt;handle&gt;.exorig.dev"]
+  Ext["External APIs & Remote MCP Servers"]
+
+  User --> Hub
+  Hub --> Compute
+  Compute -->|"Short-lived token only<br/>(Zero secrets on disk)"| Proxy
+  Proxy --> Ext
+  Hub --> Substrate
+  Meta --> Public
+```
+
+### Layered Repository Layout
+
+| Layer | Directory | Stack | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **Shared Contracts** | `packages/schemas/`, `packages/contracts/`, `packages/contracts-go/` | JSON Schema, TypeScript (Zod), Go | Versioned cross-language L0–L3 schemas and types |
-| **L0 · Cloud Substrate** | `infra/l0-substrate/` | TypeScript (AWS CDK) | Multi-tenant VPC, Cognito OIDC, IAM/ABAC, S3, DynamoDB, realtime budget guard |
-| **L1 · Machine Runtime** | `infra/l1-machine-runtime/`, `infra/images/` | TypeScript (AWS CDK), Packer HCL | Pure compute provisioning (`windows`/`linux`, `headless`/`virtual-gui`), NICE DCV, idle reaper |
-| **L2 · Shared State & VCS** | `services/l2-vcs-gateway/` | Go | Binary-friendly VCS gateway (`Lore` driver), TTL lease locks, semantic checkpoints, external Git bridge |
-| **L3 · Agent Orchestration** | `services/l3-orchestrator/`, `services/l3-worker-sidecar/` | TypeScript, Go | Persistent Coordinator, ACP JSON-RPC 2.0 client/bridge, dual-track S3 worker snapshots, Spot interruption handling |
-| **User Entrypoints** | `apps/web/`, `apps/cli/` | TypeScript (React/Vite), Go | Multi-tenant Web console and single-binary `exorig` CLI sharing unified OIDC auth |
-| **L4 · Domain Packs** | `packs/` | Packer / Workflow specs | Domain-specific environment recipes and workflow packs (strictly isolated above L3) |
+| **Shared Contracts** | `packages/schemas/`, `packages/contracts/`, `packages/contracts-go/` | JSON Schema, TypeScript (Zod), Go | Versioned cross-language L0–L3 schemas & validators |
+| **L0 · Cloud Substrate** | `infra/l0-substrate/`, `infra/web-edge/` | TypeScript (AWS CDK) | Multi-tenant VPC, OIDC, IAM/ABAC, S3, DynamoDB, CloudFront wildcard `*.exorig.dev`, realtime budget guard |
+| **L1 · Machine Runtime** | `infra/l1-machine-runtime/`, `infra/images/` | TypeScript (AWS CDK), Packer, Docker | Pure compute provisioning (`linux`/`windows`, CPU/GPU), NICE DCV, idle reaper, Spot handler |
+| **L2 · Shared State & VCS** | `services/l2-vcs-gateway/` | Go | Binary-friendly VCS gateway (`Lore` driver), TTL lease locks, Git bridge |
+| **L3 · Agent Orchestration** | `services/l3-orchestrator/`, `services/l3-worker-sidecar/` | TypeScript, Go | Persistent Coordinator, Cloud Foreman, Event Board, Milestone Checkpoints, Showcase CMS, Zero-Leak Tool & Remote MCP Proxy, Sidecar daemon |
+| **User Entrypoints** | `apps/web/`, `apps/cli/` | React / Vite / Tailwind / Motion, Go | Bilingual (`EN / 中文`) Studio Console, Flagship Landing, Public Showcase Portal, single-binary `exorig` CLI & MCP server |
+| **L4 · Domain Packs** | `packs/` | Docker, Packer, Python, Workflow specs | Strictly isolated engine recipes & example studio workflows (see [`packs/README.md`](./packs/README.md)) |
 
-## Architectural Boundary Rule
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the complete system specification.
 
-`L0`–`L3`, shared contracts (`packages/`), and user entrypoints (`apps/`) are strictly domain-agnostic infrastructure primitives. Domain-specific tooling and workflow packs live exclusively in `packs/` (`L4`).
+---
 
-## Shared Contracts (`v1`)
+## Cloud Studio Rigs
 
-- **JSON Schemas**: `packages/schemas/v1/` (`index.json` catalog)
-  - `common.schema.json`
-  - `l0-substrate.schema.json`
-  - `l1-machine.schema.json`
-  - `l2-vcs.schema.json`
-  - `l3-runtime.schema.json`
-- **TypeScript + Zod**: `@exorig/contracts` in `packages/contracts/`
-- **Go**: `github.com/exorig/contracts` in `packages/contracts-go/`
+Direct AWS compute rates billed per second, with hard per-round spend caps (compute + external tools):
 
-## Agent-Native Setup (`exorig mcp` + `skills/exorig-setup`)
+| Preset | Hardware | Spot Rate | On-Demand | Typical Role |
+| :--- | :--- | :---: | :---: | :--- |
+| `4c8g` | 4 vCPU · 8 GB RAM · Linux | **`$0.07/h`** | `$0.18/h` | Cloud Foreman, PR review, QA automation |
+| `8c16g` | 8 vCPU · 16 GB RAM · Linux | **`$0.14/h`** | `$0.36/h` | Monorepo builds, gameplay & integration suites |
+| `gpu-4c16g` | 4 vCPU · 16 GB RAM · **NVIDIA L4 (24 GB VRAM)** | **`$0.32/h`** | `$0.81/h` | Hardware Vulkan/CUDA rendering, 3D assets, shaders |
+| `win-gpu-8c32g` | 8 vCPU · 32 GB RAM · **NVIDIA L4** · Windows Desktop | `—` | **`$1.35/h`** | Windows native studio & GPU visual inspection |
 
-New developers can onboard in minutes directly from Claude Code, Codex, or Antigravity using the bundled Agent Skill and single-binary CLI MCP server:
+---
 
-- **Onboarding Skill**: [`skills/exorig-setup/SKILL.md`](./skills/exorig-setup/SKILL.md) — 5-step interactive workflow covering SSO Device Flow login (`exorig login --device`), workspace bootstrap/invite redemption, zero-secret multi-account subscription sync (`exorig credentials sync`), multi-repo project mounting, and launching a first cloud agent.
-- **Built-in Stdio MCP Server**: Register `exorig mcp` with your coding agent for native tools (`exorig_status`, `exorig_sync_credential`, `exorig_create_project`, `exorig_spawn_worker`, `exorig_export_checkpoint`, etc.) — secrets are synced directly from local disk/env to the ExoRig API without ever entering LLM context.
-- **Machine-Readable CLI**: Every command in `exorig` supports `--json` for deterministic agent automation, and live visual monitoring/approvals/Remote Desktop are available at `https://app.exorig.dev`.
-
-## L4 Domain Packs (`packs/`)
-
-All engine-specific and project-specific environment recipes and multi-agent workflows live strictly in [`packs/`](./packs/README.md) and consume only L1–L3 contracts:
-
-- [`packs/env-godot-blender-win/`](./packs/env-godot-blender-win/) — Windows GPU `virtual-gui` Environment Pack (`pack.json`, Packer overlay `godot-blender-win.pkr.hcl` on top of L1's `exorig-*windows-virtual-gui-*` AMI, Godot 4.8 + Blender 5.2 + Python 3.12 + `ffmpeg` installer and Session 1 GUI smoke check).
-- [`packs/workflow-game-studio-example/`](./packs/workflow-game-studio-example/) — Workflow Pack (`workflow.json`, L2 TTL `lock-rules.yaml`, `git-bridge.yaml`, Coordinator + 4 specialized Worker prompts, and Windows Session 1 capture wrapper `scripts/run-capture-check.ps1`).
-
-## Verification Commands
+## Development & Verification
 
 ```bash
 # TypeScript typecheck across all workspaces
@@ -57,12 +229,14 @@ npm run test:contracts
 npm run test:infra
 npm run synth:infra
 npm run test:l3
+npm --prefix apps/web test
 npm run build:web
 
-# Go tests across all workspace modules (go.work)
+# Go tests across all workspace modules (CLI, Sidecar, L2 VCS Gateway, Contracts)
 npm run test:go
 ```
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](./LICENSE).
+Copyright © 2026 ExoRig Contributors.  
+Licensed under the **[Apache License, Version 2.0](./LICENSE)**.
