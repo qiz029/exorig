@@ -1310,6 +1310,7 @@ export class ExoRigApiClient {
       url: streamUrl,
       username: t.username ? String(t.username) : undefined,
       password: t.password ? String(t.password) : undefined,
+      auto_login: typeof t.auto_login === 'boolean' ? t.auto_login : Boolean(t.autoLogin),
       protocol: t.protocol ? String(t.protocol) : undefined,
       expires_at: String(t.expires_at ?? t.expiresAt ?? ''),
       max_bitrate_kbps: Number(t.max_bitrate_kbps ?? t.maxBitrateKbps ?? 12000),

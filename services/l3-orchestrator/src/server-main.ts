@@ -262,6 +262,10 @@ async function main(): Promise<void> {
       dcvGatewayBaseUrl: process.env.EXORIG_DCV_GATEWAY_URL,
       sidecarPort: resolvedSidecarPort,
       artifactsBucket: process.env.EXORIG_ARTIFACTS_BUCKET,
+      windowsSidecarDownloadUrl:
+        process.env.EXORIG_WINDOWS_SIDECAR_URL || undefined,
+      windowsCliDownloadUrl: process.env.EXORIG_WINDOWS_CLI_URL || undefined,
+      autoUpgradeWindowsDesktopOnStart: useAwsRuntime,
       waitForSidecarHealth: true,
     });
 

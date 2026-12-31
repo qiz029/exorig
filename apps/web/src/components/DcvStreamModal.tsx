@@ -119,7 +119,9 @@ export const DcvStreamModal: React.FC<DcvStreamModalProps> = ({ worker, ticket, 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
               <span className="inline-flex items-center gap-1.5 text-emerald-300">
                 <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                {tx('Live Browser Session Ready', '浏览器实时会话已就绪')}
+                {ticket.auto_login !== false
+                  ? tx('One-Click Passwordless Session Ready', '一键免密会话已就绪')
+                  : tx('Live Browser Session Ready', '浏览器实时会话已就绪')}
               </span>
               <span className="inline-flex items-center gap-1 text-slate-400">
                 <Clock className="w-3 h-3 text-cyan-400" />

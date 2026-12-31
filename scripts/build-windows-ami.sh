@@ -353,7 +353,7 @@ $dcvCfg = @{
     "storage-root" = "C:\workspace"
   }
   "security" = @{
-    "authentication" = "system"
+    "authentication" = "none"
   }
 }
 foreach ($sec in $dcvCfg.Keys) {
@@ -406,6 +406,7 @@ Write-Host "[Stage 2] Installing Git for Windows..."
 $gitProc = Start-Process -FilePath $gitExe -ArgumentList "/VERYSILENT /NORESTART /NOCANCEL /SP-" -Wait -PassThru
 if ($gitProc.ExitCode -ne 0) { throw "Git installation failed with exit code $($gitProc.ExitCode)" }
 Add-MachinePath "C:\Program Files\Git\cmd"
+[Environment]::SetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH", "C:\Program Files\Git\bin\bash.exe", "Machine")
 & "C:\Program Files\Git\cmd\git.exe" config --system http.sslBackend openssl
 
 # --- Install Node.js 22 LTS ---

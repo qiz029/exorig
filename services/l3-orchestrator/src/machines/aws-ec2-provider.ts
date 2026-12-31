@@ -74,6 +74,12 @@ export interface AwsEc2MachineProviderConfig {
   dcvGatewayBaseUrl?: string;
   sidecarPort?: number;
   artifactsBucket?: string;
+  /** Optional HTTPS URL to download latest Windows exorig-sidecar.exe on boot/upgrade. */
+  windowsSidecarDownloadUrl?: string;
+  /** Optional HTTPS URL to download latest Windows exorig.exe CLI on boot/upgrade. */
+  windowsCliDownloadUrl?: string;
+  /** When true, best-effort upgrades legacy Windows machines to passwordless DCV + AutoAdminLogon on start(). */
+  autoUpgradeWindowsDesktopOnStart?: boolean;
   /** Whether to wait for sidecar HTTP /healthz 200 on spawn & start. */
   waitForSidecarHealth?: boolean;
   /** Cold-boot /healthz readiness timeout in ms (default 300000 = 5m). */
@@ -298,10 +304,88 @@ export function generateWindowsDesktopPassword(): string {
   return chars.join('');
 }
 
+export const DEFAULT_WINDOWS_SIDECAR_URL =
+  'https://app.exorig.dev/releases/sidecar/latest/exorig-sidecar-windows-amd64.exe';
+export const DEFAULT_WINDOWS_CLI_URL =
+  'https://app.exorig.dev/releases/cli/latest/exorig-windows-amd64.exe';
+
+function buildWindowsAutoLoginAndSession1Lines(params: {
+  desktopPassword: string;
+  sidecarDownloadUrl?: string;
+  cliDownloadUrl?: string;
+}): string[] {
+  const sidecarUrl = (params.sidecarDownloadUrl ?? DEFAULT_WINDOWS_SIDECAR_URL).trim();
+  const cliUrl = (params.cliDownloadUrl ?? DEFAULT_WINDOWS_CLI_URL).trim();
+  return [
+    // Configure Windows Winlogon AutoAdminLogon into interactive graphical Session 1 as Administrator
+    '$wl = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"',
+    'Set-ItemProperty -Path $wl -Name "AutoAdminLogon" -Value "1" -Type String',
+    'Set-ItemProperty -Path $wl -Name "DefaultUserName" -Value "Administrator" -Type String',
+    `Set-ItemProperty -Path $wl -Name "DefaultPassword" -Value '${params.desktopPassword}' -Type String`,
+    'Set-ItemProperty -Path $wl -Name "DefaultDomainName" -Value $env:COMPUTERNAME -Type String',
+    'Set-ItemProperty -Path $wl -Name "ForceAutoLogon" -Value "1" -Type String',
+    '$sp = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"',
+    'Set-ItemProperty -Path $sp -Name "DisableCAD" -Value 1 -Type DWord',
+    'Set-ItemProperty -Path $sp -Name "DontDisplayLastUserName" -Value 0 -Type DWord',
+    'Set-ItemProperty -Path $sp -Name "InactivityTimeoutSecs" -Value 0 -Type DWord',
+    'New-Item -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization" -Force | Out-Null',
+    'New-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization" -Name "NoLockScreen" -Value 1 -PropertyType DWord -Force | Out-Null',
+    'New-Item -Path "HKLM:\\SOFTWARE\\Microsoft\\ServerManager" -Force | Out-Null',
+    'New-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\ServerManager" -Name "DoNotOpenServerManagerAtLogon" -Value 1 -PropertyType DWord -Force | Out-Null',
+    // Configure NICE DCV passwordless access (VPC SG restricts port 8443 strictly to Hub SG; Hub enforces JWT + tenant + 256-bit ticket)
+    'New-PSDrive -Name HKU -PSProvider Registry -Root HKEY_USERS -ErrorAction SilentlyContinue | Out-Null',
+    '$dcvSec = "HKU:\\S-1-5-18\\Software\\GSettings\\com\\nicesoftware\\dcv\\security"',
+    'New-Item -Path $dcvSec -Force | Out-Null',
+    'New-ItemProperty -Path $dcvSec -Name "authentication" -Value "none" -PropertyType String -Force | Out-Null',
+    '$dcvAuto = "HKU:\\S-1-5-18\\Software\\GSettings\\com\\nicesoftware\\dcv\\session-management\\automatic-console-session"',
+    'New-Item -Path $dcvAuto -Force | Out-Null',
+    'New-ItemProperty -Path $dcvAuto -Name "owner" -Value "Administrator" -PropertyType String -Force | Out-Null',
+    // Ensure Claude Code on Windows finds Git Bash automatically
+    'if (Test-Path "C:\\Program Files\\Git\\bin\\bash.exe") {',
+    '  [Environment]::SetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH", "C:\\Program Files\\Git\\bin\\bash.exe", "Machine")',
+    '}',
+    // Best-effort refresh of exorig-sidecar.exe & exorig.exe from ExoRig releases (keeps AMI up to date automatically)
+    ...(sidecarUrl
+      ? [
+          'try {',
+          '  $tmpSc = "C:\\Program Files\\ExoRig\\exorig-sidecar.exe.new"',
+          `  & curl.exe --ssl-no-revoke -fsSL --max-time 45 -o $tmpSc '${sidecarUrl}'`,
+          '  if ($LASTEXITCODE -eq 0 -and (Test-Path $tmpSc) -and ((Get-Item $tmpSc).Length -gt 100000)) {',
+          '    Move-Item -Path $tmpSc -Destination "C:\\Program Files\\ExoRig\\exorig-sidecar.exe" -Force',
+          '  }',
+          '} catch {}',
+        ]
+      : []),
+    ...(cliUrl
+      ? [
+          'try {',
+          '  $tmpCli = "C:\\Program Files\\ExoRig\\exorig.exe.new"',
+          `  & curl.exe --ssl-no-revoke -fsSL --max-time 45 -o $tmpCli '${cliUrl}'`,
+          '  if ($LASTEXITCODE -eq 0 -and (Test-Path $tmpCli) -and ((Get-Item $tmpCli).Length -gt 100000)) {',
+          '    Move-Item -Path $tmpCli -Destination "C:\\Program Files\\ExoRig\\exorig.exe" -Force',
+          '  }',
+          '} catch {}',
+        ]
+      : []),
+    // Run ExoRigSidecar inside interactive Session 1 as Administrator (full GPU + GUI + C:\Users\Administrator)
+    // with a 60s SYSTEM startup watchdog fallback so /healthz never stalls.
+    "$scAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"C:\\Program Files\\ExoRig\\start-sidecar.ps1\"'",
+    '$scTrigger = New-ScheduledTaskTrigger -AtLogOn -User "Administrator"',
+    '$scPrincipal = New-ScheduledTaskPrincipal -UserId "Administrator" -LogonType Interactive -RunLevel Highest',
+    '$scSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)',
+    'Register-ScheduledTask -TaskName "ExoRigSidecar" -Action $scAction -Trigger $scTrigger -Principal $scPrincipal -Settings $scSettings -Force | Out-Null',
+    "$wdAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"Start-Sleep -Seconds 60; if (-not (Get-Process -Name exorig-sidecar -ErrorAction SilentlyContinue)) { & ''C:\\Program Files\\ExoRig\\start-sidecar.ps1'' }\"'",
+    '$wdTrigger = New-ScheduledTaskTrigger -AtStartup',
+    '$wdPrincipal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest',
+    'Register-ScheduledTask -TaskName "ExoRigSidecarWatchdog" -Action $wdAction -Trigger $wdTrigger -Principal $wdPrincipal -Settings $scSettings -Force | Out-Null',
+  ];
+}
+
 /**
  * Builds EC2 `<powershell>` UserData configuring persistent sidecar auth,
- * local Administrator password for remote desktop login, optional C:\ auto-expand,
- * optional D:\ data disk initialization/mount, and startup services.
+ * local Administrator password + AutoAdminLogon into Session 1, passwordless Hub-proxied
+ * NICE DCV, latest sidecar/CLI refresh, optional C:\ auto-expand, optional D:\ data disk,
+ * and interactive Session 1 sidecar startup.
  */
 export function buildWindowsUserDataBase64(params: {
   sidecarAuthToken: string;
@@ -311,6 +395,8 @@ export function buildWindowsUserDataBase64(params: {
   workerId?: string;
   rootDiskGb?: number;
   dataDiskGb?: number;
+  sidecarDownloadUrl?: string;
+  cliDownloadUrl?: string;
 }): string {
   const expandRootLines =
     (params.rootDiskGb ?? 150) > 150
@@ -348,20 +434,35 @@ export function buildWindowsUserDataBase64(params: {
   const lines = [
     '<powershell>',
     '$ErrorActionPreference = "Continue"',
+    // Stop any pre-existing AMI sidecar task/process before updating binaries and rebooting into Session 1
+    'Stop-ScheduledTask -TaskName "ExoRigSidecar" -ErrorAction SilentlyContinue',
+    'Get-Process -Name "exorig-sidecar" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
     ...expandRootLines,
     ...mountDataDiskLines,
     'New-Item -ItemType Directory -Force -Path "C:\\ProgramData\\ExoRig" | Out-Null',
     'New-Item -ItemType Directory -Force -Path "C:\\workspace" | Out-Null',
     'New-Item -ItemType Directory -Force -Path "C:\\scratch" | Out-Null',
+    `net user Administrator '${params.desktopPassword}'`,
+    ...buildWindowsAutoLoginAndSession1Lines({
+      desktopPassword: params.desktopPassword,
+      sidecarDownloadUrl: params.sidecarDownloadUrl,
+      cliDownloadUrl: params.cliDownloadUrl,
+    }),
     '$envLines = @(',
     `  'EXORIG_SIDECAR_TOKEN=${params.sidecarAuthToken}'`,
     `  'EXORIG_SIDECAR_PORT=${params.sidecarPort}'`,
     `  'EXORIG_TENANT_ID=${params.tenantId}'`,
+    "  'EXORIG_USER_HOME=C:\\Users\\Administrator'",
     ...(params.workerId ? [`  'EXORIG_WORKER_ID=${params.workerId}'`] : []),
     ')',
     'Set-Content -Path "C:\\ProgramData\\ExoRig\\sidecar.env" -Value $envLines -Encoding UTF8',
-    `net user Administrator '${params.desktopPassword}'`,
-    'Start-Service -Name "dcvserver" -ErrorAction SilentlyContinue',
+    '$autoFlag = "C:\\ProgramData\\ExoRig\\autologon-v1.flag"',
+    'if (-not (Test-Path $autoFlag)) {',
+    '  Set-Content -Path $autoFlag -Value "1" -Encoding ASCII',
+    '  Restart-Computer -Force',
+    '  exit 0',
+    '}',
+    'Restart-Service -Name "dcvserver" -Force -ErrorAction SilentlyContinue',
     '$dcvExe = "C:\\Program Files\\NICE\\DCV\\Server\\bin\\dcv.exe"',
     'if (Test-Path $dcvExe) {',
     '  $sessions = & $dcvExe list-sessions 2>$null',
@@ -373,6 +474,36 @@ export function buildWindowsUserDataBase64(params: {
     '</powershell>',
   ];
   return Buffer.from(lines.join('\r\n'), 'utf8').toString('base64');
+}
+
+/**
+ * Builds an idempotent SSM PowerShell upgrade script for pre-existing persistent
+ * Windows instances (resumed from before passwordless DCV / Session 1 support).
+ */
+export function buildWindowsPasswordlessUpgradeScript(params: {
+  desktopPassword: string;
+  sidecarDownloadUrl?: string;
+  cliDownloadUrl?: string;
+}): string {
+  const lines = [
+    '$ErrorActionPreference = "Continue"',
+    '$autoFlag = "C:\\ProgramData\\ExoRig\\autologon-v1.flag"',
+    'if (Test-Path $autoFlag) { Write-Host "ALREADY_UPGRADED"; exit 0 }',
+    'Stop-ScheduledTask -TaskName "ExoRigSidecar" -ErrorAction SilentlyContinue',
+    'Get-Process -Name "exorig-sidecar" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+    ...buildWindowsAutoLoginAndSession1Lines(params),
+    'if (Test-Path "C:\\ProgramData\\ExoRig\\sidecar.env") {',
+    '  $cur = Get-Content -Path "C:\\ProgramData\\ExoRig\\sidecar.env" -Raw',
+    '  if ($cur -notmatch "EXORIG_USER_HOME=") {',
+    '    Add-Content -Path "C:\\ProgramData\\ExoRig\\sidecar.env" -Value "EXORIG_USER_HOME=C:\\Users\\Administrator" -Encoding UTF8',
+    '  }',
+    '}',
+    'Set-Content -Path $autoFlag -Value "1" -Encoding ASCII',
+    'Restart-Service -Name "dcvserver" -Force -ErrorAction SilentlyContinue',
+    'Start-ScheduledTask -TaskName "ExoRigSidecar" -ErrorAction SilentlyContinue',
+    'Write-Host "UPGRADED_WINDOWS_PASSWORDLESS"',
+  ];
+  return lines.join('\r\n');
 }
 
 /**
@@ -539,6 +670,8 @@ export class AwsEc2MachineProvider implements MachineProvider {
             workerId: spec.workerId,
             rootDiskGb: resolvedRootDiskGb,
             dataDiskGb: resolvedDataDisk?.sizeGb,
+            sidecarDownloadUrl: this.config.windowsSidecarDownloadUrl,
+            cliDownloadUrl: this.config.windowsCliDownloadUrl,
           })
         : spec.os === 'linux'
           ? buildLinuxUserDataBase64({
@@ -956,6 +1089,30 @@ export class AwsEc2MachineProvider implements MachineProvider {
 
     if (this.waitForSidecarHealth && sidecarHttpUrl) {
       await this.waitForHealthz(sidecarHttpUrl, this.startHealthzTimeoutMs);
+    }
+
+    // Best-effort one-time upgrade for pre-existing persistent Windows instances so they also
+    // get passwordless Hub-proxied DCV, AutoAdminLogon, CLAUDE_CODE_GIT_BASH_PATH, and latest sidecar/CLI.
+    if (
+      this.config.autoUpgradeWindowsDesktopOnStart &&
+      existing?.spec.os === 'windows' &&
+      existing.desktopPassword
+    ) {
+      const upgradeScript = buildWindowsPasswordlessUpgradeScript({
+        desktopPassword: existing.desktopPassword,
+        sidecarDownloadUrl: this.config.windowsSidecarDownloadUrl,
+        cliDownloadUrl: this.config.windowsCliDownloadUrl,
+      });
+      void this.ssm
+        .send(
+          new SendCommandCommand({
+            InstanceIds: [machineId],
+            DocumentName: 'AWS-RunPowerShellScript',
+            Parameters: { commands: upgradeScript.split('\r\n') },
+            TimeoutSeconds: 180,
+          }),
+        )
+        .catch(() => undefined);
     }
 
     const updated: MachineHandle = {

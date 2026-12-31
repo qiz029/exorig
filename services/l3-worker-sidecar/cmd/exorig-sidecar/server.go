@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,10 +31,41 @@ type credentialRuntimeState struct {
 	homeDir  string
 }
 
+func resolveEffectiveSidecarHomeDir(explicitOverride string) string {
+	if trimmed := strings.TrimSpace(explicitOverride); trimmed != "" {
+		return trimmed
+	}
+	if envHome := strings.TrimSpace(os.Getenv("EXORIG_USER_HOME")); envHome != "" {
+		return envHome
+	}
+	home, _ := os.UserHomeDir()
+	if runtime.GOOS == "windows" {
+		lower := strings.ToLower(home)
+		if home == "" || strings.Contains(lower, "systemprofile") {
+			adminHome := `C:\Users\Administrator`
+			if info, err := os.Stat(adminHome); err == nil && info.IsDir() {
+				return adminHome
+			}
+		}
+	}
+	return home
+}
+
 func newCredentialRuntimeState(homeDir string) *credentialRuntimeState {
+	resolvedHome := resolveEffectiveSidecarHomeDir(homeDir)
+	envMap := make(map[string]string)
+	// On Windows, if running under SYSTEM (systemprofile fallback), ensure agent subprocesses
+	// share C:\Users\Administrator so credentials, MCP configs, and interactive desktop shells align.
+	if runtime.GOOS == "windows" && resolvedHome != "" {
+		if sysHome, err := os.UserHomeDir(); err == nil && !strings.EqualFold(sysHome, resolvedHome) {
+			envMap["USERPROFILE"] = resolvedHome
+			envMap["HOME"] = resolvedHome
+			envMap["CODEX_HOME"] = filepath.Join(resolvedHome, ".codex")
+		}
+	}
 	return &credentialRuntimeState{
-		envMap:  make(map[string]string),
-		homeDir: homeDir,
+		envMap:  envMap,
+		homeDir: resolvedHome,
 	}
 }
 
@@ -80,6 +112,7 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 		keys = append(keys, key)
 	}
 	var exportLines []string
+	var psLines []string
 	for _, key := range []string{
 		"EXORIG_BOARD_API_URL",
 		"EXORIG_HUB_URL",
@@ -93,6 +126,8 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 		if val, ok := s.envMap[key]; ok && val != "" {
 			escaped := strings.ReplaceAll(val, "'", "'\"'\"'")
 			exportLines = append(exportLines, fmt.Sprintf("export %s='%s'", key, escaped))
+			psEscaped := strings.ReplaceAll(val, "'", "''")
+			psLines = append(psLines, fmt.Sprintf("$env:%s = '%s'", key, psEscaped))
 		}
 	}
 	homeDir := s.homeDir
@@ -101,13 +136,19 @@ func (s *credentialRuntimeState) SetBoardEnv(env map[string]string) []string {
 	if len(keys) > 0 && len(exportLines) > 0 {
 		content := strings.Join(exportLines, "\n") + "\n"
 		// Best-effort persist for login/interactive shells inside container (ignore permission errors)
-		_ = os.WriteFile("/etc/profile.d/exorig-board.sh", []byte(content), 0o600)
+		if runtime.GOOS != "windows" {
+			_ = os.WriteFile("/etc/profile.d/exorig-board.sh", []byte(content), 0o600)
+		}
 		targetHome := homeDir
 		if targetHome == "" {
 			targetHome, _ = os.UserHomeDir()
 		}
 		if targetHome != "" {
 			_ = os.WriteFile(filepath.Join(targetHome, ".exorig-board.env"), []byte(content), 0o600)
+			if runtime.GOOS == "windows" && len(psLines) > 0 {
+				psContent := strings.Join(psLines, "\r\n") + "\r\n"
+				_ = os.WriteFile(filepath.Join(targetHome, ".exorig-board.ps1"), []byte(psContent), 0o600)
+			}
 		}
 	}
 	return keys

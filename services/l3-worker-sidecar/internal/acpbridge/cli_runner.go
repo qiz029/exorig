@@ -838,7 +838,8 @@ func (b *Bridge) handleNativePrompt(
 	sess.updatedAt = time.Now().UTC()
 	sess.mu.Unlock()
 
-	cmd := exec.CommandContext(jobCtx, spec.Executable, spec.Args...)
+	execBin, execArgs := resolvePlatformCommand(spec.Executable, spec.Args)
+	cmd := exec.CommandContext(jobCtx, execBin, execArgs...)
 	configureProcessGroup(cmd)
 	if cwd != "" {
 		cmd.Dir = cwd
@@ -1055,6 +1056,9 @@ func (b *Bridge) composeSubprocessEnv(base []string, staticInjected *creds.Injec
 	}
 	if b.cfg.ExtraEnvProvider != nil {
 		env = append(env, b.cfg.ExtraEnvProvider()...)
+	}
+	if defaults := platformDefaultEnv(env); len(defaults) > 0 {
+		env = append(env, defaults...)
 	}
 	return env
 }

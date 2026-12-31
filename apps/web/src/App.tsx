@@ -1052,17 +1052,43 @@ export const ConsoleShell: React.FC = () => {
 
   const handleOpenDesktop = async (worker: WorkerRecord) => {
     if (apiClient) {
+      // Open tab synchronously inside click handler so browser popup blockers never block 1-click desktop launch.
+      const popup = typeof window !== 'undefined' ? window.open('about:blank', '_blank') : null;
+      if (popup) {
+        try {
+          popup.opener = null;
+        } catch {
+          // Ignore cross-origin opener restrictions
+        }
+      }
       try {
         const ticket = await apiClient.requestDesktopSession(worker.worker_id);
+        const targetUrl = ticket.url || ticket.stream_url;
+        if (ticket.auto_login !== false && popup && !popup.closed && targetUrl) {
+          popup.location.replace(targetUrl);
+          notify(
+            tx(
+              `Opened ${worker.name} remote desktop (one-click passwordless)`,
+              `已一键免密打开 ${worker.name} 远程桌面`,
+            ),
+          );
+          return;
+        }
+        if (popup && !popup.closed) {
+          popup.close();
+        }
         setDcvState({ worker, ticket });
         return;
       } catch (err: unknown) {
+        if (popup && !popup.closed) {
+          popup.close();
+        }
         notify(err instanceof Error ? err.message : tx('Failed to open remote desktop', '打开远程桌面失败'));
         return;
       }
     }
 
-    const demoExpires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const demoExpires = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
     const demoUrl = `https://api.exorig.dev/dcv/demo-${worker.worker_id}/`;
     const demoTicket: DisplayStreamTicket = {
       worker_id: worker.worker_id,
@@ -1071,6 +1097,7 @@ export const ConsoleShell: React.FC = () => {
       url: demoUrl,
       username: 'Administrator',
       password: 'ExoRig-Demo-Session!',
+      auto_login: true,
       protocol: 'remote-desktop',
       expires_at: demoExpires,
       max_bitrate_kbps: 12000,

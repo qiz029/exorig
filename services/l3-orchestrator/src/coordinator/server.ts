@@ -679,7 +679,7 @@ export class ControlPlaneServer {
     this.connectorService.setBudgetHooks(sharedToolBudgetHooks);
     this.remoteMcpServerService.setBudgetHooks(sharedToolBudgetHooks);
     this.dcvPort = config.dcvPort ?? 8443;
-    this.dcvTicketTtlMs = config.dcvTicketTtlMs ?? 30 * 60_000;
+    this.dcvTicketTtlMs = config.dcvTicketTtlMs ?? 8 * 60 * 60_000;
     this.corsAllowedOrigins = new Set(
       config.corsAllowedOrigins ?? [
         'https://app.exorig.dev',
@@ -3658,28 +3658,49 @@ export class ControlPlaneServer {
         if (method === 'POST' && subPath === '/desktop-session') {
           const target = this.coordinator.getDesktopTarget(tenantId, workerId);
           this.pruneExpiredDcvTickets();
-          const ticket = crypto.randomBytes(32).toString('hex');
-          const expiresAtMs = Date.now() + this.dcvTicketTtlMs;
-          const entry: DcvTicketEntry = {
-            ticket,
-            tenantId,
-            workerId,
-            machineId: target.machineId,
-            privateIp: target.privateIp,
-            dcvPort: this.dcvPort,
-            username: target.username,
-            password: target.password,
-            expiresAtMs,
-          };
-          this.dcvTickets.set(ticket, entry);
+          const nowMs = Date.now();
+          const expiresAtMs = nowMs + this.dcvTicketTtlMs;
+          // Reuse an active ticket for the same (tenantId, workerId, privateIp) and slide its expiry
+          // so browser DCV sessions/cookies survive re-opening without re-authentication churn.
+          let entry: DcvTicketEntry | undefined;
+          for (const existing of this.dcvTickets.values()) {
+            if (
+              existing.tenantId === tenantId &&
+              existing.workerId === workerId &&
+              existing.privateIp === target.privateIp &&
+              existing.expiresAtMs > nowMs
+            ) {
+              existing.expiresAtMs = expiresAtMs;
+              existing.username = target.username;
+              existing.password = target.password;
+              entry = existing;
+              break;
+            }
+          }
+          if (!entry) {
+            const ticket = crypto.randomBytes(32).toString('hex');
+            entry = {
+              ticket,
+              tenantId,
+              workerId,
+              machineId: target.machineId,
+              privateIp: target.privateIp,
+              dcvPort: this.dcvPort,
+              username: target.username,
+              password: target.password,
+              expiresAtMs,
+            };
+            this.dcvTickets.set(ticket, entry);
+          }
           const publicBase = this.resolvePublicApiBase(req);
           sendJson(
             res,
             200,
             {
-              url: `${publicBase}/dcv/${ticket}/`,
+              url: `${publicBase}/dcv/${entry.ticket}/`,
               username: entry.username,
               password: entry.password,
+              auto_login: true,
               expires_at: new Date(expiresAtMs).toISOString(),
               protocol: 'nice-dcv',
               machine_id: entry.machineId,

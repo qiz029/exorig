@@ -222,6 +222,7 @@ export interface DisplayStreamTicket {
   url?: string;
   username?: string;
   password?: string;
+  auto_login?: boolean;
   protocol?: string;
   expires_at: string;
   max_bitrate_kbps: number;

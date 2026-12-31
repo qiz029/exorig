@@ -26,3 +26,11 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	}
 	cmd.WaitDelay = 2500 * time.Millisecond
 }
+
+func resolvePlatformCommand(executable string, args []string) (string, []string) {
+	return executable, args
+}
+
+func platformDefaultEnv(_ []string) []string {
+	return nil
+}
