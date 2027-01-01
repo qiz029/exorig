@@ -610,7 +610,7 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
     os: initialPreset.os,
     compute: initialPreset.compute,
     display: initialPreset.display,
-    pricing: 'on-demand',
+    pricing: initialIsDesktop ? 'on-demand' : 'spot',
     image_id: '',
     vcpu: initialPreset.vcpu,
     memory_gb: initialPreset.memory_gb,
@@ -753,20 +753,23 @@ export const WorkersGridPanel: React.FC<WorkersGridPanelProps> = ({
   const selectPreset = (presetId: MachinePreset) => {
     const p = findPresetCard(presetId);
     const desktop = isWindowsDesktopPreset(p.id);
-    setSpawnForm((prev) => ({
-      ...prev,
-      preset: p.id,
-      os: p.os,
-      compute: p.compute,
-      display: p.display,
-      vcpu: p.vcpu,
-      memory_gb: p.memory_gb,
-      pricing: p.spotSupported ? prev.pricing : 'on-demand',
-      root_disk_gb: desktop ? prev.root_disk_gb || 150 : undefined,
-      data_disk_gb: desktop ? prev.data_disk_gb ?? 0 : 0,
-      data_disk_type: desktop ? prev.data_disk_type ?? 'st1' : 'st1',
-      scratch_nvme: p.scratch_nvme,
-    }));
+    setSpawnForm((prev) => {
+      const prevDesktop = isWindowsDesktopPreset(prev.preset ?? '4c8g');
+      return {
+        ...prev,
+        preset: p.id,
+        os: p.os,
+        compute: p.compute,
+        display: p.display,
+        vcpu: p.vcpu,
+        memory_gb: p.memory_gb,
+        pricing: p.spotSupported ? (prevDesktop ? 'spot' : prev.pricing) : 'on-demand',
+        root_disk_gb: desktop ? prev.root_disk_gb || 150 : undefined,
+        data_disk_gb: desktop ? prev.data_disk_gb ?? 0 : 0,
+        data_disk_type: desktop ? prev.data_disk_type ?? 'st1' : 'st1',
+        scratch_nvme: p.scratch_nvme,
+      };
+    });
   };
 
   const openSwitchModal = (worker: WorkerRecord) => {

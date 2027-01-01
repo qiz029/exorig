@@ -502,7 +502,7 @@ export class ExorigHubRuntimeStack extends cdk.Stack {
 
     const authProvider: HubAuthProvider = props.authProvider ?? 'cognito';
     const tenantMode: HubTenantMode = props.tenantMode ?? 'invite';
-    const machineProvider: HubMachineProvider = props.machineProvider ?? 'hybrid';
+    const machineProvider: HubMachineProvider = props.machineProvider ?? 'aws-ec2';
     const modalSecretId = props.modalSecretId ?? 'exorig/platform/modal';
     const githubAppSecretId = props.githubAppSecretId ?? 'exorig/platform/github-app';
     const awsGpuQuotaVcpus = props.awsGpuQuotaVcpus ?? 0;

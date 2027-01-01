@@ -142,18 +142,39 @@ describe('Wave 28.1 Named Machine Presets & Spot Toggle', () => {
       expect(card).toBeDefined();
     }
 
-    // Select 8c16g and toggle Spot (-60%)
+    // Select 8c16g — Linux presets default to Spot (-60%) ON
     const card8c16g = findElements(tree, (el) => el.props['data-testid'] === 'preset-card-8c16g')[0];
     (card8c16g.props.onClick as () => void)();
     tree = harness.render();
 
-    const spotToggle = findElements(tree, (el) => el.props['data-testid'] === 'spot-pricing-toggle')[0];
+    let spotToggle = findElements(tree, (el) => el.props['data-testid'] === 'spot-pricing-toggle')[0];
     expect(spotToggle).toBeDefined();
-    expect(textContentOf(spotToggle)).toContain('Spot (-60%)');
+    expect(textContentOf(spotToggle)).toContain('Spot (-60%) ON');
+    expect(textContentOf(tree)).toContain('~$0.14/h');
+
+    // Toggling Spot off switches to On-Demand ($0.36/h), and toggling back on restores Spot (~$0.14/h)
     (spotToggle.props.onClick as () => void)();
     tree = harness.render();
+    expect(textContentOf(tree)).toContain('$0.36/h');
 
+    spotToggle = findElements(tree, (el) => el.props['data-testid'] === 'spot-pricing-toggle')[0];
+    (spotToggle.props.onClick as () => void)();
+    tree = harness.render();
     expect(textContentOf(tree)).toContain('~$0.14/h');
+
+    // Switching to Windows GPU 8c32g resets pricing to on-demand and hides Spot toggle
+    const winCard = findElements(tree, (el) => el.props['data-testid'] === 'preset-card-win-gpu-8c32g')[0];
+    (winCard.props.onClick as () => void)();
+    tree = harness.render();
+    expect(findElements(tree, (el) => el.props['data-testid'] === 'spot-pricing-toggle')).toHaveLength(0);
+
+    // Switching back from Windows to a Linux preset restores Spot default
+    const backTo8c = findElements(tree, (el) => el.props['data-testid'] === 'preset-card-8c16g')[0];
+    (backTo8c.props.onClick as () => void)();
+    tree = harness.render();
+    const restoredSpot = findElements(tree, (el) => el.props['data-testid'] === 'spot-pricing-toggle')[0];
+    expect(restoredSpot).toBeDefined();
+    expect(textContentOf(restoredSpot)).toContain('Spot (-60%) ON');
 
     const spawnForm = findElements(
       tree,
@@ -174,13 +195,6 @@ describe('Wave 28.1 Named Machine Presets & Spot Toggle', () => {
         pricing: 'spot',
       }),
     );
-
-    // Switching to Windows GPU 8c32g resets pricing to on-demand and hides Spot toggle
-    const winCard = findElements(tree, (el) => el.props['data-testid'] === 'preset-card-win-gpu-8c32g')[0];
-    (winCard.props.onClick as () => void)();
-    tree = harness.render();
-
-    expect(findElements(tree, (el) => el.props['data-testid'] === 'spot-pricing-toggle')).toHaveLength(0);
     harness.unmount();
   });
 });

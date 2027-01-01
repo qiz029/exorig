@@ -53,7 +53,7 @@ const oidcJwksUrl = app.node.tryGetContext('oidcJwksUrl') as string | undefined;
 const oidcClientIds = app.node.tryGetContext('oidcClientIds') as string | undefined;
 
 const rawMachineProvider =
-  (app.node.tryGetContext('machineProvider') as string | undefined) ?? 'hybrid';
+  (app.node.tryGetContext('machineProvider') as string | undefined) ?? 'aws-ec2';
 if (
   rawMachineProvider !== 'hybrid' &&
   rawMachineProvider !== 'modal' &&

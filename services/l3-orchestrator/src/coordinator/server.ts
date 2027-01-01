@@ -327,12 +327,19 @@ function normalizeMachineSpec(
   const provider = input.provider ?? overrides?.provider;
   const workerId = input.workerId ?? input.worker_id;
 
+  const defaultPricing =
+    os === 'windows' || display === 'virtual-gui' ? 'on-demand' : 'spot';
+  const pricing =
+    input.pricing === 'spot' || input.pricing === 'on-demand'
+      ? input.pricing
+      : defaultPricing;
+
   return {
     os,
     compute: input.compute ?? 'cpu-small',
     display,
     scratchNvme: Boolean(input.scratchNvme ?? input.scratch_nvme ?? false),
-    pricing: input.pricing === 'spot' ? 'spot' : 'on-demand',
+    pricing,
     ...(provider ? { provider } : {}),
     imageId: rawImageId,
     ...(vcpu !== undefined ? { vcpu } : {}),

@@ -95,12 +95,13 @@ func TestCLIWave281NamedPresetsSpotShorthandAndPresetsCommand(t *testing.T) {
 	}{
 		{[]string{"worker", "spawn", "--preset", "4c8g", "--spot", "--no-wait"}, "linux", "cpu-small", "headless", 4, 8, "spot"},
 		{[]string{"worker", "spawn", "--preset", "8C16G", "--spot", "--no-wait"}, "linux", "cpu-large", "headless", 8, 16, "spot"},
-		{[]string{"worker", "spawn", "--preset", "16c32g", "--no-wait"}, "linux", "cpu-large", "headless", 16, 32, "on-demand"},
-		{[]string{"worker", "spawn", "--preset", "gpu-4c16g", "--no-wait"}, "linux", "gpu-l4", "headless", 4, 16, "on-demand"},
+		{[]string{"worker", "spawn", "--preset", "16c32g", "--no-wait"}, "linux", "cpu-large", "headless", 16, 32, "spot"},
+		{[]string{"worker", "spawn", "--preset", "gpu-4c16g", "--no-wait"}, "linux", "gpu-l4", "headless", 4, 16, "spot"},
+		{[]string{"worker", "spawn", "--preset", "gpu-4c16g", "--pricing", "on-demand", "--no-wait"}, "linux", "gpu-l4", "headless", 4, 16, "on-demand"},
 		{[]string{"worker", "spawn", "--preset", "gpu-8c32g", "--spot", "--no-wait"}, "linux", "gpu-l4", "headless", 8, 32, "spot"},
 		{[]string{"worker", "spawn", "--preset", "win-gpu-8c32g", "--no-wait"}, "windows", "gpu-l4", "virtual-gui", 8, 32, "on-demand"},
-		{[]string{"worker", "spawn", "--preset", "code-cpu", "--no-wait"}, "linux", "cpu-small", "headless", 4, 8, "on-demand"},
-		{[]string{"worker", "spawn", "--preset", "gpu-render", "--no-wait"}, "linux", "gpu-l4", "headless", 4, 16, "on-demand"},
+		{[]string{"worker", "spawn", "--preset", "code-cpu", "--no-wait"}, "linux", "cpu-small", "headless", 4, 8, "spot"},
+		{[]string{"worker", "spawn", "--preset", "gpu-render", "--no-wait"}, "linux", "gpu-l4", "headless", 4, 16, "spot"},
 		{[]string{"worker", "spawn", "--preset", "desktop-gpu", "--no-wait"}, "windows", "gpu-l4", "virtual-gui", 8, 32, "on-demand"},
 	}
 

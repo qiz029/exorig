@@ -107,7 +107,7 @@ services:
       EXORIG_DCV_GATEWAY_URL: "${EXORIG_DCV_GATEWAY_URL:-https://dcv.exorig.dev:8443}"
       EXORIG_DCV_CONFIG_PARAM: "${EXORIG_DCV_CONFIG_PARAM:-/exorig/l1/dcv/config}"
       EXORIG_CORS_ORIGINS: "${EXORIG_CORS_ORIGINS:-https://app.exorig.dev,http://localhost:5173}"
-      EXORIG_MACHINE_PROVIDER: "${EXORIG_MACHINE_PROVIDER:-hybrid}"
+      EXORIG_MACHINE_PROVIDER: "${EXORIG_MACHINE_PROVIDER:-aws-ec2}"
       EXORIG_MODAL_SECRET_ID: "${EXORIG_MODAL_SECRET_ID:-exorig/platform/modal}"
       EXORIG_GITHUB_APP_SECRET_ID: "${EXORIG_GITHUB_APP_SECRET_ID:-exorig/platform/github-app}"
       EXORIG_AWS_GPU_QUOTA_VCPUS: "${EXORIG_AWS_GPU_QUOTA_VCPUS:-0}"

@@ -931,7 +931,7 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 	osName := fs.String("os", "", "Machine OS: windows|linux")
 	compute := fs.String("compute", "", "Compute tier: cpu-small|cpu-large|gpu-l4|gpu-a10g")
 	display := fs.String("display", "", "Display mode: headless|virtual-gui")
-	pricing := fs.String("pricing", "", "Pricing mode: on-demand|spot (default: on-demand)")
+	pricing := fs.String("pricing", "", "Pricing mode: spot|on-demand (default: spot on Linux, on-demand on Windows)")
 	spot := fs.Bool("spot", false, "Shorthand for --pricing spot (~60% cheaper on Linux presets)")
 	name := fs.String("name", "", "Optional worker name")
 	imageRef := fs.String("image", "", "Optional custom container/environment image reference (e.g. ECR or registry tag)")
@@ -1004,7 +1004,11 @@ func runWorkerSpawn(ctx context.Context, args []string, deps Dependencies) error
 		resolvedPricing = "spot"
 	}
 	if resolvedPricing == "" {
-		resolvedPricing = "on-demand"
+		if resolvedOS == "windows" || resolvedDisplay == "virtual-gui" {
+			resolvedPricing = "on-demand"
+		} else {
+			resolvedPricing = "spot"
+		}
 	}
 
 	if err := validateEnum("--agent", *agent, validAgents); err != nil {

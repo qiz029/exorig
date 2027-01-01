@@ -777,7 +777,28 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
     );
 
     try {
-      // Spawn without explicit pricing -> must default to 'on-demand'
+      // Spawn Linux without explicit pricing -> must default to 'spot'
+      const defaultSpotRes = await fetch(`${url}/api/v1/workers`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workerId: 'wrk-default-spot',
+          agentProfile: 'claude-code',
+          machineSpec: {
+            os: 'linux',
+            compute: 'cpu-large',
+            display: 'headless',
+          },
+          objective: '',
+        }),
+      });
+      assert.equal(defaultSpotRes.status, 201);
+      assert.equal(spawnedSpecs[0].pricing, 'spot');
+
+      // Spawn On-Demand Linux worker so stop() preserves stopped EC2 + machineId until DELETE
       const spawnRes = await fetch(`${url}/api/v1/workers`, {
         method: 'POST',
         headers: {
@@ -791,14 +812,15 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
             os: 'linux',
             compute: 'cpu-large',
             display: 'headless',
+            pricing: 'on-demand',
           },
           objective: '',
         }),
       });
       assert.equal(spawnRes.status, 201);
-      assert.equal(spawnedSpecs[0].pricing, 'on-demand');
+      assert.equal(spawnedSpecs[1].pricing, 'on-demand');
 
-      // Stop worker first (EC2 stays stopped with EBS + machineId preserved)
+      // Stop worker first (On-Demand EC2 stays stopped with EBS + machineId preserved)
       const stopRes = await fetch(
         `${url}/api/v1/workers/wrk-stopped-destroy/stop`,
         {
@@ -817,7 +839,7 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
         'wrk-stopped-destroy',
       );
       assert.equal(stoppedWorker?.state, 'stopped');
-      assert.equal(stoppedWorker?.machineId, 'i-0stoppedcleanup1');
+      assert.equal(stoppedWorker?.machineId, 'i-0stoppedcleanup2');
 
       // 3. DELETE /api/v1/workers/:id on already-stopped worker MUST terminate the stopped EC2 instance!
       const delRes = await fetch(
@@ -828,7 +850,7 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
         },
       );
       assert.equal(delRes.status, 200);
-      assert.deepEqual(destroyedMachineIds, ['i-0stoppedcleanup1']);
+      assert.deepEqual(destroyedMachineIds, ['i-0stoppedcleanup2']);
       assert.equal(
         coordinator.getWorker('tnt-w261', 'wrk-stopped-destroy'),
         undefined,
@@ -846,8 +868,8 @@ describe('Wave 26: AWS Linux EC2 Cost Optimization, Modal 3x Pricing/vCPU & Reli
       throwNotFoundOnNextDestroy = true;
       await coordinator.destroyWorker('tnt-w261', 'wrk-already-gone');
       assert.deepEqual(destroyedMachineIds, [
-        'i-0stoppedcleanup1',
         'i-0stoppedcleanup2',
+        'i-0stoppedcleanup3',
       ]);
       assert.equal(
         coordinator.getWorker('tnt-w261', 'wrk-already-gone'),

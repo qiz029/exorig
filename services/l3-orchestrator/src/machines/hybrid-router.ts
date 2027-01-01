@@ -320,9 +320,16 @@ export class HybridMachineRouter implements MachineProvider {
     spec: MachineSpec,
     hooks?: SpawnHooks,
   ): Promise<MachineHandle> {
+    const defaultPricing =
+      spec.os === 'windows' || spec.display === 'virtual-gui'
+        ? 'on-demand'
+        : 'spot';
     const normalizedSpec: MachineSpec = {
       ...spec,
-      pricing: spec.pricing === 'spot' ? 'spot' : 'on-demand',
+      pricing:
+        spec.pricing === 'spot' || spec.pricing === 'on-demand'
+          ? spec.pricing
+          : defaultPricing,
     };
     const decision = this.decideRoute(normalizedSpec);
     const requested = normalizedSpec.provider ?? 'auto';

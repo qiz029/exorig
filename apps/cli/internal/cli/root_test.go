@@ -1591,15 +1591,15 @@ func TestCLIDesktopGPUPricingDefaultAndStatusApiV1FractionalSeconds(t *testing.T
 	if _, err := run("worker", "spawn", "--preset", "desktop-gpu", "--no-wait"); err != nil {
 		t.Fatalf("desktop-gpu spawn failed: %v", err)
 	}
-	// 2. code-cpu preset defaults pricing -> on-demand (Wave 26.1)
+	// 2. code-cpu (Linux) preset defaults pricing -> spot
 	if _, err := run("worker", "spawn", "--preset", "code-cpu", "--no-wait"); err != nil {
 		t.Fatalf("code-cpu spawn failed: %v", err)
 	}
-	// 3. explicit --pricing spot is still honored
-	if _, err := run("worker", "spawn", "--preset", "desktop-gpu", "--pricing", "spot", "--no-wait"); err != nil {
-		t.Fatalf("desktop-gpu explicit spot spawn failed: %v", err)
+	// 3. explicit --pricing on-demand on Linux is still honored
+	if _, err := run("worker", "spawn", "--preset", "code-cpu", "--pricing", "on-demand", "--no-wait"); err != nil {
+		t.Fatalf("code-cpu explicit on-demand spawn failed: %v", err)
 	}
-	if len(capturedPricings) != 3 || capturedPricings[0] != "on-demand" || capturedPricings[1] != "on-demand" || capturedPricings[2] != "spot" {
+	if len(capturedPricings) != 3 || capturedPricings[0] != "on-demand" || capturedPricings[1] != "spot" || capturedPricings[2] != "on-demand" {
 		t.Fatalf("unexpected pricing resolution sequence: %v", capturedPricings)
 	}
 

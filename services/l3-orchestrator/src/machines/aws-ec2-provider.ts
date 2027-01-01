@@ -651,7 +651,8 @@ export class AwsEc2MachineProvider implements MachineProvider {
       this.windowsRootVolumeGb,
     );
     const resolvedDataDisk = resolveDataDiskConfig(spec);
-    const effectivePricing = spec.pricing ?? 'on-demand';
+    const effectivePricing =
+      spec.pricing ?? (isWindowsStateful ? 'on-demand' : 'spot');
     const sidecarPort = this.config.sidecarPort ?? 9443;
 
     const sidecarAuthToken = crypto.randomBytes(32).toString('hex');

@@ -158,13 +158,14 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
    - `gpu-4c16g` (alias `gpu-render`): Linux headless, NVIDIA L4 GPU, 4 vCPU / 16 GB (`$0.81/h` OD / `~$0.32/h` `--spot`) — GPU rendering & visual QA
    - `gpu-8c32g`: Linux headless, NVIDIA L4 GPU, 8 vCPU / 32 GB (`$1.00/h` OD / `~$0.40/h` `--spot`) — heavy GPU rendering + parallel builds
    - `win-gpu-8c32g` (alias `desktop-gpu`): Windows virtual desktop, NVIDIA L4 GPU, 8 vCPU / 32 GB (`$1.35/h` OD) — interactive Windows GPU desktop
-   - **Foreman Agent Machine-Selection Rule**:
-     - Use `--preset 4c8g --spot` (`~$0.07/h`) for light coding, scripts, UI tweaks, and unit tests.
-     - Use `--preset 8c16g --spot` (`~$0.14/h`) for heavy coding, builds, and parallel test suites.
-     - Use `--preset 8c16g` (on-demand, `$0.36/h`) for critical integration/merge tasks that must not be interrupted.
-     - Use `--preset gpu-4c16g` (on-demand, `$0.81/h`) for GPU rendering and visual QA (or `gpu-8c32g` when combining heavy builds + rendering).
+   - **Foreman Agent Machine-Selection Rule** *(all Linux presets default to `spot` with automatic multi-AZ & On-Demand fallback; pass `--pricing on-demand` only when interruption-free compute is required)*:
+     - Use `--preset 4c8g` (`~$0.07/h` Spot default) for light coding, scripts, UI tweaks, and unit tests.
+     - Use `--preset 8c16g` (`~$0.14/h` Spot default) for heavy coding, builds, and parallel test suites.
+     - Use `--preset 8c16g --pricing on-demand` (`$0.36/h`) for critical integration/merge tasks that must not be interrupted.
+     - Use `--preset gpu-4c16g` (`~$0.32/h` Spot default; `$0.81/h` `--pricing on-demand`) for GPU rendering and visual QA (or `gpu-8c32g` when combining heavy builds + rendering).
    - Explain:
-     - `--provider auto` automatically routes across available cloud compute providers (respecting quotas and cost).
+     - Linux presets default to AWS EC2 Spot (`~60%` cheaper, with automatic multi-AZ retry, On-Demand fallback, and 2-min emergency snapshot self-healing). Windows desktop (`win-gpu-8c32g`) stays On-Demand.
+     - `--provider auto` automatically routes across available cloud compute providers (AWS EC2 by default).
      - `--credential auto` automatically balances across all synced accounts for the chosen agent.
      - All checkpoint exports create non-force PR branches (`exorig/cp-*`) and never mutate `main`.
 2. After the user confirms, run:
@@ -173,7 +174,7 @@ ExoRig supports **multiple accounts per provider** (`claude` / `anthropic`, `cod
      --project "<project-id>" \
      --agent "<claude-code|codex|antigravity>" \
      --preset "<4c8g|8c16g|16c32g|gpu-4c16g|gpu-8c32g|win-gpu-8c32g>" \
-     [--spot] \
+     [--pricing spot|on-demand] \
      --provider auto \
      --credential auto \
      --json
